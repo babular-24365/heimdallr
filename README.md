@@ -5,7 +5,7 @@ A passive Wi-Fi deauthentication and disassociation sensor for [Ragnar](https://
 | Part | Status |
 |---|---|
 | [firmware/](firmware/) | Phase 1: sniffer firmware, JSON lines over USB |
-| Pi bridge to Watchtower | Phase 2, not started |
+| [bridge/](bridge/) | Phase 2: device names from Ragnar (proof of concept); serial reader and Watchtower output not started |
 | [docs/DESIGN.md](docs/DESIGN.md) | Design and Ragnar integration notes |
 
 To set up the build environment on Windows, install ESP-IDF v5.5.6 with Espressif's EIM, then dot-source `tools\idf-env.ps1` (see [firmware/README.md](firmware/README.md)).
