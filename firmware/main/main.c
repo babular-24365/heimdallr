@@ -1,5 +1,5 @@
 /*
- * Heimdall: passive Wi-Fi deauthentication / disassociation sensor.
+ * Heimdallr: passive Wi-Fi deauthentication / disassociation sensor.
  *
  * Listens in promiscuous mode (receive only, never transmits), picks out
  * deauth and disassoc frames, and prints one JSON object per line over USB.
@@ -11,9 +11,11 @@
 #include "config.h"
 #include "esp_event.h"
 #include "esp_wifi.h"
+#include "focus.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "frame.h"
+#include "led.h"
 #include "nvs_flash.h"
 #include "report.h"
 #include "sdkconfig.h"
@@ -43,6 +45,21 @@ static void sniff_cb(void *buf, wifi_promiscuous_pkt_type_t type)
     hd_report_submit(&f);
 }
 
+static esp_err_t tune(uint8_t ch)
+{
+    esp_err_t err = esp_wifi_set_channel(ch, WIFI_SECOND_CHAN_NONE);
+    if (err == ESP_OK) {
+        hd_report_set_channel(ch);
+    } else {
+        char msg[80];
+        snprintf(msg, sizeof(msg), "channel %u rejected (%s)", ch, esp_err_to_name(err));
+        hd_report_err(msg);
+    }
+    return err;
+}
+
+#define POLL_MS 50 /* how often the hopper checks for a focus or settings change */
+
 static void hop_task(void *arg)
 {
     hd_config_t c;
@@ -58,32 +75,45 @@ static void hop_task(void *arg)
             i = 0;
         }
 
-        uint8_t ch = c.channels[i];
-        if (!bad[i]) {
-            esp_err_t err = esp_wifi_set_channel(ch, WIFI_SECOND_CHAN_NONE);
-            if (err == ESP_OK) {
-                hd_report_set_channel(ch);
-            } else {
-                char msg[80];
-                snprintf(msg, sizeof(msg), "channel %u rejected (%s); skipping it", ch, esp_err_to_name(err));
-                hd_report_err(msg);
-                bad[i] = 1;
+        /* A focus (auto or manual) overrides the channel plan until it ends. */
+        uint8_t fch = hd_focus_channel();
+        if (fch != 0) {
+            if (hd_report_channel() != fch && tune(fch) != ESP_OK) {
+                hd_focus_stop("rejected");
+            }
+            vTaskDelay(pdMS_TO_TICKS(POLL_MS));
+            continue;
+        }
+
+        if (!bad[i] && hd_report_channel() != c.channels[i]) {
+            if (tune(c.channels[i]) != ESP_OK) {
+                bad[i] = 1; /* skip it from now on */
             }
         }
 
         if (c.n_channels == 1 && !bad[0]) {
-            /* Locked to one channel: just wait for a settings change. */
-            while (gen == hd_config_generation()) {
-                vTaskDelay(pdMS_TO_TICKS(200));
+            /* Locked to one channel: wait for a settings change or a manual focus. */
+            while (gen == hd_config_generation() && hd_focus_channel() == 0) {
+                vTaskDelay(pdMS_TO_TICKS(POLL_MS * 4));
             }
             continue;
         }
+
         if (!bad[i]) {
-            vTaskDelay(pdMS_TO_TICKS(c.dwell_ms));
+            /* Dwell, but react quickly if a focus starts or the settings change. */
+            for (uint32_t waited = 0; waited < c.dwell_ms; waited += POLL_MS) {
+                uint32_t step = c.dwell_ms - waited < POLL_MS ? c.dwell_ms - waited : POLL_MS;
+                vTaskDelay(pdMS_TO_TICKS(step));
+                if (gen != hd_config_generation() || hd_focus_channel() != 0) {
+                    break;
+                }
+            }
         } else {
             vTaskDelay(pdMS_TO_TICKS(20)); /* rejected channel: move on without spinning */
         }
-        i = (i + 1) % c.n_channels;
+        if (gen == hd_config_generation()) {
+            i = (i + 1) % c.n_channels;
+        }
     }
 }
 
@@ -94,7 +124,7 @@ static void wifi_start_sniffer(void)
     ESP_ERROR_CHECK(esp_wifi_init(&cfg));
     ESP_ERROR_CHECK(esp_wifi_set_storage(WIFI_STORAGE_RAM));
 
-    esp_err_t err = esp_wifi_set_country_code(CONFIG_HEIMDALL_COUNTRY, false);
+    esp_err_t err = esp_wifi_set_country_code(CONFIG_HEIMDALLR_COUNTRY, false);
     if (err != ESP_OK) {
         hd_report_err("country code rejected; using the chip default");
     }
@@ -137,4 +167,5 @@ void app_main(void)
     wifi_start_sniffer();
     hd_report_start();
     xTaskCreate(hop_task, "hd_hop", 3072, NULL, 6, NULL);
+    hd_led_start(); /* only once the sniffer is running, so a pulsing LED means "online" */
 }

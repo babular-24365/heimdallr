@@ -1,4 +1,4 @@
-# Heimdall
+# Heimdallr
 
 A passive Wi-Fi deauthentication and disassociation sensor for [Ragnar](https://github.com/PierreGode/Ragnar). It runs on a Seeed XIAO ESP32-C5 (2.4 + 5 GHz) and reports each frame's sender, target, reason code, PMF status and signal strength, so deauth alerts can be traced to a source instead of just counted.
 
@@ -10,4 +10,4 @@ A passive Wi-Fi deauthentication and disassociation sensor for [Ragnar](https://
 
 To set up the build environment on Windows, install ESP-IDF v5.5.6 with Espressif's EIM, then dot-source `tools\idf-env.ps1` (see [firmware/README.md](firmware/README.md)).
 
-Heimdall only listens. Use it on networks you own or are authorized to monitor.
+Heimdallr only listens. Use it on networks you own or are authorized to monitor.

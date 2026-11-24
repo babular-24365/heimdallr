@@ -1,4 +1,4 @@
-# Heimdall: design notes
+# Heimdallr: design notes
 
 A passive Wi-Fi deauthentication and disassociation sensor for Ragnar. A Seeed XIAO ESP32-C5 listens on 2.4 GHz and 5 GHz, reports each deauth/disassoc frame with its detail over USB, and a small bridge on the Ragnar Pi turns that into findings in Watchtower.
 
@@ -11,7 +11,7 @@ A passive Wi-Fi deauthentication and disassociation sensor for Ragnar. A Seeed X
 ## 1. What we learned from Ragnar (PierreGode/Ragnar @ main, reviewed 2026-11-24)
 
 ### Watchtower
-- Reads every `*.jsonl` in `/var/log/ragnar/` (`watchtower.py:232`, `:369-379`). The file name becomes the source name, so writing `/var/log/ragnar/heimdall.jsonl` is enough for a new watcher to appear. A friendly UI label needs an entry in `DEFAULT_SOURCES` (`watchtower.py:67-228`).
+- Reads every `*.jsonl` in `/var/log/ragnar/` (`watchtower.py:232`, `:369-379`). The file name becomes the source name, so writing `/var/log/ragnar/heimdallr.jsonl` is enough for a new watcher to appear. A friendly UI label needs an entry in `DEFAULT_SOURCES` (`watchtower.py:67-228`).
 - It tails from end of file, handles log rotation, and polls every 30 s by default.
 - **Fields it reads** (`normalize()`, `watchtower.py:293-337`):
   - severity: `severity` (critical / high / medium / low / info)
@@ -22,13 +22,13 @@ A passive Wi-Fi deauthentication and disassociation sensor for Ragnar. A Seeed X
   - `module`
 - **Dedup key:** `source|codes|src|target`.
 - **Paging:** findings at `high` or above go to Pushover, with a 300 s global cooldown.
-- **Incident correlation** (`incident_engine.py:144-159`) recognises the code `deauth_flood` (category `wifi_dos`). It pulls MAC/IP entities from `src`, `target`, `station` and `bssid`. The CYD's `CYD-DEAUTH-FLOOD` code is not mapped, so its alerts never join an incident. **Heimdall should use `detector: "deauth_flood"` and include `bssid`.**
+- **Incident correlation** (`incident_engine.py:144-159`) recognises the code `deauth_flood` (category `wifi_dos`). It pulls MAC/IP entities from `src`, `target`, `station` and `bssid`. The CYD's `CYD-DEAUTH-FLOOD` code is not mapped, so its alerts never join an incident. **Heimdallr should use `detector: "deauth_flood"` and include `bssid`.**
 
-### CYD path (what Heimdall improves on)
+### CYD path (what Heimdallr improves on)
 - The CYD firmware counts deauth/disassoc frames but never reads their addresses, reason code or RSSI (`ragnar_cyd.ino:494-506`). The detail is on the radio and is discarded.
 - It hops channels 1-13 at up to 120 ms per channel over about a 6 s report window, 2.4 GHz only.
 - The alert fires when `deauths >= cyd_deauth_flood_threshold` in one window (`cyd_sensor.py:118-129`), with a code default of **15** (the doc says 8, which is stale). It re-alerts after 60 s.
-- The CYD serial bridge is CYD-specific. It auto-detects CP210x / CH34x USB chips only. Heimdall needs its own bridge.
+- The CYD serial bridge is CYD-specific. It auto-detects CP210x / CH34x USB chips only. Heimdallr needs its own bridge.
 
 ### USB port conflict
 - Ragnar's wardriving USB monitor treats Espressif USB devices (VID `303a`, "usb jtag") as a wardriving companion and opens them (`wardriving.py:3275-3276`). It skips ports registered in `serial_claims` (`wardriving.py:3330-3341`, `serial_claims.register(owner, provider)`).
@@ -53,7 +53,7 @@ A passive Wi-Fi deauthentication and disassociation sensor for Ragnar. A Seeed X
   - **Part B:** personal, educational and internal **non-commercial** use only; no sale; attribution and provenance markers must be kept.
 - `CONTRIBUTING.md` still says MIT, which contradicts `LICENSE`.
 - Implications for us:
-  - Keep Heimdall as **independent code** with its own licence. Don't copy Ragnar source into this repository.
+  - Keep Heimdallr as **independent code** with its own licence. Don't copy Ragnar source into this repository.
   - Anything contributed upstream to Ragnar falls under Ragnar's licence.
   - Confirm with the owner that their internal use fits Part B.
 
@@ -62,8 +62,8 @@ A passive Wi-Fi deauthentication and disassociation sensor for Ragnar. A Seeed X
 ## 2. Architecture
 
 ```
-XIAO ESP32-C5 ──USB (JSON lines)──▶ heimdall-bridge (Pi) ──▶ /var/log/ragnar/heimdall.jsonl ──▶ Watchtower
-  sniffs mgmt frames                 enriches + scores       └▶ /var/lib/heimdall/frames.jsonl (raw, not watched)
+XIAO ESP32-C5 ──USB (JSON lines)──▶ heimdallr-bridge (Pi) ──▶ /var/log/ragnar/heimdallr.jsonl ──▶ Watchtower
+  sniffs mgmt frames                 enriches + scores       └▶ /var/lib/heimdallr/frames.jsonl (raw, not watched)
 ```
 
 The raw per-frame log must live **outside** `/var/log/ragnar/`, because Watchtower ingests every `.jsonl` there. Only scored findings go into the watched file.
@@ -88,10 +88,10 @@ The raw per-frame log must live **outside** `/var/log/ragnar/`, because Watchtow
   - Identical frames are aggregated per second, with a `count` field.
   - Heartbeat every 30 s.
 - **Serial protocol:** newline-delimited JSON over native USB-Serial-JTAG.
-  - On boot: `{"t":"hello","fw":"heimdall","ver":"x.y.z","chip":"esp32c5","node":"<id>"}`
+  - On boot: `{"t":"hello","fw":"heimdallr","ver":"x.y.z","chip":"esp32c5","node":"<id>"}`
   - Frames: `{"t":"df", ...}`. Beacon baseline: `{"t":"bb", ...}`. Heartbeat: `{"t":"hb", ...}`.
   - Commands in (`{"cmd":"cfg", ...}`) set the channel list, dwell and node ID. Settings are stored in NVS.
-- **Identification:** the USB-Serial-JTAG product string is fixed by the chip, so the bridge identifies Heimdall by its `hello` line, not by USB descriptors.
+- **Identification:** the USB-Serial-JTAG product string is fixed by the chip, so the bridge identifies Heimdallr by its `hello` line, not by USB descriptors.
 
 Example frame line:
 ```json
@@ -101,13 +101,13 @@ Example frame line:
 ## 4. Bridge (Python, on the Ragnar Pi)
 
 - Uses pyserial. Finds the port by `/dev/serial/by-id/*303a*` plus the `hello` handshake, or a pinned port from config.
-- **Config:** `/etc/ragnar/heimdall.json`, holding:
+- **Config:** `/etc/ragnar/heimdallr.json`, holding:
   - port
   - own BSSIDs mapped to friendly AP names (local only, never committed)
   - thresholds
   - channel plan pushed to the node
-- Writes all frames to `/var/lib/heimdall/frames.jsonl`, with rotation.
-- **Scoring:** writes findings to `/var/log/ragnar/heimdall.jsonl` in Watchtower's schema:
+- Writes all frames to `/var/lib/heimdallr/frames.jsonl`, with rotation.
+- **Scoring:** writes findings to `/var/log/ragnar/heimdallr.jsonl` in Watchtower's schema:
 
 | Severity | Rule |
 |---|---|
@@ -118,10 +118,10 @@ Example frame line:
 
 Example finding:
 ```json
-{"ts":1795876659,"severity":"high","detector":"deauth_flood","summary":"Broadcast deauth flood from aa:bb:cc:11:22:33 on ch 36 (142 frames/10 s)","src":"aa:bb:cc:11:22:33","target":"ff:ff:ff:ff:ff:ff","bssid":"aa:bb:cc:11:22:33","module":"heimdall:c5-lobby","rssi":-61,"ch":36,"reasons":{"7":142}}
+{"ts":1795876659,"severity":"high","detector":"deauth_flood","summary":"Broadcast deauth flood from aa:bb:cc:11:22:33 on ch 36 (142 frames/10 s)","src":"aa:bb:cc:11:22:33","target":"ff:ff:ff:ff:ff:ff","bssid":"aa:bb:cc:11:22:33","module":"heimdallr:c5-lobby","rssi":-61,"ch":36,"reasons":{"7":142}}
 ```
 
-- **Deployment:** a `heimdall-bridge.service` systemd unit, following Ragnar's conventions (DynamicUser, `dialout` group for the serial port, no extra capabilities).
+- **Deployment:** a `heimdallr-bridge.service` systemd unit, following Ragnar's conventions (DynamicUser, `dialout` group for the serial port, no extra capabilities).
 - **Load on the Pi:** a few text lines per event, which is negligible.
 
 ## 5. Forge distribution

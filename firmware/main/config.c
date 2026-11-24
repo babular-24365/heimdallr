@@ -11,7 +11,7 @@
 #include "sdkconfig.h"
 #include "soc/soc_caps.h"
 
-#define NVS_NS "heimdall"
+#define NVS_NS "heimdallr"
 
 static hd_config_t s_cfg;
 static SemaphoreHandle_t s_lock;
@@ -50,16 +50,18 @@ static void parse_channel_list(const char *s, hd_config_t *c)
 static void load_defaults(hd_config_t *c)
 {
     memset(c, 0, sizeof(*c));
-    parse_channel_list(CONFIG_HEIMDALL_CHANNELS, c);
+    parse_channel_list(CONFIG_HEIMDALLR_CHANNELS, c);
     if (c->n_channels == 0) {
         c->channels[0] = 6;
         c->n_channels = 1;
     }
-    c->dwell_ms = CONFIG_HEIMDALL_DWELL_MS;
+    c->dwell_ms = CONFIG_HEIMDALLR_DWELL_MS;
+    c->focus_frames = CONFIG_HEIMDALLR_FOCUS_FRAMES;
+    c->focus_secs = CONFIG_HEIMDALLR_FOCUS_SECS;
 
     uint8_t mac[6] = {0};
     esp_read_mac(mac, ESP_MAC_WIFI_STA);
-    snprintf(c->node, sizeof(c->node), "heimdall-%02x%02x%02x", mac[3], mac[4], mac[5]);
+    snprintf(c->node, sizeof(c->node), "heimdallr-%02x%02x%02x", mac[3], mac[4], mac[5]);
 }
 
 static void save(const hd_config_t *c)
@@ -71,6 +73,8 @@ static void save(const hd_config_t *c)
     nvs_set_blob(h, "ch", c->channels, c->n_channels);
     nvs_set_u16(h, "dwell", c->dwell_ms);
     nvs_set_str(h, "node", c->node);
+    nvs_set_u16(h, "ffr", c->focus_frames);
+    nvs_set_u16(h, "fsec", c->focus_secs);
     nvs_commit(h);
     nvs_close(h);
 }
@@ -106,6 +110,13 @@ void hd_config_init(void)
     if (nvs_get_str(h, "node", node, &len) == ESP_OK && node[0] != '\0') {
         strlcpy(s_cfg.node, node, sizeof(s_cfg.node));
     }
+    uint16_t v;
+    if (nvs_get_u16(h, "ffr", &v) == ESP_OK) {
+        s_cfg.focus_frames = v;
+    }
+    if (nvs_get_u16(h, "fsec", &v) == ESP_OK && v >= HD_FOCUS_SECS_MIN && v <= HD_FOCUS_SECS_MAX) {
+        s_cfg.focus_secs = v;
+    }
     nvs_close(h);
 }
 
@@ -134,6 +145,10 @@ esp_err_t hd_config_set(const hd_config_t *in, char *err, size_t err_len)
     }
     if (in->node[0] == '\0') {
         snprintf(err, err_len, "node: must not be empty");
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (in->focus_secs < HD_FOCUS_SECS_MIN || in->focus_secs > HD_FOCUS_SECS_MAX) {
+        snprintf(err, err_len, "focus_secs: must be %d-%d", HD_FOCUS_SECS_MIN, HD_FOCUS_SECS_MAX);
         return ESP_ERR_INVALID_ARG;
     }
 

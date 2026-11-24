@@ -7,6 +7,7 @@
 #include "config.h"
 #include "driver/usb_serial_jtag.h"
 #include "freertos/FreeRTOS.h"
+#include "focus.h"
 #include "freertos/task.h"
 #include "report.h"
 
@@ -65,12 +66,59 @@ static void handle_set(const cJSON *root)
         strlcpy(c.node, node->valuestring, sizeof(c.node));
     }
 
+    const cJSON *ff = cJSON_GetObjectItemCaseSensitive(root, "focus_frames");
+    if (ff != NULL) {
+        if (!cJSON_IsNumber(ff) || ff->valueint < 0 || ff->valueint > 65535) {
+            hd_report_err("focus_frames must be 0-65535 (0 = auto focus off)");
+            return;
+        }
+        c.focus_frames = (uint16_t)ff->valueint;
+    }
+    const cJSON *fs = cJSON_GetObjectItemCaseSensitive(root, "focus_secs");
+    if (fs != NULL) {
+        if (!cJSON_IsNumber(fs) || fs->valueint < 0 || fs->valueint > 65535) {
+            hd_report_err("focus_secs must be a number");
+            return;
+        }
+        c.focus_secs = (uint16_t)fs->valueint;
+    }
+
     char err[96];
     if (hd_config_set(&c, err, sizeof(err)) != ESP_OK) {
         hd_report_err(err);
         return;
     }
     hd_report_cfg();
+}
+
+/*
+ * {"cmd":"focus","ch":36,"secs":600}  stay on channel 36 for 600 s (not saved)
+ * {"cmd":"focus","off":true}          end any focus now and resume cycling
+ */
+static void handle_focus(const cJSON *root)
+{
+    if (cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(root, "off"))) {
+        hd_focus_stop("manual");
+        return;
+    }
+    const cJSON *ch = cJSON_GetObjectItemCaseSensitive(root, "ch");
+    if (!cJSON_IsNumber(ch) || ch->valueint < 1 || ch->valueint > 255 ||
+        !hd_channel_supported((uint8_t)ch->valueint)) {
+        hd_report_err("focus: ch must be a channel this chip supports");
+        return;
+    }
+    hd_config_t c;
+    hd_config_get(&c);
+    uint32_t secs = c.focus_secs;
+    const cJSON *s = cJSON_GetObjectItemCaseSensitive(root, "secs");
+    if (s != NULL) {
+        if (!cJSON_IsNumber(s) || s->valueint < HD_FOCUS_SECS_MIN || s->valueint > HD_FOCUS_SECS_MAX) {
+            hd_report_err("focus: secs must be 10-36000");
+            return;
+        }
+        secs = (uint32_t)s->valueint;
+    }
+    hd_focus_start((uint8_t)ch->valueint, secs, "manual", 0);
 }
 
 static void handle_line(char *line)
@@ -97,6 +145,8 @@ static void handle_line(char *line)
         hd_report_cfg();
     } else if (strcmp(cmd->valuestring, "set") == 0) {
         handle_set(root);
+    } else if (strcmp(cmd->valuestring, "focus") == 0) {
+        handle_focus(root);
     } else if (strcmp(cmd->valuestring, "debug") == 0) {
         const cJSON *on = cJSON_GetObjectItemCaseSensitive(root, "on");
         hd_report_set_debug(cJSON_IsTrue(on));

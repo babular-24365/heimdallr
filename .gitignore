@@ -1,5 +1,5 @@
 # Local site config: AP names, BSSIDs, IPs. Never commit.
-heimdall.json
+heimdallr.json
 *.local.json
 
 # ESP-IDF build output (settings live in sdkconfig.defaults)

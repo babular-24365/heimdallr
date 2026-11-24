@@ -6,6 +6,7 @@
 
 #include "config.h"
 #include "driver/usb_serial_jtag.h"
+#include "focus.h"
 #include "esp_app_desc.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -44,6 +45,11 @@ static bool s_usb_ok;
 void hd_report_count_mgmt(void)
 {
     atomic_fetch_add(&s_mgmt, 1);
+}
+
+uint32_t hd_report_mgmt_count(void)
+{
+    return atomic_load(&s_mgmt);
 }
 
 void hd_report_set_debug(bool on)
@@ -133,7 +139,7 @@ void hd_report_hello(void)
     hd_config_get(&c);
     char line[LINE_LEN];
     snprintf(line, sizeof(line),
-             "{\"t\":\"hello\",\"fw\":\"heimdall\",\"ver\":\"%s\",\"chip\":\"%s\",\"node\":\"%s\",\"up_ms\":%lu}",
+             "{\"t\":\"hello\",\"fw\":\"heimdallr\",\"ver\":\"%s\",\"chip\":\"%s\",\"node\":\"%s\",\"up_ms\":%lu}",
              esp_app_get_description()->version, CONFIG_IDF_TARGET, c.node, (unsigned long)uptime_ms());
     hd_out_line(line);
 }
@@ -143,8 +149,10 @@ void hd_report_cfg(void)
     hd_config_t c;
     hd_config_get(&c);
     char line[LINE_LEN];
-    int n = snprintf(line, sizeof(line), "{\"t\":\"cfg\",\"node\":\"%s\",\"dwell_ms\":%u,\"channels\":[",
-                     c.node, c.dwell_ms);
+    int n = snprintf(line, sizeof(line),
+                     "{\"t\":\"cfg\",\"node\":\"%s\",\"dwell_ms\":%u,\"focus_frames\":%u,\"focus_secs\":%u,"
+                     "\"channels\":[",
+                     c.node, c.dwell_ms, c.focus_frames, c.focus_secs);
     for (int i = 0; i < c.n_channels && n < (int)sizeof(line) - 8; i++) {
         n += snprintf(line + n, sizeof(line) - n, "%s%u", i ? "," : "", c.channels[i]);
     }
@@ -247,18 +255,18 @@ static void print_heartbeat(void)
     char line[LINE_LEN];
     snprintf(line, sizeof(line),
              "{\"t\":\"hb\",\"node\":\"%s\",\"up_ms\":%lu,\"mgmt\":%u,\"frames\":%u,\"dropped\":%u,\"lines\":%u,"
-             "\"out_dropped\":%u,\"ch\":%u,\"n_channels\":%u,\"heap\":%lu}",
+             "\"out_dropped\":%u,\"ch\":%u,\"n_channels\":%u,\"focus_ch\":%u,\"heap\":%lu}",
              c.node, (unsigned long)uptime_ms(), atomic_load(&s_mgmt), atomic_load(&s_frames),
              atomic_load(&s_dropped),
              atomic_load(&s_lines), atomic_load(&s_out_drop), atomic_load(&s_ch), c.n_channels,
-             (unsigned long)xPortGetFreeHeapSize());
+             hd_focus_channel(), (unsigned long)xPortGetFreeHeapSize());
     hd_out_line(line);
 }
 
 static void report_task(void *arg)
 {
-    const TickType_t window = pdMS_TO_TICKS(CONFIG_HEIMDALL_AGG_WINDOW_MS);
-    const TickType_t hb_every = pdMS_TO_TICKS(CONFIG_HEIMDALL_HEARTBEAT_S * 1000);
+    const TickType_t window = pdMS_TO_TICKS(CONFIG_HEIMDALLR_AGG_WINDOW_MS);
+    const TickType_t hb_every = pdMS_TO_TICKS(CONFIG_HEIMDALLR_HEARTBEAT_S * 1000);
     TickType_t window_end = xTaskGetTickCount() + window;
     TickType_t next_hb = xTaskGetTickCount() + hb_every;
 
@@ -268,6 +276,7 @@ static void report_task(void *arg)
         hd_frame_t f;
         if (xQueueReceive(s_q, &f, wait) == pdTRUE) {
             add_frame(&f);
+            hd_focus_note(&f);
         }
         now = xTaskGetTickCount();
         if ((int32_t)(now - window_end) >= 0) {

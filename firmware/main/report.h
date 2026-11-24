@@ -35,6 +35,7 @@ void hd_report_err(const char *msg);
 
 /* Counts every management frame received cleanly (beacons, probes, ...): a radio health check. */
 void hd_report_count_mgmt(void);
+uint32_t hd_report_mgmt_count(void);
 
 /* Debug mode adds the raw frame bytes to df lines. Not saved; off after reboot. */
 void hd_report_set_debug(bool on);

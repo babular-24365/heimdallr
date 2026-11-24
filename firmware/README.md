@@ -1,4 +1,4 @@
-# Heimdall firmware (Phase 1)
+# Heimdallr firmware (Phase 1)
 
 Passive deauthentication and disassociation sensor for the **Seeed XIAO ESP32-C5**, covering 2.4 GHz and 5 GHz. It only listens and never transmits. Each deauth or disassoc frame it hears is printed over USB as one JSON object per line.
 
@@ -32,14 +32,14 @@ If the flash step can't connect, put the board in download mode: hold **BOOT**, 
 After boot (the ROM's own boot text may appear first; ignore any line that doesn't start with `{`):
 
 ```json
-{"t":"hello","fw":"heimdall","ver":"0.1.0","chip":"esp32c5","node":"heimdall-a1b2c3","up_ms":312}
-{"t":"cfg","node":"heimdall-a1b2c3","dwell_ms":250,"channels":[1,6,11,36,40,44,48,149,153,157,161]}
+{"t":"hello","fw":"heimdallr","ver":"0.1.0","chip":"esp32c5","node":"heimdallr-a1b2c3","up_ms":312}
+{"t":"cfg","node":"heimdallr-a1b2c3","dwell_ms":250,"channels":[1,6,11,36,40,44,48,149,153,157,161]}
 ```
 
 Every 30 seconds:
 
 ```json
-{"t":"hb","node":"heimdall-a1b2c3","up_ms":30312,"mgmt":1459,"frames":4,"dropped":0,"lines":3,"out_dropped":0,"ch":44,"n_channels":11,"heap":183000}
+{"t":"hb","node":"heimdallr-a1b2c3","up_ms":30312,"mgmt":1459,"frames":4,"dropped":0,"lines":3,"out_dropped":0,"ch":44,"n_channels":11,"heap":183000}
 ```
 
 | Field | Meaning |
@@ -68,6 +68,18 @@ For each group of identical frames within one second:
 
 Errors appear as `{"t":"err","msg":"..."}`. For example, if a 5 GHz channel isn't allowed by the country setting, it's reported once and skipped.
 
+## Status LED
+
+The XIAO ESP32-C5's yellow user LED (GPIO27) fades in and out to show the node's state:
+
+| LED | Meaning |
+|---|---|
+| A "lub-dub" heartbeat, about once a second | Online, and the radio is hearing Wi-Fi traffic |
+| One slow, dim pulse every 3 seconds | Online, but no Wi-Fi management frames heard for 15 seconds |
+| Off | Firmware not running, still starting, or stuck in download mode |
+
+The LED starts only after the radio is set up, so a heartbeat means the sniffer is actually running. Pin, polarity and peak brightness (default 60%) are under `idf.py menuconfig` → **Heimdallr**. Set the pin to -1 to turn the LED off. The board's red LED is the charge indicator and isn't controlled by the firmware.
+
 ## Commands
 
 Type or send one JSON object per line:
@@ -78,13 +90,38 @@ Type or send one JSON object per line:
 | `{"cmd":"get"}` | Prints current settings |
 | `{"cmd":"set","channels":[1,6,36],"dwell_ms":250,"node":"c5-lobby"}` | Changes settings and saves them on the board; every field is optional |
 | `{"cmd":"reset"}` | Returns to the built-in defaults |
+| `{"cmd":"focus","ch":149,"secs":600}` | Stays on one channel for a set time without changing saved settings, then resumes. This is the hook for a Pi bridge or Ragnar to lock a channel. |
+| `{"cmd":"focus","off":true}` | Ends any focus now and resumes the channel plan |
+| `{"cmd":"set","focus_frames":40,"focus_secs":600}` | Auto focus trigger and duration (saved). `focus_frames: 0` turns auto focus off. |
 | `{"cmd":"debug","on":true}` | Adds the frame length and first 64 raw bytes (`"raw"`) to each `df` line, for checking unexpected frames. Not saved; off after a reboot. |
 
 **Tip:** locking to the channels your own APs use catches far more frames than cycling through all of them. A single channel, for example `{"cmd":"set","channels":[36]}`, means the node never misses a frame on that channel.
 
+## Focus mode
+
+Cycling finds **where** activity is, but on any one channel it catches only about 1 frame in 11. Focus mode closes that gap automatically:
+
+- **Auto focus:** while cycling, the node stays on a channel for `focus_secs` (default 10 minutes) if either:
+  - `focus_frames` deauth/disassoc frames (default 40) are seen on that channel within 10 seconds, or
+  - any broadcast deauth is seen there.
+- **Extended while active:** activity that stays above the trigger keeps the focus going. When it stops, the focus expires and cycling resumes.
+- **Never overrides a lock:** auto focus never changes a manual single-channel lock.
+- **Manual focus:** `{"cmd":"focus",...}` locks a channel temporarily from outside, for example from the Pi bridge in response to a Watchtower alert.
+
+Events:
+
+```json
+{"t":"focus","on":true,"ch":40,"why":"rate","frames":42,"secs":600}
+{"t":"focus","on":false,"ch":40,"why":"expired"}
+```
+
+`why` is `rate`, `broadcast` or `manual` when a focus starts, and `expired`, `manual` or `rejected` when it ends. The heartbeat's `focus_ch` shows the current focus channel, or 0 for none.
+
+One radio covers one channel at a time, so while focused the node hears nothing on other channels. For full coverage of both bands, use two nodes, one per band.
+
 ## Defaults
 
-Set at build time with `idf.py menuconfig` → **Heimdall**:
+Set at build time with `idf.py menuconfig` → **Heimdallr**:
 
 | Setting | Default |
 |---|---|
@@ -93,6 +130,8 @@ Set at build time with `idf.py menuconfig` → **Heimdall**:
 | Country | US |
 | Heartbeat | every 30 s |
 | Aggregation window | 1 s |
+| Auto focus trigger | 40 deauths on one channel in 10 s, or any broadcast deauth |
+| Auto focus duration | 600 s |
 
 ## Frame validation
 
@@ -115,7 +154,12 @@ In testing, a device near channel 149 sent regular bursts of non-Wi-Fi traffic w
 | Reader attached late, no reset | Pass: output resumes, no stall |
 | 5 GHz reception (ch 149) | Pass: about 49 management frames per second |
 | False deauths after validation | 0 in 70 s on ch 149 (previously about 15 every 10 to 40 s) |
-| Capture of a real deauth | **Not yet confirmed** |
+| Status LED heartbeat (GPIO27) | Pass: confirmed by eye |
+| Real frames, 5 GHz (ch 149, locked) | Pass: 9 of a Windows laptop's PMF-protected disassocs to its AP (`netsh wlan disconnect`), correct addresses, valid CCMP header, RSSI about -43 dBm |
+| Auto focus (trigger lowered to 3 for the test) | Pass: focused on ch 40 after 3 disassocs, then extended while activity continued |
+| Manual focus, release, expiry | Pass: ch 149 released by command; ch 36 expired on time after 10 s |
+| Auto focus expiring on its own | Not observed: activity kept extending it until the test ended it manually |
+| Real frames, 2.4 GHz (cycling ch 1/6/11) | Pass: unprotected AP deauths with reason codes 6/7 to clients using randomized MACs (normal AP housekeeping) |
 
 When flashing from a script, note that opening the port with DTR/RTS asserted can reset the C5 into download mode (`boot:0x8 (DOWNLOAD(UART0/USB))`, "waiting for download"). Unplugging and replugging recovers it.
 
@@ -123,4 +167,4 @@ When flashing from a script, note that opening the port with DTR/RTS asserted ca
 
 - **Hopping misses frames.** While the node is on one channel, it misses the others.
 - **No spoof scoring yet.** Phase 1 doesn't score or flag anything; that's Phase 2 (Pi bridge) and Phase 3 (beacon baselines and PMF tracking).
-- **Real-deauth capture not yet confirmed on hardware.** See the test results above.
+- **One radio, one channel at a time.** To cover 2.4 GHz and 5 GHz fully, use two nodes, each locked to one band.

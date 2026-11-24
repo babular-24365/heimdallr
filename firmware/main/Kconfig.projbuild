@@ -1,6 +1,6 @@
-menu "Heimdall"
+menu "Heimdallr"
 
-    config HEIMDALL_CHANNELS
+    config HEIMDALLR_CHANNELS
         string "Default channel list"
         default "1,6,11,36,40,44,48,149,153,157,161" if SOC_WIFI_SUPPORT_5G
         default "1,6,11"
@@ -10,29 +10,68 @@ menu "Heimdall"
             takes precedence. Locking to your own APs' channels catches the
             most frames.
 
-    config HEIMDALL_DWELL_MS
+    config HEIMDALLR_DWELL_MS
         int "Default dwell time per channel (ms)"
         range 50 10000
         default 250
 
-    config HEIMDALL_COUNTRY
+    config HEIMDALLR_COUNTRY
         string "Wi-Fi country code"
         default "US"
         help
             Two-letter country code. Sets which channels the radio may tune to.
             The node only listens; it never transmits.
 
-    config HEIMDALL_HEARTBEAT_S
+    config HEIMDALLR_HEARTBEAT_S
         int "Heartbeat interval (s)"
         range 5 600
         default 30
 
-    config HEIMDALL_AGG_WINDOW_MS
+    config HEIMDALLR_AGG_WINDOW_MS
         int "Aggregation window (ms)"
         range 100 10000
         default 1000
         help
             Identical frames (same type, addresses, reason, channel) seen within
             one window are reported as a single line with a count.
+
+    config HEIMDALLR_FOCUS_FRAMES
+        int "Auto focus: deauths on one channel within 10 s"
+        range 0 65535
+        default 40
+        help
+            While cycling, if this many deauth/disassoc frames are seen on one
+            channel within 10 seconds, the node stays on that channel for the
+            focus time. A broadcast deauth always triggers focus. 0 disables
+            auto focus (manual focus still works). Changeable at run time with
+            {"cmd":"set","focus_frames":N}.
+
+    config HEIMDALLR_FOCUS_SECS
+        int "Auto focus: duration (s)"
+        range 10 36000
+        default 600
+        help
+            How long a focus lasts. It is extended while activity on the
+            channel stays above the trigger, then cycling resumes.
+
+    config HEIMDALLR_LED_GPIO
+        int "Status LED GPIO (-1 to disable)"
+        range -1 48
+        default 27 if IDF_TARGET_ESP32C5
+        default 21 if IDF_TARGET_ESP32S3
+        default 15 if IDF_TARGET_ESP32C6
+        default -1
+        help
+            The board's user LED. Seeed XIAO: ESP32-C5 GPIO27, ESP32-S3 GPIO21,
+            ESP32-C6 GPIO15 (all single-colour and lit when driven low).
+
+    config HEIMDALLR_LED_ACTIVE_LOW
+        bool "Status LED lights when the pin is low"
+        default y
+
+    config HEIMDALLR_LED_MAX_PCT
+        int "Status LED peak brightness (%)"
+        range 1 100
+        default 60
 
 endmenu
