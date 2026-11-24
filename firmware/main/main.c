@@ -1,0 +1,140 @@
+/*
+ * Heimdall: passive Wi-Fi deauthentication / disassociation sensor.
+ *
+ * Listens in promiscuous mode (receive only, never transmits), picks out
+ * deauth and disassoc frames, and prints one JSON object per line over USB.
+ */
+#include <stdio.h>
+#include <string.h>
+
+#include "cmd.h"
+#include "config.h"
+#include "esp_event.h"
+#include "esp_wifi.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "frame.h"
+#include "nvs_flash.h"
+#include "report.h"
+#include "sdkconfig.h"
+#include "soc/soc_caps.h"
+
+static void sniff_cb(void *buf, wifi_promiscuous_pkt_type_t type)
+{
+    if (type != WIFI_PKT_MGMT) {
+        return;
+    }
+    const wifi_promiscuous_pkt_t *pkt = (const wifi_promiscuous_pkt_t *)buf;
+    if (pkt->rx_ctrl.rx_state != 0) {
+        return; /* the radio flagged this frame as received with errors */
+    }
+    hd_report_count_mgmt();
+    hd_frame_t f;
+    if (!hd_parse_deauth(pkt->payload, pkt->rx_ctrl.sig_len, &f)) {
+        return;
+    }
+    f.rssi = (int8_t)pkt->rx_ctrl.rssi;
+    f.ch = hd_report_channel(); /* the channel we tuned to; works on both bands */
+    f.len = (uint16_t)pkt->rx_ctrl.sig_len;
+    if (hd_report_debug()) {
+        f.raw_len = (uint8_t)(f.len < HD_RAW_MAX ? f.len : HD_RAW_MAX);
+        memcpy(f.raw, pkt->payload, f.raw_len);
+    }
+    hd_report_submit(&f);
+}
+
+static void hop_task(void *arg)
+{
+    hd_config_t c;
+    uint32_t gen = hd_config_generation() + 1; /* force a first load */
+    uint8_t bad[HD_MAX_CHANNELS] = {0};        /* channels the radio rejected */
+    int i = 0;
+
+    for (;;) {
+        if (gen != hd_config_generation()) {
+            gen = hd_config_generation();
+            hd_config_get(&c);
+            memset(bad, 0, sizeof(bad));
+            i = 0;
+        }
+
+        uint8_t ch = c.channels[i];
+        if (!bad[i]) {
+            esp_err_t err = esp_wifi_set_channel(ch, WIFI_SECOND_CHAN_NONE);
+            if (err == ESP_OK) {
+                hd_report_set_channel(ch);
+            } else {
+                char msg[80];
+                snprintf(msg, sizeof(msg), "channel %u rejected (%s); skipping it", ch, esp_err_to_name(err));
+                hd_report_err(msg);
+                bad[i] = 1;
+            }
+        }
+
+        if (c.n_channels == 1 && !bad[0]) {
+            /* Locked to one channel: just wait for a settings change. */
+            while (gen == hd_config_generation()) {
+                vTaskDelay(pdMS_TO_TICKS(200));
+            }
+            continue;
+        }
+        if (!bad[i]) {
+            vTaskDelay(pdMS_TO_TICKS(c.dwell_ms));
+        } else {
+            vTaskDelay(pdMS_TO_TICKS(20)); /* rejected channel: move on without spinning */
+        }
+        i = (i + 1) % c.n_channels;
+    }
+}
+
+static void wifi_start_sniffer(void)
+{
+    ESP_ERROR_CHECK(esp_event_loop_create_default());
+    wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
+    ESP_ERROR_CHECK(esp_wifi_init(&cfg));
+    ESP_ERROR_CHECK(esp_wifi_set_storage(WIFI_STORAGE_RAM));
+
+    esp_err_t err = esp_wifi_set_country_code(CONFIG_HEIMDALL_COUNTRY, false);
+    if (err != ESP_OK) {
+        hd_report_err("country code rejected; using the chip default");
+    }
+
+    ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_NULL));
+    ESP_ERROR_CHECK(esp_wifi_start());
+
+#if SOC_WIFI_SUPPORT_5G
+    err = esp_wifi_set_band_mode(WIFI_BAND_MODE_AUTO);
+    if (err != ESP_OK) {
+        char msg[80];
+        snprintf(msg, sizeof(msg), "dual-band mode failed (%s); 5 GHz channels may be rejected",
+                 esp_err_to_name(err));
+        hd_report_err(msg);
+    }
+#endif
+
+    wifi_promiscuous_filter_t filter = {.filter_mask = WIFI_PROMIS_FILTER_MASK_MGMT};
+    ESP_ERROR_CHECK(esp_wifi_set_promiscuous_filter(&filter));
+    ESP_ERROR_CHECK(esp_wifi_set_promiscuous_rx_cb(sniff_cb));
+    ESP_ERROR_CHECK(esp_wifi_set_promiscuous(true));
+}
+
+void app_main(void)
+{
+    esp_err_t err = nvs_flash_init();
+    if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        ESP_ERROR_CHECK(nvs_flash_erase());
+        err = nvs_flash_init();
+    }
+    ESP_ERROR_CHECK(err);
+
+    hd_report_init();
+    hd_config_init();
+    hd_cmd_start();
+
+    hd_report_hello();
+    hd_report_cfg();
+
+    wifi_start_sniffer();
+    hd_report_start();
+    xTaskCreate(hop_task, "hd_hop", 3072, NULL, 6, NULL);
+}

@@ -1,0 +1,10 @@
+# Output goes over the chip's native USB (USB-Serial-JTAG), as on the XIAO boards.
+CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
+
+# Keep the serial stream clean: the bridge reads one JSON object per line,
+# so suppress the IDF/Wi-Fi informational log lines.
+CONFIG_LOG_DEFAULT_LEVEL_WARN=y
+CONFIG_BOOTLOADER_LOG_LEVEL_WARN=y
+
+# 1 ms tick so channel dwell times are accurate.
+CONFIG_FREERTOS_HZ=1000

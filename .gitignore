@@ -2,8 +2,9 @@
 heimdall.json
 *.local.json
 
-# ESP-IDF build output
+# ESP-IDF build output (settings live in sdkconfig.defaults)
 build/
+sdkconfig
 sdkconfig.old
 managed_components/
 

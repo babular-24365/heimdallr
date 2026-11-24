@@ -1,0 +1,38 @@
+menu "Heimdall"
+
+    config HEIMDALL_CHANNELS
+        string "Default channel list"
+        default "1,6,11,36,40,44,48,149,153,157,161" if SOC_WIFI_SUPPORT_5G
+        default "1,6,11"
+        help
+            Comma-separated channels to cycle through. Can be changed at run
+            time with {"cmd":"set","channels":[...]}; that value is saved and
+            takes precedence. Locking to your own APs' channels catches the
+            most frames.
+
+    config HEIMDALL_DWELL_MS
+        int "Default dwell time per channel (ms)"
+        range 50 10000
+        default 250
+
+    config HEIMDALL_COUNTRY
+        string "Wi-Fi country code"
+        default "US"
+        help
+            Two-letter country code. Sets which channels the radio may tune to.
+            The node only listens; it never transmits.
+
+    config HEIMDALL_HEARTBEAT_S
+        int "Heartbeat interval (s)"
+        range 5 600
+        default 30
+
+    config HEIMDALL_AGG_WINDOW_MS
+        int "Aggregation window (ms)"
+        range 100 10000
+        default 1000
+        help
+            Identical frames (same type, addresses, reason, channel) seen within
+            one window are reported as a single line with a count.
+
+endmenu
