@@ -1,0 +1,18 @@
+# Local site config: AP names, BSSIDs, IPs. Never commit.
+heimdall.json
+*.local.json
+
+# ESP-IDF build output
+build/
+sdkconfig.old
+managed_components/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# Captures and logs
+*.pcap
+*.pcapng
+*.jsonl
