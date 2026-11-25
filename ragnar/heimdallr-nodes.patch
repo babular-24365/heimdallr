@@ -1,0 +1,367 @@
+diff --git a/heimdallr_view.py b/heimdallr_view.py
+new file mode 100644
+index 0000000..80e14de
+--- /dev/null
++++ b/heimdallr_view.py
+@@ -0,0 +1,141 @@
++#!/usr/bin/env python3
++"""heimdallr_view.py — read-only view of Heimdallr sensor nodes for the Mesh tab.
++
++Heimdallr is a passive deauth/disassoc sensor (Seeed XIAO ESP32-C5, 2.4 + 5 GHz)
++cabled to this Pi over USB. Its bridge service (heimdallr-bridge.service) runs
++on its own and already writes everything the UI needs:
++
++  /var/lib/heimdallr/status.json   bridge + node state, latest heartbeat
++  /var/lib/heimdallr/aps.json      AP radios learned from beacons
++  /var/log/ragnar/heimdallr.jsonl  findings (Watchtower already tails this)
++  /etc/ragnar/heimdallr.json       bridge config (optional)
++
++This module only reads those files; it never talks to the sensor, never writes,
++and costs nothing when Heimdallr isn't installed. A Pi has at most one bridge
++today, but the shape is a list so several nodes can be shown later.
++"""
++
++import json
++import os
++import time
++
++STATUS_PATH = '/var/lib/heimdallr/status.json'
++APS_PATH = '/var/lib/heimdallr/aps.json'
++FINDINGS_PATH = '/var/log/ragnar/heimdallr.jsonl'
++CONFIG_PATH = '/etc/ragnar/heimdallr.json'
++
++STALE_AFTER = 90          # node heartbeats every 30 s
++MAX_APS = 300
++MAX_FINDINGS = 15
++TAIL_BYTES = 64 * 1024
++
++
++def _read_json(path):
++    try:
++        with open(path, encoding='utf-8') as fh:
++            return json.load(fh)
++    except (OSError, ValueError):
++        return None
++
++
++def _tail_jsonl(path, limit):
++    """Last `limit` JSON objects of a JSON-lines file, newest first."""
++    try:
++        with open(path, 'rb') as fh:
++            fh.seek(0, os.SEEK_END)
++            size = fh.tell()
++            fh.seek(max(0, size - TAIL_BYTES))
++            chunk = fh.read().decode('utf-8', errors='replace')
++    except OSError:
++        return []
++    lines = chunk.splitlines()
++    if size > TAIL_BYTES and lines:
++        lines = lines[1:]                       # first line may be cut
++    out = []
++    for line in reversed(lines):
++        try:
++            rec = json.loads(line)
++        except ValueError:
++            continue
++        if isinstance(rec, dict):
++            out.append(rec)
++            if len(out) >= limit:
++                break
++    return out
++
++
++def _band(ch):
++    if not isinstance(ch, int) or ch <= 0:
++        return ''
++    return '2.4 GHz' if ch <= 14 else '5 GHz'
++
++
++def _node(status, now):
++    hb = status.get('heartbeat') or {}
++    last = status.get('last_heard')
++    age = int(now - last) if isinstance(last, (int, float)) else None
++    stale = age is None or age > STALE_AFTER
++    return {
++        'name': status.get('node') or 'heimdallr',
++        'state': status.get('state') or 'unknown',
++        'connected': status.get('state') == 'connected' and not stale,
++        'stale': stale,
++        'age_sec': age,
++        'device': status.get('device'),
++        'fw_version': status.get('fw_version'),
++        'bridge_version': status.get('bridge_version'),
++        'chip': status.get('chip'),
++        'profile': status.get('profile'),
++        'connected_since': status.get('connected_since'),
++        'last_disconnect': status.get('last_disconnect'),
++        'counts': {
++            'mgmt': hb.get('mgmt') or 0,
++            'deauths': hb.get('frames') or 0,
++            'aps': status.get('aps_known') or hb.get('aps') or 0,
++            'findings': status.get('findings_written') or 0,
++            'dropped': hb.get('dropped') or 0,
++        },
++        'channel': hb.get('ch'),
++        'n_channels': hb.get('n_channels'),
++        'focus_ch': hb.get('focus_ch') or 0,
++        'uptime_sec': int(hb['up_ms'] / 1000) if isinstance(hb.get('up_ms'), (int, float)) else None,
++    }
++
++
++def snapshot(now=None):
++    """Everything the Heimdallr Nodes view shows, from the bridge's files."""
++    now = time.time() if now is None else now
++    status = _read_json(STATUS_PATH)
++    installed = isinstance(status, dict) or os.path.exists(CONFIG_PATH)
++    nodes = [_node(status, now)] if isinstance(status, dict) else []
++
++    aps = []
++    raw = _read_json(APS_PATH)
++    if isinstance(raw, dict):
++        for bssid, a in raw.items():
++            if not isinstance(a, dict):
++                continue
++            aps.append({
++                'bssid': bssid,
++                'ssid': a.get('ssid') or '',
++                'hidden': bool(a.get('hidden')),
++                'ch': a.get('ch'),
++                'band': _band(a.get('ch')),
++                'sec': a.get('sec') or '',
++                'pmf': a.get('pmf'),
++                'rssi': a.get('rssi'),
++                'last_seen': a.get('last_seen'),
++            })
++        aps.sort(key=lambda a: ((a['ssid'] or '~').lower(), a['ch'] or 0, a['bssid']))
++
++    findings = []
++    for f in _tail_jsonl(FINDINGS_PATH, MAX_FINDINGS):
++        findings.append({k: f.get(k) for k in ('ts', 'severity', 'detector', 'summary', 'src', 'target', 'ch')})
++
++    return {
++        'installed': installed,
++        'nodes': nodes,
++        'aps': aps[:MAX_APS],
++        'aps_total': len(aps),
++        'findings': findings,
++    }
+diff --git a/web/index_modern.html b/web/index_modern.html
+index 84fcb81..fd653ca 100644
+--- a/web/index_modern.html
++++ b/web/index_modern.html
+@@ -4441,6 +4441,7 @@
+                     <button id="mesh-nav-transfer" onclick="showMeshView('transfer')" class="px-3 py-1.5 rounded-lg text-sm bg-slate-700 text-gray-300 hover:text-white transition-colors">File Transfer<span id="mesh-inbox-badge" class="hidden ml-1.5 text-xs bg-amber-500 text-slate-900 font-bold px-1.5 rounded-full">0</span></button>
+                     <button id="mesh-nav-share" onclick="showMeshView('share')" class="px-3 py-1.5 rounded-lg text-sm bg-slate-700 text-gray-300 hover:text-white transition-colors">Mesh Share</button>
+                     <button id="mesh-nav-cyd" onclick="showMeshView('cyd')" class="px-3 py-1.5 rounded-lg text-sm bg-slate-700 text-gray-300 hover:text-white transition-colors">CYD Nodes</button>
++                    <button id="mesh-nav-heimdallr" onclick="showMeshView('heimdallr')" class="px-3 py-1.5 rounded-lg text-sm bg-slate-700 text-gray-300 hover:text-white transition-colors">Heimdallr Nodes</button>
+                 </div>
+             </div>
+ 
+@@ -4819,6 +4820,41 @@
+                 </div>
+             </div><!-- /mesh-view-cyd -->
+ 
++            <!-- Heimdallr Nodes view -->
++            <div id="mesh-view-heimdallr" class="hidden">
++                <div class="glass rounded-xl p-6 mb-4">
++                    <div class="flex items-center justify-between gap-2 mb-1 flex-wrap">
++                        <div class="flex items-center gap-2">
++                            <svg class="w-5 h-5 text-sky-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8.111 16.404a5.5 5.5 0 017.778 0M12 20h.01m-7.08-7.071c3.904-3.905 10.236-3.905 14.141 0M1.394 9.393c5.857-5.857 15.355-5.857 21.213 0"></path></svg>
++                            <h3 class="text-xl font-bold">Heimdallr Nodes</h3>
++                        </div>
++                        <button onclick="loadHeimdallrNodes()" class="bg-slate-700 hover:bg-slate-600 text-white px-4 py-2 rounded-lg text-sm transition-colors">Refresh</button>
++                    </div>
++                    <p class="text-sm text-gray-400 mb-3">Passive deauth/disassoc sensors (Seeed XIAO ESP32-C5, 2.4 and 5&nbsp;GHz) cabled to this Pi over USB. Each reports every deauth with its sender, target, reason and signal, and learns nearby APs from their beacons. The Heimdallr bridge service names devices from Ragnar's own data and sends findings to Watchtower. Read-only here; it never transmits.</p>
++                    <div id="heimdallr-nodes-list" class="bg-slate-800/40 border border-slate-700 rounded-lg divide-y divide-slate-700/50"><p class="text-gray-500 text-sm p-4">Loading…</p></div>
++                </div>
++
++                <div class="glass rounded-xl p-6 mb-4">
++                    <h4 class="font-semibold mb-2">Recent findings <span class="text-xs text-gray-500 font-normal">— also in Watchtower</span></h4>
++                    <div id="heimdallr-findings" class="bg-slate-800/40 border border-slate-700 rounded-lg divide-y divide-slate-700/50"><p class="text-gray-500 text-sm p-4">None yet.</p></div>
++                </div>
++
++                <div class="glass rounded-xl p-6">
++                    <div class="flex items-center justify-between gap-2 mb-2 flex-wrap">
++                        <h4 class="font-semibold">Learned APs <span id="heimdallr-aps-count" class="text-xs text-gray-500 font-normal"></span></h4>
++                        <input id="heimdallr-aps-filter" type="text" oninput="renderHeimdallrAps()" placeholder="Filter by name, BSSID, channel…" class="bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-sm w-64 max-w-full">
++                    </div>
++                    <div class="overflow-x-auto">
++                        <table class="w-full text-sm">
++                            <thead class="text-xs text-gray-500 uppercase text-left">
++                                <tr><th class="py-2 pr-3">Network</th><th class="py-2 pr-3">Band</th><th class="py-2 pr-3">Ch</th><th class="py-2 pr-3">Security</th><th class="py-2 pr-3">PMF</th><th class="py-2 pr-3">Signal</th><th class="py-2">BSSID</th></tr>
++                            </thead>
++                            <tbody id="heimdallr-aps-body" class="divide-y divide-slate-700/50"><tr><td colspan="7" class="py-3 text-gray-500">No APs learned yet.</td></tr></tbody>
++                        </table>
++                    </div>
++                </div>
++            </div><!-- /mesh-view-heimdallr -->
++
+             <!-- File Transfer view -->
+             <div id="mesh-view-transfer" class="hidden">
+                 <div class="glass rounded-xl p-6">
+@@ -10218,7 +10254,7 @@
+     <!-- JavaScript -->
+     <script src="/web/scripts/skyview.js?v=20260822-mobile-opacity"></script>
+     <script src="/web/scripts/skyview_vr.js?v=20260822-rich-info-panel"></script>
+-    <script src="/web/scripts/ragnar_modern.js?v=20261125-http-watch-v7"></script>
++    <script src="/web/scripts/ragnar_modern.js?v=20261125-heimdallr-nodes-1"></script>
+ 
+ 
+ 
+diff --git a/web/scripts/ragnar_modern.js b/web/scripts/ragnar_modern.js
+index 192c4e8..3839739 100644
+--- a/web/scripts/ragnar_modern.js
++++ b/web/scripts/ragnar_modern.js
+@@ -28977,8 +28977,8 @@ let _xferPollTimer = null;
+ 
+ // Toggle the Ragnar Mesh sub-views (Overview / File Transfer / Mesh Share).
+ function showMeshView(view) {
+-    const views = { overview: 'mesh-view-overview', transfer: 'mesh-view-transfer', share: 'mesh-view-share', cyd: 'mesh-view-cyd' };
+-    const navs = { overview: 'mesh-nav-overview', transfer: 'mesh-nav-transfer', share: 'mesh-nav-share', cyd: 'mesh-nav-cyd' };
++    const views = { overview: 'mesh-view-overview', transfer: 'mesh-view-transfer', share: 'mesh-view-share', cyd: 'mesh-view-cyd', heimdallr: 'mesh-view-heimdallr' };
++    const navs = { overview: 'mesh-nav-overview', transfer: 'mesh-nav-transfer', share: 'mesh-nav-share', cyd: 'mesh-nav-cyd', heimdallr: 'mesh-nav-heimdallr' };
+     Object.entries(views).forEach(([k, id]) => document.getElementById(id)?.classList.toggle('hidden', k !== view));
+     Object.entries(navs).forEach(([k, id]) => {
+         const el = document.getElementById(id);
+@@ -28993,6 +28993,114 @@ function showMeshView(view) {
+     else _xferStopPolling();
+     if (view === 'share') loadMeshShare();
+     if (view === 'cyd') { loadCydNodes(); loadCydTokens(); }
++    if (view === 'heimdallr') { loadHeimdallrNodes(); _heimdallrStartPolling(); }
++    else _heimdallrStopPolling();
++}
++
++// ── Heimdallr nodes (passive deauth sensors on USB; read-only) ───────────────
++let _heimdallrTimer = null;
++let _heimdallrAps = [];
++
++function _heimdallrStartPolling() {
++    _heimdallrStopPolling();
++    _heimdallrTimer = setInterval(() => {
++        const view = document.getElementById('mesh-view-heimdallr');
++        if (!view || view.classList.contains('hidden') || document.hidden) return;
++        loadHeimdallrNodes();
++    }, 15000);
++}
++
++function _heimdallrStopPolling() {
++    if (_heimdallrTimer) { clearInterval(_heimdallrTimer); _heimdallrTimer = null; }
++}
++
++function _heimdallrTile(value, label, cls) {
++    return `<div class="bg-slate-900/40 rounded-lg py-1.5"><div class="text-base font-bold ${cls || ''}">${escapeHtml(String(value))}</div><div class="text-xs text-gray-500 uppercase">${escapeHtml(label)}</div></div>`;
++}
++
++function loadHeimdallrNodes() {
++    const box = document.getElementById('heimdallr-nodes-list');
++    if (!box) return;
++    networkAwareFetch('/api/heimdallr/nodes').then(r => r.json()).then(d => {
++        const nodes = (d && d.nodes) || [];
++        if (!nodes.length) {
++            box.innerHTML = d && d.installed
++                ? '<p class="text-gray-500 text-sm p-4">The Heimdallr bridge is installed but has not reported yet. Check <code class="text-gray-400">journalctl -u heimdallr-bridge</code>.</p>'
++                : '<p class="text-gray-500 text-sm p-4">No Heimdallr bridge on this unit. Plug in a Heimdallr sensor and install the bridge service to see it here.</p>';
++        } else {
++            box.innerHTML = nodes.map(n => {
++                const c = n.counts || {};
++                const dot = n.connected ? 'bg-green-500' : (n.state === 'searching' ? 'bg-amber-500' : 'bg-gray-500');
++                const state = n.connected ? _cydAgo(n.age_sec)
++                    : (n.state === 'searching' ? 'sensor unplugged · bridge searching' : 'no report ' + _cydAgo(n.age_sec));
++                const ch = n.focus_ch ? `${n.focus_ch} · focus` : (n.channel || '–');
++                const meta = [n.device, n.fw_version ? 'fw ' + n.fw_version : '', n.chip].filter(Boolean).join(' · ');
++                return `<div class="p-4">
++                    <div class="flex items-center justify-between gap-2 flex-wrap mb-2">
++                        <div class="flex items-center gap-2 min-w-0">
++                            <span class="w-2 h-2 rounded-full ${dot} flex-shrink-0"></span>
++                            <span class="font-semibold truncate">${escapeHtml(n.name)}</span>
++                            <span class="text-xs text-gray-500">${escapeHtml(meta)}</span>
++                        </div>
++                        <span class="text-xs ${n.connected ? 'text-green-400' : 'text-amber-400'}">${escapeHtml(state)}</span>
++                    </div>
++                    <div class="grid grid-cols-3 gap-2 text-center">
++                        ${_heimdallrTile(c.mgmt || 0, 'Mgmt frames')}
++                        ${_heimdallrTile(c.deauths || 0, 'Deauth', (c.deauths || 0) > 0 ? 'text-red-400' : '')}
++                        ${_heimdallrTile(c.aps || 0, 'APs')}
++                        ${_heimdallrTile(c.findings || 0, 'Findings', (c.findings || 0) > 0 ? 'text-amber-400' : '')}
++                        ${_heimdallrTile(ch, 'Channel')}
++                        ${_heimdallrTile(n.profile || '–', 'Profile')}
++                    </div>
++                    ${(c.dropped || 0) > 0 ? `<p class="text-xs text-amber-400 mt-2">${c.dropped} frames dropped by the sensor during a burst.</p>` : ''}
++                </div>`;
++            }).join('');
++        }
++        _renderHeimdallrFindings((d && d.findings) || []);
++        _heimdallrAps = (d && d.aps) || [];
++        const count = document.getElementById('heimdallr-aps-count');
++        if (count) count.textContent = d && d.aps_total ? `— ${d.aps_total} radios` : '';
++        renderHeimdallrAps();
++    }).catch(() => { box.innerHTML = '<p class="text-red-400 text-sm p-4">Failed to load Heimdallr nodes.</p>'; });
++}
++
++function _renderHeimdallrFindings(list) {
++    const box = document.getElementById('heimdallr-findings');
++    if (!box) return;
++    if (!list.length) { box.innerHTML = '<p class="text-gray-500 text-sm p-4">None yet.</p>'; return; }
++    const sevCls = { critical: 'bg-red-600', high: 'bg-red-500', medium: 'bg-amber-500', low: 'bg-sky-600', info: 'bg-slate-600' };
++    box.innerHTML = list.map(f => {
++        const when = f.ts ? new Date(f.ts * 1000).toLocaleString() : '';
++        const sev = String(f.severity || 'info');
++        return `<div class="flex items-start gap-3 p-3">
++            <span class="text-xs px-1.5 py-0.5 rounded ${sevCls[sev] || 'bg-slate-600'} text-white uppercase flex-shrink-0">${escapeHtml(sev)}</span>
++            <div class="min-w-0">
++                <div class="text-sm break-words">${escapeHtml(f.summary || '')}</div>
++                <div class="text-xs text-gray-500">${escapeHtml(when)}${f.detector ? ' · ' + escapeHtml(f.detector) : ''}</div>
++            </div>
++        </div>`;
++    }).join('');
++}
++
++function renderHeimdallrAps() {
++    const body = document.getElementById('heimdallr-aps-body');
++    if (!body) return;
++    const q = ((document.getElementById('heimdallr-aps-filter') || {}).value || '').trim().toLowerCase();
++    const pmfText = { 0: 'off', 1: 'optional', 2: 'required' };
++    const rows = _heimdallrAps.filter(a => !q || [a.ssid, a.bssid, String(a.ch), a.sec, a.band].some(v => String(v || '').toLowerCase().includes(q)));
++    if (!rows.length) {
++        body.innerHTML = `<tr><td colspan="7" class="py-3 text-gray-500">${_heimdallrAps.length ? 'No matches.' : 'No APs learned yet.'}</td></tr>`;
++        return;
++    }
++    body.innerHTML = rows.map(a => `<tr>
++        <td class="py-1.5 pr-3">${a.ssid ? escapeHtml(a.ssid) : '<span class="text-gray-500 italic">hidden</span>'}</td>
++        <td class="py-1.5 pr-3 text-gray-400 whitespace-nowrap">${escapeHtml(a.band || '')}</td>
++        <td class="py-1.5 pr-3">${escapeHtml(String(a.ch ?? ''))}</td>
++        <td class="py-1.5 pr-3">${escapeHtml(a.sec || '')}</td>
++        <td class="py-1.5 pr-3 ${a.pmf === 0 ? 'text-amber-400' : 'text-gray-300'}">${escapeHtml(pmfText[a.pmf] ?? '')}</td>
++        <td class="py-1.5 pr-3 text-gray-400 whitespace-nowrap">${a.rssi != null ? escapeHtml(String(a.rssi)) + ' dBm' : ''}</td>
++        <td class="py-1.5 font-mono text-xs text-gray-400">${escapeHtml(a.bssid)}</td>
++    </tr>`).join('');
+ }
+ 
+ // ── CYD hybrid nodes ─────────────────────────────────────────────────────────
+diff --git a/webapp_modern.py b/webapp_modern.py
+index 1d8aa1c..784883b 100755
+--- a/webapp_modern.py
++++ b/webapp_modern.py
+@@ -64,6 +64,7 @@ import cyd_node
+ import cyd_serial_bridge
+ import cyd_sensor
+ import cyd_waterfall
++import heimdallr_view
+ import meshtastic_node
+ from safe_vault import SafeVault, SafeError, SafeLockedError
+ from wifi_interfaces import gather_wifi_interfaces, gather_ethernet_interfaces, is_ethernet_available, get_active_ethernet_interface
+@@ -3708,6 +3709,14 @@ def cyd_nodes():
+                     'serial': _cyd_bridge.status()})
+ 
+ 
++@app.route('/api/heimdallr/nodes', methods=['GET'])
++def heimdallr_nodes():
++    """Heimdallr sensor nodes (session-gated, read-only): the bridge's status,
++    learned AP radios and recent findings, read from the files the bridge
++    service writes. Empty when Heimdallr isn't installed."""
++    return jsonify({'success': True, **heimdallr_view.snapshot()})
++
++
+ @app.route('/api/cyd/serial/toggle', methods=['POST'])
+ def cyd_serial_toggle():
+     """Enable/disable the USB-serial bridge (persisted in config)."""
