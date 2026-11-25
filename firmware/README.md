@@ -1,4 +1,4 @@
-# Heimdallr firmware (Phase 1)
+# Heimdallr firmware
 
 Passive deauthentication and disassociation sensor for the **Seeed XIAO ESP32-C5**, covering 2.4 GHz and 5 GHz. It only listens and never transmits. Each deauth or disassoc frame it hears is printed over USB as one JSON object per line.
 
@@ -32,14 +32,14 @@ If the flash step can't connect, put the board in download mode: hold **BOOT**, 
 After boot (the ROM's own boot text may appear first; ignore any line that doesn't start with `{`):
 
 ```json
-{"t":"hello","fw":"heimdallr","ver":"0.1.0","chip":"esp32c5","node":"heimdallr-a1b2c3","up_ms":312}
+{"t":"hello","fw":"heimdallr","ver":"0.2.0","chip":"esp32c5","node":"heimdallr-a1b2c3","up_ms":312}
 {"t":"cfg","node":"heimdallr-a1b2c3","dwell_ms":250,"channels":[1,6,11,36,40,44,48,149,153,157,161]}
 ```
 
 Every 30 seconds:
 
 ```json
-{"t":"hb","node":"heimdallr-a1b2c3","up_ms":30312,"mgmt":1459,"frames":4,"dropped":0,"lines":3,"out_dropped":0,"ch":44,"n_channels":11,"heap":183000}
+{"t":"hb","node":"heimdallr-a1b2c3","up_ms":30312,"mgmt":1459,"frames":4,"dropped":0,"lines":3,"out_dropped":0,"ch":44,"n_channels":11,"focus_ch":0,"aps":23,"heap":150000}
 ```
 
 | Field | Meaning |
@@ -48,6 +48,7 @@ Every 30 seconds:
 | `frames` | Deauth/disassoc frames that passed validation |
 | `dropped` | Frames lost because the internal queue was full (only during a heavy flood) |
 | `out_dropped` | Lines skipped because no program on the host was reading the port. The firmware never stalls waiting for a reader. |
+| `aps` | AP radios in the node's table (see below) |
 
 For each group of identical frames within one second:
 
@@ -65,6 +66,26 @@ For each group of identical frames within one second:
 | `ch` | Channel the node was listening on |
 | `seq` … `seq_last` | Sequence numbers of the first and last frame in the group |
 | `count` | How many identical frames were rolled into this line |
+
+### AP radios
+
+The node learns each AP radio (BSSID) from its beacons and probe responses, so a bridge can name deauth senders and BSSIDs without any setup:
+
+```json
+{"t":"ap","bssid":"aa:bb:cc:11:22:33","ssid":"Office WiFi","hidden":false,"ch":36,"rssi":-58,"sec":"wpa2","pmf":1,"why":"new","up_ms":51234}
+```
+
+| Field | Meaning |
+|---|---|
+| `ssid` | Network name. A hidden network's name is kept once a probe response reveals it. |
+| `hidden` | The AP's beacons hide the name |
+| `ch` | The AP's channel, from its beacon (more accurate than the channel the node was tuned to) |
+| `sec` | `open`, `wep`, `wpa`, `wpa2`, `wpa2/wpa3`, `wpa3`, `enterprise`, `owe` or `other` |
+| `pmf` | Protected Management Frames: 0 off, 1 optional, 2 required. Groundwork for spotting forged deauths. |
+| `why` | `new` (first heard), `changed` (name, channel or security changed), `refresh` (every 10 minutes), `dump` (asked for) |
+
+- **Light on the radio.** The capture callback passes on each AP at most once every 5 seconds, before parsing anything.
+- **Bounded table.** The node keeps up to 128 radios; when it's full, the one heard longest ago is replaced.
 
 Errors appear as `{"t":"err","msg":"..."}`. For example, if a 5 GHz channel isn't allowed by the country setting, it's reported once and skipped.
 
@@ -90,6 +111,7 @@ Type or send one JSON object per line:
 | `{"cmd":"get"}` | Prints current settings |
 | `{"cmd":"set","channels":[1,6,36],"dwell_ms":250,"node":"c5-lobby"}` | Changes settings and saves them on the board; every field is optional |
 | `{"cmd":"reset"}` | Returns to the built-in defaults |
+| `{"cmd":"aps"}` | Prints every AP radio in the table (`"why":"dump"`), then `{"t":"aps_end"}`. The bridge sends this when it connects. |
 | `{"cmd":"focus","ch":149,"secs":600}` | Stays on one channel for a set time without changing saved settings, then resumes. This is the hook for a Pi bridge or Ragnar to lock a channel. |
 | `{"cmd":"focus","off":true}` | Ends any focus now and resumes the channel plan |
 | `{"cmd":"set","focus_frames":40,"focus_secs":600}` | Auto focus trigger and duration (saved). `focus_frames: 0` turns auto focus off. |
@@ -163,8 +185,9 @@ In testing, a device near channel 149 sent regular bursts of non-Wi-Fi traffic w
 
 When flashing from a script, note that opening the port with DTR/RTS asserted can reset the C5 into download mode (`boot:0x8 (DOWNLOAD(UART0/USB))`, "waiting for download"). Unplugging and replugging recovers it.
 
-## Known limits (Phase 1)
+## Known limits
 
 - **Hopping misses frames.** While the node is on one channel, it misses the others.
-- **No spoof scoring yet.** Phase 1 doesn't score or flag anything; that's Phase 2 (Pi bridge) and Phase 3 (beacon baselines and PMF tracking).
+- **No spoof scoring yet.** The node only reports; the Pi bridge scores. Spoof detection from beacon baselines and PMF is Phase 3.
+- **APs only on channels it visits.** An AP is learned once the node hears its beacon, so with a short channel list it only learns the APs on those channels.
 - **One radio, one channel at a time.** To cover 2.4 GHz and 5 GHz fully, use two nodes, each locked to one band.

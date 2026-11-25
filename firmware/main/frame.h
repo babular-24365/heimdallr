@@ -30,6 +30,41 @@ typedef struct {
  */
 bool hd_parse_deauth(const uint8_t *payload, uint32_t len, hd_frame_t *out);
 
+/* Security an AP advertises in its beacons. */
+typedef enum {
+    HD_SEC_OPEN = 0,
+    HD_SEC_WEP,
+    HD_SEC_WPA,         /* WPA1 only */
+    HD_SEC_WPA2,        /* RSN with PSK */
+    HD_SEC_WPA2_WPA3,   /* RSN with PSK and SAE (transition mode) */
+    HD_SEC_WPA3,        /* RSN with SAE only */
+    HD_SEC_ENTERPRISE,  /* RSN with 802.1X */
+    HD_SEC_OWE,         /* Enhanced Open */
+    HD_SEC_OTHER,       /* RSN with another key management */
+} hd_sec_t;
+
+/* What a beacon or probe response says about one AP radio (BSSID). */
+typedef struct {
+    uint8_t bssid[6];
+    char    ssid[33];     /* raw bytes, NUL-terminated; may be UTF-8 */
+    uint8_t ssid_len;
+    bool    hidden;       /* SSID blank or zeroed in this frame */
+    bool    probe;        /* from a probe response rather than a beacon */
+    uint8_t ch;           /* from the DS Parameter or HT Operation element, else the tuned channel */
+    int8_t  rssi;
+    uint8_t sec;          /* hd_sec_t */
+    uint8_t pmf;          /* 0 = no PMF, 1 = PMF capable, 2 = PMF required */
+} hd_beacon_t;
+
+/*
+ * Parses a beacon or probe response. Returns true and fills `out` (except rssi,
+ * and ch when the frame carries no channel element) when it is one.
+ */
+bool hd_parse_beacon(const uint8_t *payload, uint32_t len, hd_beacon_t *out);
+
+/* "open", "wpa2", "wpa3", ... */
+const char *hd_sec_name(uint8_t sec);
+
 /* "deauth" or "disassoc". */
 const char *hd_sub_name(uint8_t sub);
 

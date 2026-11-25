@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "ap.h"
 #include "cJSON.h"
 #include "config.h"
 #include "driver/usb_serial_jtag.h"
@@ -153,6 +154,8 @@ static void handle_line(char *line)
         char msg[48];
         snprintf(msg, sizeof(msg), "{\"t\":\"debug\",\"on\":%s}", cJSON_IsTrue(on) ? "true" : "false");
         hd_out_line(msg);
+    } else if (strcmp(cmd->valuestring, "aps") == 0) {
+        hd_ap_request_dump();
     } else if (strcmp(cmd->valuestring, "reset") == 0) {
         hd_config_reset();
         hd_report_cfg();

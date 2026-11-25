@@ -40,6 +40,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Dict, Iterable, List, Optional
 
+from .aps import band as ap_band, describe as describe_ap
+
 DEFAULT_RAGNAR_DIR = "/home/ragnar/Ragnar"
 BROADCAST = "ff:ff:ff:ff:ff:ff"
 _MAC_RE = re.compile(r"^[0-9a-f]{2}(:[0-9a-f]{2}){5}$")
@@ -112,12 +114,15 @@ class Device:
 @dataclass
 class Match:
     mac: str
-    kind: str                 # exact | config | near | broadcast | private | unknown | invalid
+    kind: str                 # exact | config | ap | near | broadcast | private | unknown | invalid
     label: str                # short text for display
     device: Optional[Device] = None
+    info: Optional[dict] = None   # extra fields, e.g. a learned AP's ssid/ch/sec/pmf
 
     def to_dict(self) -> dict:
         d = {"mac": self.mac, "match": self.kind, "label": self.label}
+        if self.info:
+            d.update(self.info)
         if self.device is not None:
             dev = self.device
             for key in ("name", "ip", "hostname", "vendor", "network"):
@@ -218,8 +223,10 @@ class DeviceDirectory:
         known: Optional[Dict[str, str]] = None,
         refresh_s: float = 60.0,
         clock: Callable[[], float] = time.monotonic,
+        aps: Optional[object] = None,
     ) -> None:
         self.ragnar_dir = Path(ragnar_dir)
+        self.aps = aps            # learned AP radios: anything with get(mac) -> dict
         self.refresh_s = refresh_s
         self._clock = clock
         self._loaded_at: Optional[float] = None
@@ -371,6 +378,17 @@ class DeviceDirectory:
                 return Match(mac=mac, kind="config", label=name,
                              device=Device(mac=mac, name=name, source="config"))
 
+        ap = self.aps.get(mac) if self.aps is not None and not is_group(mac) else None
+        if ap is not None:
+            label = describe_ap(ap)
+            near = self._by_family.get(family_key(mac))
+            if near is not None:
+                label += ", radio of %s%s" % (near.name, _where(near))
+            info = {"ssid": ap.get("ssid") or None, "ch": ap.get("ch"), "band": ap_band(ap.get("ch")),
+                    "sec": ap.get("sec"), "pmf": ap.get("pmf")}
+            return Match(mac=mac, kind="ap", label=label, device=near,
+                         info={k: v for k, v in info.items() if v is not None})
+
         if not is_group(mac):
             near = self._by_family.get(family_key(mac))
             if near is not None:
@@ -469,6 +487,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap = argparse.ArgumentParser(prog="ragnar_devices", description=__doc__.split("\n\n")[0])
     ap.add_argument("--ragnar-dir", help="Ragnar install directory (default %s)" % DEFAULT_RAGNAR_DIR)
     ap.add_argument("--config", help="Heimdallr config JSON (uses ragnar_dir and known)")
+    ap.add_argument("--aps", default="/var/lib/heimdallr/aps.json",
+                    help="AP radios learned by the bridge (default %(default)s, used if present)")
     sub = ap.add_subparsers(dest="cmd", required=True)
     p_list = sub.add_parser("list", help="list the devices Ragnar knows (active network by default)")
     scope = p_list.add_mutually_exclusive_group()
@@ -482,7 +502,8 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     cfg = _load_config(args.config)
     ragnar_dir = args.ragnar_dir or cfg.get("ragnar_dir") or DEFAULT_RAGNAR_DIR
-    directory = DeviceDirectory(ragnar_dir, known=cfg.get("known"))
+    from .aps import ApBook
+    directory = DeviceDirectory(ragnar_dir, known=cfg.get("known"), aps=ApBook(args.aps).load())
     directory.refresh(force=True)
     for w in directory.warnings:
         print("warning: " + w, file=sys.stderr)

@@ -78,6 +78,134 @@ bool hd_parse_deauth(const uint8_t *p, uint32_t len, hd_frame_t *out)
     return true;
 }
 
+/*
+ * Beacon / probe response body: timestamp (8), interval (2), capability (2),
+ * then information elements (id, len, data). The radio's length includes the
+ * 4-byte FCS, which is not an element.
+ */
+#define SUB_BEACON      0x08
+#define SUB_PROBE_RESP  0x05
+#define IE_START        (HDR_LEN + 12)
+#define CAP_PRIVACY     0x0010
+
+/* RSN AKM suite types (00-0F-AC:n). */
+#define AKM_ENT  ((1u << 1) | (1u << 3) | (1u << 5) | (1u << 11) | (1u << 12) | (1u << 13))
+#define AKM_PSK  ((1u << 2) | (1u << 4) | (1u << 6))
+#define AKM_SAE  ((1u << 8) | (1u << 9) | (1u << 24) | (1u << 25))
+#define AKM_OWE  (1u << 18)
+
+static const uint8_t RSN_OUI[3] = {0x00, 0x0F, 0xAC};
+static const uint8_t WPA_OUI[4] = {0x00, 0x50, 0xF2, 0x01};
+
+static void parse_rsn(const uint8_t *d, uint8_t n, uint32_t *akm, uint8_t *pmf)
+{
+    /* version (2), group cipher (4), pairwise count + list, AKM count + list, capabilities (2) */
+    uint32_t i = 2 + 4;
+    if (n < i + 2) return;
+    uint32_t pc = d[i] | (d[i + 1] << 8);
+    i += 2 + 4 * pc;
+    if (n < i + 2) return;
+    uint32_t ac = d[i] | (d[i + 1] << 8);
+    i += 2;
+    for (uint32_t k = 0; k < ac && i + 4 <= n; k++, i += 4) {
+        if (memcmp(d + i, RSN_OUI, 3) == 0 && d[i + 3] < 32) {
+            *akm |= 1u << d[i + 3];
+        }
+    }
+    if (n >= i + 2) {
+        uint8_t caps = d[i];
+        *pmf = (caps & 0x40) ? 2 : (caps & 0x80) ? 1 : 0;   /* MFPR bit 6, MFPC bit 7 */
+    }
+}
+
+bool hd_parse_beacon(const uint8_t *p, uint32_t len, hd_beacon_t *out)
+{
+    if (p == NULL || out == NULL || len < IE_START + 4) {
+        return false;
+    }
+    uint8_t sub = (p[0] >> 4) & 0xF;
+    if ((p[0] & 0x0F) != 0 || (sub != SUB_BEACON && sub != SUB_PROBE_RESP)) {
+        return false; /* version 0, type 0 (management) only */
+    }
+    if ((p[1] & 0x47) != 0 || (p[16] & 0x01)) {
+        return false; /* no DS/fragment/protected bits; BSSID is never a group address */
+    }
+
+    memset(out, 0, sizeof(*out));
+    memcpy(out->bssid, p + 16, 6);
+    out->probe = sub == SUB_PROBE_RESP;
+    uint16_t cap = p[HDR_LEN + 10] | (p[HDR_LEN + 11] << 8);
+    bool privacy = (cap & CAP_PRIVACY) != 0;
+    bool rsn = false, wpa1 = false, have_ssid = false;
+    uint32_t akm = 0;
+    uint8_t ds_ch = 0, ht_ch = 0;
+
+    uint32_t end = len - 4; /* drop the FCS */
+    for (uint32_t i = IE_START; i + 2 <= end;) {
+        uint8_t id = p[i], n = p[i + 1];
+        const uint8_t *d = p + i + 2;
+        if (i + 2 + n > end) {
+            break; /* truncated element: stop, keep what we have */
+        }
+        switch (id) {
+        case 0: /* SSID */
+            if (!have_ssid && n <= 32) {
+                have_ssid = true;
+                memcpy(out->ssid, d, n);
+                out->ssid[n] = '\0';
+                out->ssid_len = n;
+                bool all_zero = true;
+                for (uint8_t k = 0; k < n; k++) {
+                    if (d[k] != 0) all_zero = false;
+                }
+                out->hidden = n == 0 || all_zero;
+                if (out->hidden) out->ssid_len = 0;
+            }
+            break;
+        case 3: /* DS Parameter Set: current channel (2.4 GHz) */
+            if (n >= 1) ds_ch = d[0];
+            break;
+        case 61: /* HT Operation: primary channel */
+            if (n >= 1) ht_ch = d[0];
+            break;
+        case 48: /* RSN */
+            rsn = true;
+            parse_rsn(d, n, &akm, &out->pmf);
+            break;
+        case 221: /* vendor: Microsoft WPA1 */
+            if (n >= 4 && memcmp(d, WPA_OUI, 4) == 0) wpa1 = true;
+            break;
+        default:
+            break;
+        }
+        i += 2 + n;
+    }
+    if (!have_ssid) {
+        return false; /* every beacon carries an SSID element */
+    }
+    out->ch = ds_ch ? ds_ch : ht_ch;
+
+    if (rsn) {
+        if (akm & AKM_ENT)                         out->sec = HD_SEC_ENTERPRISE;
+        else if ((akm & AKM_SAE) && (akm & AKM_PSK)) out->sec = HD_SEC_WPA2_WPA3;
+        else if (akm & AKM_SAE)                    out->sec = HD_SEC_WPA3;
+        else if (akm & AKM_PSK)                    out->sec = HD_SEC_WPA2;
+        else if (akm & AKM_OWE)                    out->sec = HD_SEC_OWE;
+        else                                       out->sec = HD_SEC_OTHER;
+    } else if (privacy) {
+        out->sec = wpa1 ? HD_SEC_WPA : HD_SEC_WEP;
+    } else {
+        out->sec = HD_SEC_OPEN;
+    }
+    return true;
+}
+
+const char *hd_sec_name(uint8_t sec)
+{
+    static const char *names[] = {"open", "wep", "wpa", "wpa2", "wpa2/wpa3", "wpa3", "enterprise", "owe", "other"};
+    return sec < sizeof(names) / sizeof(names[0]) ? names[sec] : "other";
+}
+
 const char *hd_sub_name(uint8_t sub)
 {
     return sub == HD_SUB_DEAUTH ? "deauth" : "disassoc";

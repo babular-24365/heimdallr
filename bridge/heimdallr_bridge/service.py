@@ -29,6 +29,7 @@ import time
 from typing import Callable, List, Optional
 
 from . import __version__, serial_link
+from .aps import ApBook
 from .outputs import JsonlWriter, NullWriter, StatusFile, StdoutWriter
 from .ragnar_devices import DEFAULT_RAGNAR_DIR, DeviceDirectory
 from .rules import DEFAULTS as RULE_DEFAULTS, Rules
@@ -45,6 +46,7 @@ DEFAULTS = {
     "frames_log": "/var/lib/heimdallr/frames.jsonl",
     "frames_log_max_mb": 20,
     "status_file": "/var/lib/heimdallr/status.json",
+    "aps_file": "/var/lib/heimdallr/aps.json",       # AP radios learned from beacons
     "rescan_s": 5,                                  # how often to look for the node
     "silence_s": 90,                                # reconnect if the node goes quiet this long
 }
@@ -80,8 +82,10 @@ class Bridge:
     def __init__(self, cfg: dict, findings, frames, status: StatusFile,
                  directory: Optional[DeviceDirectory] = None,
                  clock: Callable[[], float] = time.monotonic,
-                 wall: Callable[[], float] = time.time) -> None:
+                 wall: Callable[[], float] = time.time,
+                 aps: Optional[ApBook] = None) -> None:
         self.cfg = cfg
+        self.aps = aps if aps is not None else ApBook(None, clock=wall)
         self.findings = findings
         self.frames = frames
         self.status_file = status
@@ -158,7 +162,7 @@ class Bridge:
             return out
         if t == "hb":
             self.status["heartbeat"] = {k: rec.get(k) for k in (
-                "up_ms", "mgmt", "frames", "dropped", "out_dropped", "ch", "n_channels", "focus_ch", "heap")}
+                "up_ms", "mgmt", "frames", "dropped", "out_dropped", "ch", "n_channels", "focus_ch", "aps", "heap")}
             self._save()
         elif t == "cfg":
             self.status["node_config"] = {k: v for k, v in rec.items() if k != "t"}
@@ -168,6 +172,15 @@ class Bridge:
             self.status["focus"] = {k: v for k, v in rec.items() if k != "t"}
             self._save()
             log.info("node focus: %s", rec)
+        elif t == "ap":
+            if self.aps.learn(rec, self.rules.node):
+                log.debug("AP %s: %s", rec.get("bssid"), rec)
+            self.aps.save()
+            self.status["aps_known"] = len(self.aps)
+        elif t == "aps_end":
+            log.info("node reported its AP table; %d AP radios known", len(self.aps))
+            self.aps.save(force=True)
+            self._save()
         elif t == "hello":
             # Unprompted hello: the node rebooted, so its uptime clock restarted.
             self._sync_clock(rec)
@@ -185,6 +198,7 @@ class Bridge:
             log.warning("could not write status: %s", exc)
 
     def close(self) -> None:
+        self.aps.save(force=True)
         self.findings.close()
         self.frames.close()
 
@@ -192,7 +206,10 @@ class Bridge:
 # --------------------------------------------------------------------------- running
 
 def build(cfg: dict, to_stdout: bool = False, clock=time.monotonic) -> Bridge:
-    directory = DeviceDirectory(cfg["ragnar_dir"], known=cfg.get("known"))
+    aps = ApBook(cfg.get("aps_file")).load()
+    if to_stdout:
+        aps.path = None             # use what was learned before, but write nothing
+    directory = DeviceDirectory(cfg["ragnar_dir"], known=cfg.get("known"), aps=aps)
     directory.refresh(force=True)
     for w in directory.warnings:
         log.warning("device names: %s", w)
@@ -202,7 +219,14 @@ def build(cfg: dict, to_stdout: bool = False, clock=time.monotonic) -> Bridge:
         findings = JsonlWriter(cfg["watchtower_log"])
         frames = JsonlWriter(cfg["frames_log"], max_bytes=int(float(cfg["frames_log_max_mb"]) * 1024 * 1024))
         status = StatusFile(cfg["status_file"])
-    return Bridge(cfg, findings, frames, status, directory, clock=clock)
+    return Bridge(cfg, findings, frames, status, directory, clock=clock, aps=aps)
+
+
+def _version(text: object) -> tuple:
+    try:
+        return tuple(int(x) for x in str(text).split(".")[:3])
+    except ValueError:
+        return (0,)
 
 
 def run(cfg: dict, bridge: Bridge, stop: threading.Event) -> None:
@@ -216,6 +240,8 @@ def run(cfg: dict, bridge: Bridge, stop: threading.Event) -> None:
             continue
         log.info("connected to node %s on %s (fw %s)", link.hello.get("node"), link.device, link.hello.get("ver"))
         bridge.connected(link.device, link.hello)
+        if _version(link.hello.get("ver")) >= (0, 2, 0):
+            link.send({"cmd": "aps"})       # learn every AP the node already knows
         why = "stopped"
         last = time.monotonic()
         try:

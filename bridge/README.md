@@ -9,7 +9,8 @@ What it does:
 2. **Names the devices** in each frame (see [Device names from Ragnar](#device-names-from-ragnar)).
 3. **Logs every frame** to `/var/lib/heimdallr/frames.jsonl` (rotated at 20 MB, two old files kept). This file is outside Watchtower's folder on purpose.
 4. **Writes findings** chosen by the alert profile to `/var/log/ragnar/heimdallr.jsonl`. Watchtower picks up any `.jsonl` file there, so no change to Ragnar is needed.
-5. **Keeps a status file,** `/var/lib/heimdallr/status.json`: connected or searching, the port, the node name, firmware version and its latest heartbeat.
+5. **Learns your APs** from the sensor's beacon reports and saves them in `/var/lib/heimdallr/aps.json`, so AP radios are named by their network with no config. List them with `python3 -m heimdallr_bridge.aps`. Radios not heard for 30 days are forgotten.
+6. **Keeps a status file,** `/var/lib/heimdallr/status.json`: connected or searching, the port, the node name, firmware version and its latest heartbeat.
 
 It starts and stops with Ragnar (`ragnar.service`). It works with no config file at all.
 
@@ -94,6 +95,7 @@ Example findings (made-up addresses):
 | `watchtower_log` | `/var/log/ragnar/heimdallr.jsonl` | Findings |
 | `frames_log`, `frames_log_max_mb` | `/var/lib/heimdallr/frames.jsonl`, 20 | Every frame |
 | `status_file` | `/var/lib/heimdallr/status.json` | State snapshot |
+| `aps_file` | `/var/lib/heimdallr/aps.json` | AP radios learned from beacons |
 | `rescan_s`, `silence_s` | 5, 90 | How often to look for the sensor; reconnect after this long without hearing from it |
 
 Restart after editing: `sudo systemctl restart heimdallr-bridge`.
@@ -115,7 +117,8 @@ Restart after editing: `sudo systemctl restart heimdallr-bridge`.
 | `<ragnar>/data/networks/<network>/db/<network>.db`, table `hosts` | The devices behind Ragnar's network view: MAC, IP, hostname, vendor, network. One database per network Ragnar has scanned. |
 | `<ragnar>/data/networks/.last_ssid` | The network Ragnar is scanning now (the active network) |
 | `<ragnar>/data/asset_meta.json` | Names you assign in Ragnar's **Asset Inventory**. These take priority over hostnames, so naming a device in Ragnar names it in Heimdallr too. |
-| `known` in Heimdallr's config | Your own MAC or MAC-prefix names. Best for AP radios, which Ragnar never sees directly. |
+| `known` in Heimdallr's config | Your own MAC or MAC-prefix names. These win over everything else except Ragnar's exact matches. |
+| `/var/lib/heimdallr/aps.json` | AP radios the sensor learned from beacons (network name, channel, security), saved by the bridge. Names APs with no setup. |
 
 Each address gets one of these match types:
 
@@ -123,6 +126,7 @@ Each address gets one of these match types:
 |---|---|
 | `exact` | Ragnar knows this MAC. The name comes from your Asset Inventory label, else hostname, else vendor and IP. |
 | `config` | Matched a `known` entry; the longest prefix wins |
+| `ap` | An AP radio the sensor heard beaconing, named by its network: `Office WiFi AP (5 GHz, ch 36)`. If Ragnar knows a device with the same first five bytes, `, radio of <that device>` is added. Adds `ssid`, `band`, `ch`, `sec` and `pmf`. |
 | `near` | Same first five bytes as a device Ragnar knows (ignoring the locally-administered bit). Usually one of that AP's radios (BSSIDs). This is a heuristic. |
 | `broadcast` | `ff:ff:ff:ff:ff:ff`, sent to everyone |
 | `private` | A randomized (private) address not in Ragnar, typically a phone using privacy addressing |
@@ -185,6 +189,7 @@ python -m unittest discover -s tests -v
 They use made-up MAC addresses, fake serial ports and a fake Ragnar data folder with the same layout. Two tests need Linux and are skipped elsewhere.
 
 The bridge service tests cover:
+- learned APs: new and changed radios, hidden networks, saving, forgetting, naming, and `known` taking priority
 - the alert profiles, thresholds, windows, repeats and escalation, `watch` and `ignore`
 - the Watchtower finding format
 - finding the sensor: skipping busy ports and other boards, keeping frames that arrive before `hello`, losing the device

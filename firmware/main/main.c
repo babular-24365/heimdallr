@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "ap.h"
 #include "cmd.h"
 #include "config.h"
 #include "esp_event.h"
@@ -31,6 +32,7 @@ static void sniff_cb(void *buf, wifi_promiscuous_pkt_type_t type)
         return; /* the radio flagged this frame as received with errors */
     }
     hd_report_count_mgmt();
+    hd_ap_sniff(pkt->payload, pkt->rx_ctrl.sig_len, (int8_t)pkt->rx_ctrl.rssi, hd_report_channel());
     hd_frame_t f;
     if (!hd_parse_deauth(pkt->payload, pkt->rx_ctrl.sig_len, &f)) {
         return;
@@ -158,6 +160,7 @@ void app_main(void)
     ESP_ERROR_CHECK(err);
 
     hd_report_init();
+    hd_ap_init();
     hd_config_init();
     hd_cmd_start();
 
