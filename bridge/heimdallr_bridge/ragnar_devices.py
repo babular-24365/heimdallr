@@ -139,6 +139,36 @@ def _clean(value: object) -> str:
     return "" if text.strip("()[] ").lower() in _EMPTY else text
 
 
+_LOCAL_SUFFIXES = (".localdomain", ".home.arpa", ".local", ".lan", ".home")
+
+
+def _clean_vendor(value: object) -> str:
+    """Like _clean, and also drops Ragnar's "Unknown ..." variants, such as
+    "(Unknown: locally administered)" and "Unknown (discovered by ping)"."""
+    text = _clean(value)
+    return "" if text.strip("()[] ").lower().startswith("unknown") else text
+
+
+def _clean_hostname(value: object) -> str:
+    """Drops local-domain suffixes and repeats: Ragnar can store one device's
+    names as "a.localdomain / a.localdomain / ...". Different names are kept."""
+    names: List[str] = []
+    seen = set()
+    for part in _clean(value).split(" / "):
+        name = part.strip().rstrip(".")
+        for suffix in _LOCAL_SUFFIXES:
+            if name.lower().endswith(suffix) and len(name) > len(suffix):
+                name = name[: -len(suffix)]
+                break
+        if _clean(name) and name.lower() not in seen:
+            seen.add(name.lower())
+            names.append(name)
+    # Ragnar cuts long values off, so the last repeat can be a truncated "Office-MB".
+    if len(names) > 1 and any(n.lower().startswith(names[-1].lower()) for n in names[:-1]):
+        names.pop()
+    return " / ".join(names)
+
+
 def _best_name(label: str, hostname: str, vendor: str, ip: str, mac: str) -> str:
     """Label, else hostname, else "Vendor device (ip)", else vendor, ip or the MAC."""
     for candidate in (label, hostname):
@@ -397,8 +427,8 @@ def _read_hosts(path: Path, network: str, slug: str = "") -> List[Device]:
             mac=mac,
             name="",
             ip=_clean(rec.get("ip")),
-            hostname=_clean(rec.get("hostname")),
-            vendor=_clean(rec.get("vendor")),
+            hostname=_clean_hostname(rec.get("hostname")),
+            vendor=_clean_vendor(rec.get("vendor")),
             network=network,
             status=_clean(rec.get("status")),
             last_seen=_clean(rec.get("last_seen")),

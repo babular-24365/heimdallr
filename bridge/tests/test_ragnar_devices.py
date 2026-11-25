@@ -260,6 +260,33 @@ class ActiveNetworkTest(unittest.TestCase):
         self.assertIn(AP_DEVICE, run("--all-networks"))
         self.assertIn(AP_DEVICE, run("--network", "Home WiFi"))
 
+    def test_vendor_unknown_variants(self):
+        for vendor in ("(Unknown)", "(Unknown: locally administered)", "Unknown (discovered by ping)"):
+            self.assertEqual(rd._clean_vendor(vendor), "", vendor)
+        self.assertEqual(rd._clean_vendor("Apple, Inc."), "Apple, Inc.")
+
+    def test_hostname_cleanup(self):
+        self.assertEqual(rd._clean_hostname("ws-01.localdomain"), "ws-01")
+        self.assertEqual(rd._clean_hostname("mbp.localdomain / mbp.localdomain / MBP.localdomain"), "mbp")
+        self.assertEqual(rd._clean_hostname("tv.local / printer.lan"), "tv / printer")  # different names kept
+        self.assertEqual(rd._clean_hostname("Unknown"), "")
+        # Ragnar truncated the stored value mid-repeat
+        self.assertEqual(rd._clean_hostname("Team-MBP.localdomain / Team-MBP.localdomain / Team-MB"), "Team-MBP")
+        self.assertEqual(rd._clean_hostname("tv / tvroom"), "tv / tvroom")  # a longer name isn't a truncation
+        self.assertEqual(rd._clean_hostname(".localdomain"), ".localdomain")  # suffix alone isn't stripped to nothing
+
+    def test_same_name_different_macs_both_listed(self):
+        a, b = "8c:00:00:00:00:01", "98:00:00:00:00:02"
+        self.fake.lan.executemany(
+            "INSERT INTO hosts (mac, ip, hostname, vendor, status, last_seen) VALUES (?,?,?,?,?,?)",
+            [(a, "192.0.2.176", "Team-MBP.localdomain", "", "alive", "2026-11-24T08:00:00"),
+             (b, "192.0.2.253", "Team-MBP.localdomain / Team-MBP.localdomain", "", "alive", "2026-11-24T08:00:00")])
+        self.fake.lan.commit()
+        self.dir.refresh(force=True)
+        named = [(d.mac, d.name) for d in self.dir.records() if d.name == "Team-MBP"]
+        self.assertEqual(sorted(named), [(a, "Team-MBP"), (b, "Team-MBP")])
+        self.assertEqual(self.dir.lookup(b).label, "Team-MBP")
+
     def test_short_date(self):
         self.assertEqual(rd._short_date("2026-11-20 14:03:00"), "2026-11-20")
         self.assertEqual(rd._short_date("not a date"), "not a date")

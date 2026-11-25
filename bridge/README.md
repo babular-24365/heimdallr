@@ -30,7 +30,10 @@ Each address gets one of these match types:
 
 If `.last_ssid` is missing, there are no flags, and the live, most recent record wins.
 
-**Names.** Asset Inventory label, else hostname, else "Vendor device (IP)", else IP, else the bare MAC. Ragnar's `(Unknown)` vendor and hostname values count as missing.
+**Names.** Asset Inventory label, else hostname, else "Vendor device (IP)", else IP, else the bare MAC.
+- Ragnar's "unknown" values count as missing: `(Unknown)`, `(Unknown: locally administered)`, `Unknown (discovered by ping)` and the like.
+- Hostnames lose local-domain suffixes (`.localdomain`, `.local`, `.lan`, `.home`, `.home.arpa`), and a name Ragnar stored several times (`a / a / a`) is shown once. Different names in one record are kept.
+- Each MAC is its own device. Two devices with the same name (for example two MacBooks both called `Team-MBP`) both stay listed and are told apart by their MAC.
 
 How it reads Ragnar:
 - **Read-only, never blocking.** Databases are opened read-only (`mode=ro`). Ragnar runs them in WAL mode, so reads never block its scanner, and a write Ragnar hasn't finished is simply not seen yet.
@@ -77,7 +80,7 @@ python -m unittest discover -s tests -v
 
 The tests build a fake Ragnar data folder with the same layout, using made-up MAC addresses. They cover:
 - the match types
-- name priority, including Ragnar's `(Unknown)` values
+- name priority and cleanup, including Ragnar's "unknown" values and repeated hostnames
 - duplicate records across networks
 - the active network: ranking, flags on earlier scans, and the `list` scopes
 - reading while Ragnar holds an unfinished write
