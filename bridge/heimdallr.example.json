@@ -1,7 +1,25 @@
 {
   "ragnar_dir": "/home/ragnar/Ragnar",
+  "port": null,
   "known": {
     "f0:9f:c2:10:20": "Office AP (all radios)",
     "f0:9f:c2:10:21:3a": "Warehouse AP 5 GHz"
-  }
+  },
+  "alerts": {
+    "profile": "alert",
+    "window_s": 10,
+    "flood_frames": 30,
+    "channel_flood_frames": 60,
+    "channel_flood_senders": 3,
+    "broadcast_high_frames": 10,
+    "realert_s": 60,
+    "troubleshoot_severity": "info",
+    "watch_severity": "low",
+    "watch": [],
+    "ignore": []
+  },
+  "watchtower_log": "/var/log/ragnar/heimdallr.jsonl",
+  "frames_log": "/var/lib/heimdallr/frames.jsonl",
+  "frames_log_max_mb": 20,
+  "status_file": "/var/lib/heimdallr/status.json"
 }

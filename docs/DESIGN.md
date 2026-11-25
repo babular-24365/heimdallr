@@ -4,7 +4,7 @@ A passive Wi-Fi deauthentication and disassociation sensor for Ragnar. A Seeed X
 
 **Why it exists:** Ragnar's CYD node detects deauth floods but only reports a frame count. Tracing a source needs the sender address, BSSID, reason code, signal strength, channel, sequence number and PMF status. The CYD also only hears 2.4 GHz.
 
-**Status:** design. Nothing built yet.
+**Status:** Phase 1 firmware done and tested on hardware. Phase 2 bridge service built and tested against the sensor on a PC; not yet run on the Pi. See section 8 for the Phase 2 decisions.
 
 ---
 
@@ -55,7 +55,7 @@ A passive Wi-Fi deauthentication and disassociation sensor for Ragnar. A Seeed X
 - Implications for us:
   - Keep Heimdallr as **independent code** with its own licence. Don't copy Ragnar source into this repository.
   - Anything contributed upstream to Ragnar falls under Ragnar's licence.
-  - Confirm with the owner that their internal use fits Part B.
+  - The owner's use: checked against Part B, no conflict found (2026-11-25).
 
 ---
 
@@ -140,4 +140,22 @@ Example finding:
 - Does `serial_claims` work across processes?
 - Does the ESP-IDF version we pick support promiscuous mode on 5 GHz on the C5?
 - How does `ragnar.life/forge` source its listings?
-- Which licence for this repository (MIT suggested)? Also confirm the owner's use against Ragnar's Part B terms.
+- Which licence for this repository (MIT suggested)?
+- Does Ragnar's wardriving monitor leave a port alone when another process holds it? (Test on the Pi with wardriving on.)
+
+## 8. Phase 2 decisions (2026-11-25)
+
+Goals: useful as a drop-in for any Ragnar user, ready to integrate into Ragnar later, and adjustable beyond attack alerts.
+
+- **The node reports everything; the Pi decides.** Profiles and thresholds live in the bridge config, so changing them never needs a reflash, and a Ragnar settings page can drive them later.
+- **Profiles:** `alert` (broadcast deauths, floods), `troubleshoot` (adds every disconnect as `info`, with names and plain-English reasons), `off`. Plus `watch`/`ignore` lists. Join and roaming frames (association/reassociation) for full roaming diagnosis are a later firmware addition.
+- **Zero-config by default:** the sensor is found by the `hello` handshake on Espressif USB ports, Ragnar's folder is detected by the installer, and the config file is optional.
+- **Bridge implementation changes from section 4:**
+  - Standard library only. On Linux the port is driven with `termios`, not pyserial, so nothing needs installing; pyserial is only used off Linux for development.
+  - Runs as root rather than DynamicUser: it must see which processes hold a serial port (`/proc/*/fd`, same user as Ragnar), read Ragnar's data and write into `/var/log/ragnar`. The unit is otherwise locked down (`ProtectSystem=strict`, write access only to `/var/log/ragnar` and `/var/lib/heimdallr`).
+  - Starts and stops with `ragnar.service` (`PartOf`, `WantedBy`), and reconnects by rescanning rather than through udev.
+  - Frame times come from the node's uptime, synced at the `hello` handshake, so buffered frames keep their real time and thresholds stay accurate.
+- **Coexisting with the CYD:** ports already open in another process are skipped; held ports are locked (`flock`, `TIOCEXCL`). The CYD's CP210x/CH34x chip and the XIAO's native USB never overlap.
+- **Next, AP names for everyone:** the node reports AP radios it hears in beacons (BSSID, SSID, channel), so APs are named with no config and no vendor-specific code.
+- **Next, the Mesh list:** Ragnar's Mesh → CYD Nodes list is fed by `POST /api/cyd/ingest` with a device token, so the bridge can appear there without changing Ragnar. That endpoint also runs the CYD deauth-flood check on the reported count, so the bridge reports `deauths: 0` and keeps its detail in Watchtower. The proper version, a general sensor-node type, is for our test copy of Ragnar and a proposal upstream.
+- **Integration path:** prototype Ragnar-side changes in a local clone of Ragnar first; a public fork and a proposal to the maintainer come once there's a working proof of concept.

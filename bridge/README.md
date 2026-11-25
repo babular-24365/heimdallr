@@ -1,6 +1,103 @@
 # Heimdallr bridge (Pi side)
 
-Runs on the Ragnar Pi. **Proof of concept so far:** naming the devices in Heimdallr's frames with what Ragnar already knows. The serial reader and Watchtower output come next (Phase 2).
+Runs on the Ragnar Pi. It reads a Heimdallr sensor on USB, names each device with what Ragnar already knows, and writes findings to Ragnar's Watchtower. Standard-library Python 3.7+; nothing to `pip install`.
+
+## The bridge service
+
+What it does:
+1. **Finds the sensor on USB by itself.** It checks Espressif USB serial ports and keeps the one that answers Heimdallr's `hello`. After an unplug it keeps looking and reconnects when the sensor comes back.
+2. **Names the devices** in each frame (see [Device names from Ragnar](#device-names-from-ragnar)).
+3. **Logs every frame** to `/var/lib/heimdallr/frames.jsonl` (rotated at 20 MB, two old files kept). This file is outside Watchtower's folder on purpose.
+4. **Writes findings** chosen by the alert profile to `/var/log/ragnar/heimdallr.jsonl`. Watchtower picks up any `.jsonl` file there, so no change to Ragnar is needed.
+5. **Keeps a status file,** `/var/lib/heimdallr/status.json`: connected or searching, the port, the node name, firmware version and its latest heartbeat.
+
+It starts and stops with Ragnar (`ragnar.service`). It works with no config file at all.
+
+### Install on the Ragnar Pi
+
+Copy the `bridge` folder to the Pi, then from inside it:
+
+```bash
+sudo bash install.sh
+```
+
+The installer:
+- copies the bridge to `/opt/heimdallr/bridge`
+- creates `/etc/ragnar/heimdallr.json` on first install, pointing at Ragnar's folder (an existing config is never overwritten)
+- runs the self-test
+- installs and starts `heimdallr-bridge.service`, tied to `ragnar.service` (or started at boot if there's no `ragnar.service`)
+
+Then:
+
+```bash
+journalctl -u heimdallr-bridge -f        # follow it
+cat /var/lib/heimdallr/status.json       # current state
+tail -f /var/log/ragnar/heimdallr.jsonl  # findings as Watchtower sees them
+sudo bash install.sh uninstall           # remove (keeps config and logs)
+```
+
+To update, copy the new `bridge` folder over and run `sudo bash install.sh` again.
+
+### Try it without installing
+
+```bash
+python3 -m heimdallr_bridge --self-test                    # check the alert rules
+python3 -m heimdallr_bridge --stdout                       # live: print findings, write no files
+python3 -m heimdallr_bridge --stdout --profile troubleshoot
+python3 -m heimdallr_bridge --replay capture.log --stdout  # run a saved capture through it
+```
+
+Stop the installed service first (`sudo systemctl stop heimdallr-bridge`), since only one program can hold the sensor's port.
+
+### Alert profiles
+
+Set `alerts.profile` in the config, or `--profile` on the command line.
+
+| Profile | What goes to Watchtower |
+|---|---|
+| `alert` (default) | Broadcast deauths: `medium` for a few, `high` from `broadcast_high_frames` in the window. Floods: `high` when one sender reaches `flood_frames`, or a channel reaches `channel_flood_frames` from several senders. Normal disconnects and roaming stay out. |
+| `troubleshoot` | Everything in `alert`, plus every disconnect as an `info` finding: who left or was removed, which AP, and the reason code in plain English. For chasing drop-outs and roaming problems. |
+| `off` | Nothing. The frame log still records everything. |
+
+In any profile but `off`:
+- `watch`: MACs or prefixes always reported (as `low`), for following one device.
+- `ignore`: MACs or prefixes never reported.
+
+A standing alert repeats at most every `realert_s`; a jump in severity goes out at once. Thresholds count frames in a sliding `window_s`, timed by the sensor's own clock, so frames that sat in a buffer still land in the right window.
+
+Example findings (made-up addresses):
+
+```json
+{"ts":1795876659.0,"severity":"high","detector":"deauth_flood","summary":"Broadcast deauth from Lobby AP [02:aa:00:00:00:01] on ch 36: 12 frames in 10 s (reason 7: frame from a station that isn't associated)","src":"02:aa:00:00:00:01","target":"ff:ff:ff:ff:ff:ff","bssid":"02:aa:00:00:00:01","module":"heimdallr:c5-lobby","frames":12,"reasons":{"7":12}, ...}
+{"ts":1795876702.1,"severity":"info","detector":"heimdallr_disconnect","summary":"CN-LT-01 [02:bb:00:00:00:02] left AP Lobby AP [02:aa:00:00:00:01] (disassoc, reason 8: station left the network) on ch 36, -61 dBm", ...}
+```
+
+`detector: "deauth_flood"` is the code Ragnar's incident engine already groups as Wi-Fi denial of service, and `bssid` is included so incidents can link the AP.
+
+### Config
+
+`/etc/ragnar/heimdallr.json`; every key is optional. See `heimdallr.example.json` for all of them.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `ragnar_dir` | `/home/ragnar/Ragnar` | Ragnar's folder, for device names |
+| `port` | `null` (find automatically) | Pin a serial port, for example `/dev/ttyACM0` |
+| `known` | `{}` | MAC or prefix → name, for AP radios |
+| `alerts` | profile `alert` | Profile, thresholds, `watch` and `ignore` |
+| `watchtower_log` | `/var/log/ragnar/heimdallr.jsonl` | Findings |
+| `frames_log`, `frames_log_max_mb` | `/var/lib/heimdallr/frames.jsonl`, 20 | Every frame |
+| `status_file` | `/var/lib/heimdallr/status.json` | State snapshot |
+| `rescan_s`, `silence_s` | 5, 90 | How often to look for the sensor; reconnect after this long without hearing from it |
+
+Restart after editing: `sudo systemctl restart heimdallr-bridge`.
+
+### Sharing USB with the CYD and other devices
+
+- **Ports in use are skipped.** Before opening a port, the bridge checks whether another program already has it open (Ragnar's CYD link, its wardriving monitor, a terminal). If so, it leaves it alone.
+- **Ports it holds are locked.** It locks the port it uses, so programs that respect serial locks stay away.
+- **Other Espressif boards are left alone.** They're asked for `hello` once and closed again if they don't answer as Heimdallr.
+- **The CYD is a different kind of device.** It uses a CP210x/CH34x USB chip, which the bridge doesn't look at, and Ragnar's CYD link doesn't look at the XIAO's built-in USB.
+- **Not yet verified:** Ragnar's wardriving monitor also claims Espressif boards. Check on the Pi with wardriving on.
 
 ## Device names from Ragnar
 
@@ -45,9 +142,9 @@ How it reads Ragnar:
 - Records from earlier scans can be out of date (IP addresses change, phones rotate private addresses). That's why they're flagged.
 - If Ragnar's login and database encryption are turned on, the files may not be readable. Reading Ragnar's web API (`/api/network`, `/api/inventory`) would be the fallback, and it needs a login session.
 
-## Try it on the Ragnar Pi
+### Look up names by hand
 
-Copy the `bridge` folder to the Pi, then from inside it:
+From inside the `bridge` folder:
 
 ```bash
 python3 -m heimdallr_bridge.ragnar_devices list                       # active network only
@@ -78,7 +175,16 @@ From this folder, using the standard library only:
 python -m unittest discover -s tests -v
 ```
 
-The tests build a fake Ragnar data folder with the same layout, using made-up MAC addresses. They cover:
+They use made-up MAC addresses, fake serial ports and a fake Ragnar data folder with the same layout. Two tests need Linux and are skipped elsewhere.
+
+The bridge service tests cover:
+- the alert profiles, thresholds, windows, repeats and escalation, `watch` and `ignore`
+- the Watchtower finding format
+- finding the sensor: skipping busy ports and other boards, keeping frames that arrive before `hello`, losing the device
+- frame times from the sensor's clock, including after a sensor restart
+- config defaults and merging, the status file, frame-log rotation, replay and the self-test
+
+The device-name tests cover:
 - the match types
 - name priority and cleanup, including Ragnar's "unknown" values and repeated hostnames
 - duplicate records across networks

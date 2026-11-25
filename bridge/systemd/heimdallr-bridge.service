@@ -1,0 +1,38 @@
+[Unit]
+# Heimdallr bridge: reads a Heimdallr deauth sensor on USB and writes named
+# findings to Ragnar's Watchtower (/var/log/ragnar/heimdallr.jsonl).
+# Starts and stops with Ragnar; finds the sensor again after a replug.
+#   sudo ./install.sh                 (installs this unit)
+#   journalctl -u heimdallr-bridge -f
+Description=Heimdallr bridge (deauth sensor to Ragnar Watchtower)
+After=ragnar.service
+PartOf=ragnar.service
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/heimdallr/bridge
+ExecStart=/usr/bin/python3 -m heimdallr_bridge --config /etc/ragnar/heimdallr.json
+Restart=always
+RestartSec=5
+Environment=PYTHONUNBUFFERED=1
+# Runs as root like Ragnar: it reads Ragnar's data, writes into Ragnar's log
+# folder and checks which processes hold a serial port before touching it.
+# Everything else is locked down. It never transmits Wi-Fi frames.
+StateDirectory=heimdallr
+ReadWritePaths=-/var/log/ragnar
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+NoNewPrivileges=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+LockPersonality=yes
+MemoryMax=128M
+Nice=5
+
+[Install]
+WantedBy=ragnar.service

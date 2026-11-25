@@ -1,0 +1,279 @@
+"""Decide which deauth/disassoc frames become Watchtower findings.
+
+The node reports every frame it hears; this module applies a **profile**:
+
+* ``alert`` (default): broadcast deauths, and floods from one sender or across a
+  channel. Normal disconnects and roaming stay out of Watchtower.
+* ``troubleshoot``: the alerts above, plus every disconnect as an ``info``
+  finding with the devices named and the reason code in plain English. For
+  chasing drop-outs and roaming problems.
+* ``off``: nothing goes to Watchtower (the frame log still records everything).
+
+``watch`` lists MACs (or prefixes) that are always reported, in any profile but
+``off``; ``ignore`` lists MACs that never are. Thresholds count frames within a
+sliding window (``window_s``).
+"""
+
+from __future__ import annotations
+
+import time
+from collections import Counter, deque
+from typing import Callable, Deque, Dict, Iterable, List, Optional, Tuple
+
+from .reasons import describe
+
+BROADCAST = "ff:ff:ff:ff:ff:ff"
+PROFILES = ("off", "alert", "troubleshoot")
+SEV_RANK = {"info": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}
+
+DEFAULTS = {
+    "profile": "alert",
+    "window_s": 10,
+    "flood_frames": 30,            # unicast frames from one sender in the window
+    "channel_flood_frames": 60,    # frames on one channel in the window ...
+    "channel_flood_senders": 3,    # ... from at least this many senders
+    "broadcast_high_frames": 10,   # broadcast frames from one sender: medium below, high at/above
+    "realert_s": 60,               # repeat a standing alert at most this often (escalations go at once)
+    "troubleshoot_severity": "info",
+    "watch_severity": "low",
+    "watch": [],
+    "ignore": [],
+}
+
+Lookup = Callable[[str], Optional[dict]]
+
+
+def _prefixes(values: Iterable[object]) -> List[str]:
+    out = []
+    for v in values or []:
+        if isinstance(v, str) and v.strip():
+            out.append(v.strip().lower().replace("-", ":").rstrip(":"))
+    return out
+
+
+def _matches(mac: Optional[str], prefixes: List[str]) -> bool:
+    return bool(mac) and any(mac.startswith(p) for p in prefixes)
+
+
+class Window:
+    """Frames seen for one key within the last ``span`` seconds."""
+
+    def __init__(self, span: float) -> None:
+        self.span = span
+        self.items: Deque[Tuple[float, int, Optional[int], str, str]] = deque()
+
+    def add(self, now: float, count: int, reason: Optional[int], target: str, sender: str) -> None:
+        self.items.append((now, count, reason, target, sender))
+        self.prune(now)
+
+    def prune(self, now: float) -> None:
+        while self.items and now - self.items[0][0] > self.span:
+            self.items.popleft()
+
+    @property
+    def frames(self) -> int:
+        return sum(i[1] for i in self.items)
+
+    def reasons(self) -> Dict[str, int]:
+        c: Counter = Counter()
+        for _, n, reason, _, _ in self.items:
+            c["hidden" if reason is None else str(reason)] += n
+        return dict(c)
+
+    def targets(self) -> List[str]:
+        return sorted({i[3] for i in self.items})
+
+    def senders(self) -> List[str]:
+        return sorted({i[4] for i in self.items})
+
+
+class Rules:
+    def __init__(self, config: Optional[dict] = None, lookup: Optional[Lookup] = None,
+                 node: str = "heimdallr", clock: Callable[[], float] = time.monotonic,
+                 wall: Callable[[], float] = time.time) -> None:
+        self.cfg = dict(DEFAULTS)
+        self.cfg.update({k: v for k, v in (config or {}).items() if k in DEFAULTS})
+        if self.cfg["profile"] not in PROFILES:
+            raise ValueError("profile must be one of %s" % ", ".join(PROFILES))
+        for key in ("troubleshoot_severity", "watch_severity"):
+            if self.cfg[key] not in SEV_RANK:
+                raise ValueError("%s must be one of %s" % (key, ", ".join(SEV_RANK)))
+        self._calls = 0
+        self._ts: Optional[float] = None
+        self.lookup = lookup
+        self.node = node
+        self._clock = clock
+        self._wall = wall
+        self._watch = _prefixes(self.cfg["watch"])
+        self._ignore = _prefixes(self.cfg["ignore"])
+        self._windows: Dict[tuple, Window] = {}
+        self._alerted: Dict[tuple, Tuple[float, int]] = {}  # key -> (time, severity rank)
+
+    # -- helpers -------------------------------------------------------------
+
+    def _win(self, key: tuple) -> Window:
+        w = self._windows.get(key)
+        if w is None:
+            w = self._windows[key] = Window(float(self.cfg["window_s"]))
+        return w
+
+    def _who(self, mac: Optional[str]) -> Optional[dict]:
+        if not mac or self.lookup is None:
+            return None
+        try:
+            return self.lookup(mac)
+        except Exception:
+            return None
+
+    def _name(self, mac: Optional[str]) -> str:
+        if not mac:
+            return "?"
+        if mac == BROADCAST:
+            return "everyone (broadcast)"
+        who = self._who(mac)
+        if who and who.get("match") not in (None, "unknown", "invalid", "private"):
+            return "%s [%s]" % (who.get("label") or mac, mac)
+        if who and who.get("match") == "private":
+            return "private address %s" % mac
+        return mac
+
+    def _forget(self, now: float) -> None:
+        """Drop empty windows and old alert memory so state stays small."""
+        for key in list(self._windows):
+            self._windows[key].prune(now)
+            if not self._windows[key].items:
+                del self._windows[key]
+        keep = float(self.cfg["realert_s"]) * 2
+        for key in [k for k, (t, _) in self._alerted.items() if now - t > keep]:
+            del self._alerted[key]
+
+    def _due(self, key: tuple, severity: str, now: float) -> bool:
+        rank = SEV_RANK[severity]
+        last = self._alerted.get(key)
+        if last is None or rank > last[1] or now - last[0] >= float(self.cfg["realert_s"]):
+            self._alerted[key] = (now, rank)
+            return True
+        return False
+
+    def _finding(self, rec: dict, severity: str, detector: str, summary: str,
+                 src: str, target: str, extra: Optional[dict] = None) -> dict:
+        f = {
+            "ts": round(self._ts if self._ts is not None else self._wall(), 3),
+            "severity": severity,
+            "detector": detector,
+            "summary": summary,
+            "src": src,
+            "target": target,
+            "bssid": rec.get("bssid"),
+            "module": "heimdallr:%s" % self.node,
+            "sub": rec.get("sub"),
+            "ch": rec.get("ch"),
+            "rssi": rec.get("rssi"),
+            "prot": rec.get("prot"),
+        }
+        for key, mac in (("src_who", src), ("target_who", target), ("bssid_who", rec.get("bssid"))):
+            who = self._who(mac) if mac and mac != "multiple" else None
+            if who:
+                f[key] = who
+        if extra:
+            f.update(extra)
+        return f
+
+    # -- main ------------------------------------------------------------------
+
+    def reset(self) -> None:
+        """Forget all windows and alerts (the node restarted; its clock did too)."""
+        self._windows.clear()
+        self._alerted.clear()
+
+    def process(self, rec: dict, now: Optional[float] = None, ts: Optional[float] = None) -> List[dict]:
+        """Findings for one ``df`` record (possibly none). ``now`` is the frame's
+        time in seconds on any steady clock (the bridge passes the node's uptime,
+        so frames that sat in a buffer still count in the right window); ``ts`` is
+        its wall-clock time for the finding."""
+        if rec.get("t") != "df" or self.cfg["profile"] == "off":
+            return []
+        src = (rec.get("src") or "").lower()
+        dst = (rec.get("dst") or "").lower()
+        bssid = (rec.get("bssid") or "").lower()
+        if _matches(src, self._ignore) or _matches(dst, self._ignore):
+            return []
+        try:
+            count = max(1, int(rec.get("count") or 1))
+        except (TypeError, ValueError):
+            count = 1
+        reason = rec.get("reason") if isinstance(rec.get("reason"), int) else None
+        ch = rec.get("ch")
+        now = self._clock() if now is None else now
+        self._ts = ts
+        self._calls += 1
+        if self._calls % 256 == 0:
+            self._forget(now)
+        span = int(self.cfg["window_s"])
+        sub = rec.get("sub") or "deauth"
+        findings: List[dict] = []
+
+        if dst == BROADCAST:
+            w = self._win(("bcast", src))
+            w.add(now, count, reason, dst, src)
+            n = w.frames
+            sev = "high" if n >= int(self.cfg["broadcast_high_frames"]) else "medium"
+            if self._due(("bcast", src), sev, now):
+                findings.append(self._finding(
+                    rec, sev, "deauth_flood" if sev == "high" else "deauth_broadcast",
+                    "Broadcast %s from %s on ch %s: %d frame%s in %d s (%s)" % (
+                        sub, self._name(src), ch, n, "" if n == 1 else "s", span,
+                        describe(reason, bool(rec.get("prot")))),
+                    src, BROADCAST, {"frames": n, "window_s": span, "reasons": w.reasons()}))
+        else:
+            w = self._win(("src", src))
+            w.add(now, count, reason, dst, src)
+            n = w.frames
+            if n >= int(self.cfg["flood_frames"]) and self._due(("src", src), "high", now):
+                targets = w.targets()
+                target = targets[0] if len(targets) == 1 else "multiple"
+                to = self._name(target) if target != "multiple" else "%d devices" % len(targets)
+                findings.append(self._finding(
+                    rec, "high", "deauth_flood",
+                    "%s flood from %s to %s on ch %s: %d frames in %d s" % (
+                        sub.capitalize(), self._name(src), to, ch, n, span),
+                    src, target, {"frames": n, "window_s": span, "reasons": w.reasons(),
+                                  "targets": len(targets)}))
+
+        cw = self._win(("ch", ch))
+        cw.add(now, count, reason, dst, src)
+        senders = cw.senders()
+        if (cw.frames >= int(self.cfg["channel_flood_frames"])
+                and len(senders) >= int(self.cfg["channel_flood_senders"])
+                and self._due(("ch", ch), "high", now)):
+            findings.append(self._finding(
+                rec, "high", "deauth_flood",
+                "Deauth flood on ch %s: %d frames from %d senders in %d s" % (
+                    ch, cw.frames, len(senders), span),
+                "multiple", "channel %s" % ch,
+                {"frames": cw.frames, "window_s": span, "senders": len(senders),
+                 "reasons": cw.reasons()}))
+
+        watched = any(_matches(m, self._watch) for m in (src, dst, bssid))
+        if watched or self.cfg["profile"] == "troubleshoot":
+            sev = self.cfg["watch_severity"] if watched else self.cfg["troubleshoot_severity"]
+            findings.append(self._finding(
+                rec, sev, "heimdallr_watch" if watched else "heimdallr_disconnect",
+                self._event_text(rec, sub, src, dst, bssid, reason, count),
+                src, dst, {"frames": count, "reason": reason,
+                           "reason_text": describe(reason, bool(rec.get("prot")))}))
+        return findings
+
+    def _event_text(self, rec: dict, sub: str, src: str, dst: str, bssid: str,
+                    reason: Optional[int], count: int) -> str:
+        why = describe(reason, bool(rec.get("prot")))
+        if src and src == bssid:
+            text = "AP %s disconnected %s (%s, %s)" % (self._name(src), self._name(dst), sub, why)
+        elif dst and dst == bssid:
+            text = "%s left AP %s (%s, %s)" % (self._name(src), self._name(dst), sub, why)
+        else:
+            text = "%s from %s to %s (%s)" % (sub.capitalize(), self._name(src), self._name(dst), why)
+        text += " on ch %s, %s dBm" % (rec.get("ch"), rec.get("rssi"))
+        if count > 1:
+            text += ", %d frames" % count
+        return text

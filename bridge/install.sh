@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+# Install (or remove) the Heimdallr bridge on a Ragnar Pi.
+#   sudo ./install.sh              install or update, then start
+#   sudo ./install.sh uninstall    stop and remove (keeps config and logs)
+set -euo pipefail
+
+PREFIX=/opt/heimdallr
+CONF=/etc/ragnar/heimdallr.json
+UNIT=/etc/systemd/system/heimdallr-bridge.service
+HERE="$(cd "$(dirname "$0")" && pwd)"
+
+die() { echo "error: $*" >&2; exit 1; }
+[ "$(id -u)" -eq 0 ] || die "run with sudo"
+
+has_unit() { systemctl list-unit-files "$1" --no-legend 2>/dev/null | grep -q "^$1"; }
+
+if [ "${1:-install}" = "uninstall" ]; then
+    systemctl disable --now heimdallr-bridge 2>/dev/null || true
+    rm -f "$UNIT"
+    rm -rf "$PREFIX/bridge"
+    systemctl daemon-reload
+    echo "Removed. Kept $CONF, /var/lib/heimdallr and /var/log/ragnar/heimdallr.jsonl."
+    exit 0
+fi
+
+python3 -c 'import sys; sys.exit(sys.version_info < (3, 7))' || die "needs Python 3.7 or newer"
+[ -d "$HERE/heimdallr_bridge" ] || die "run this from the bridge folder"
+
+echo "Installing the bridge to $PREFIX/bridge"
+install -d "$PREFIX/bridge"
+rm -rf "$PREFIX/bridge/heimdallr_bridge"
+cp -r "$HERE/heimdallr_bridge" "$PREFIX/bridge/"
+find "$PREFIX/bridge" -name __pycache__ -type d -prune -exec rm -rf {} +
+install -m 644 "$HERE/heimdallr.example.json" "$PREFIX/bridge/heimdallr.example.json"
+
+# Config: create a minimal one on first install; never overwrite an existing one.
+install -d /etc/ragnar
+if [ ! -f "$CONF" ]; then
+    ragnar_dir=/home/ragnar/Ragnar
+    if has_unit ragnar.service; then
+        wd="$(systemctl show -p WorkingDirectory --value ragnar.service 2>/dev/null || true)"
+        [ -n "$wd" ] && [ -d "$wd/data" ] && ragnar_dir="$wd"
+    fi
+    printf '{\n  "ragnar_dir": "%s",\n  "alerts": {"profile": "alert"}\n}\n' "$ragnar_dir" > "$CONF"
+    chmod 644 "$CONF"
+    echo "Created $CONF (Ragnar at $ragnar_dir)"
+else
+    echo "Keeping existing $CONF"
+fi
+
+# Start with Ragnar when it's installed as ragnar.service, else at boot.
+if has_unit ragnar.service; then
+    install -m 644 "$HERE/systemd/heimdallr-bridge.service" "$UNIT"
+else
+    echo "ragnar.service not found: the bridge will start at boot instead of with Ragnar"
+    sed -e 's/^After=ragnar.service/After=multi-user.target/' -e '/^PartOf=ragnar.service/d' \
+        -e 's/^WantedBy=ragnar.service/WantedBy=multi-user.target/' \
+        "$HERE/systemd/heimdallr-bridge.service" > "$UNIT"
+    chmod 644 "$UNIT"
+fi
+
+(cd "$PREFIX/bridge" && python3 -m heimdallr_bridge --self-test) || die "self-test failed"
+
+systemctl daemon-reload
+systemctl enable heimdallr-bridge >/dev/null
+systemctl restart heimdallr-bridge
+sleep 2
+systemctl --no-pager --lines=5 status heimdallr-bridge || true
+echo
+echo "Installed. Follow it with: journalctl -u heimdallr-bridge -f"
+echo "Status: cat /var/lib/heimdallr/status.json"
