@@ -13,6 +13,8 @@
     "channel_flood_senders": 3,
     "broadcast_high_frames": 10,
     "realert_s": 60,
+    "ap_handshake_reasons": [2, 15, 16, 17, 23],
+    "ap_handshake_severity": "medium",
     "troubleshoot_severity": "info",
     "watch_severity": "low",
     "watch": [],

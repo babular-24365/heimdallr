@@ -77,6 +77,35 @@ class RulesTest(unittest.TestCase):
         g = self.rules().process(df(AP, STA, count=15)) + []
         self.assertEqual(g, [])
 
+    def test_ap_handshake_flood_is_medium(self):
+        r = self.rules()
+        r.process(df(AP, STA, count=15, reason=15))
+        f = r.process(df(AP, STA2, count=15, reason=2))
+        self.assertEqual((f[0]["severity"], f[0]["detector"]), ("medium", "deauth_ap_handshake"))
+        self.assertIn("AP Lobby AP [%s] repeatedly disconnected 2 devices" % AP, f[0]["summary"])
+        self.assertIn("mostly reason 15: 4-way handshake timeout", f[0]["summary"])
+        self.assertIn("wrong password", f[0]["summary"])
+
+    def test_other_reason_in_window_escalates_to_high(self):
+        r = self.rules()
+        self.assertEqual(r.process(df(AP, STA, count=30, reason=15))[0]["severity"], "medium")
+        f = r.process(df(AP, STA, count=1, reason=7))         # attack-style reason joins the window
+        self.assertEqual((f[0]["severity"], f[0]["detector"]), ("high", "deauth_flood"))
+
+    def test_handshake_reasons_only_soften_frames_from_the_ap(self):
+        f = self.rules().process(df(STA, AP, count=30, reason=15))     # sender isn't the BSSID
+        self.assertEqual(f[0]["severity"], "high")
+        f = self.rules().process(df(AP, STA, count=30, reason=None, prot=True))  # reason hidden
+        self.assertEqual(f[0]["severity"], "high")
+
+    def test_handshake_softening_is_configurable(self):
+        f = self.rules(ap_handshake_reasons=[]).process(df(AP, STA, count=30, reason=15))
+        self.assertEqual(f[0]["severity"], "high")
+        f = self.rules(ap_handshake_severity="low").process(df(AP, STA, count=30, reason=15))
+        self.assertEqual(f[0]["severity"], "low")
+        with self.assertRaises(ValueError):
+            self.rules(ap_handshake_severity="meh")
+
     def test_flood_to_several_targets(self):
         r = self.rules()
         r.process(df(AP, STA, count=20))

@@ -64,6 +64,12 @@ In any profile but `off`:
 - `watch`: MACs or prefixes always reported (as `low`), for following one device.
 - `ignore`: MACs or prefixes never reported.
 
+**AP handshake floods are `medium`, not `high`.** An AP that keeps removing devices for handshake or authentication reasons is usually dealing with a wrong password or a security-settings mismatch, not an attack. So a flood counts as `medium` when both of these hold:
+- the frames come from the AP itself (the sender is the BSSID), and
+- every reason in the window is in `ap_handshake_reasons` (default 2, 15, 16, 17, 23).
+
+It's reported with `detector: "deauth_ap_handshake"`, so it shows in Watchtower without paging and without joining Ragnar's Wi-Fi denial-of-service incidents. If any other reason shows up in the window, or the reason is hidden (protected frame), it goes back to a `high` `deauth_flood`. An attacker can fake reason codes, so set `ap_handshake_reasons` to `[]` to turn this off, or change `ap_handshake_severity`.
+
 A standing alert repeats at most every `realert_s`; a jump in severity goes out at once. Thresholds count frames in a sliding `window_s`, timed by the sensor's own clock, so frames that sat in a buffer still land in the right window.
 
 Example findings (made-up addresses):

@@ -149,6 +149,7 @@ Goals: useful as a drop-in for any Ragnar user, ready to integrate into Ragnar l
 
 - **The node reports everything; the Pi decides.** Profiles and thresholds live in the bridge config, so changing them never needs a reflash, and a Ragnar settings page can drive them later.
 - **Profiles:** `alert` (broadcast deauths, floods), `troubleshoot` (adds every disconnect as `info`, with names and plain-English reasons), `off`. Plus `watch`/`ignore` lists. Join and roaming frames (association/reassociation) for full roaming diagnosis are a later firmware addition.
+- **AP handshake floods are `medium`:** a flood whose sender is the BSSID and whose reasons are all handshake/authentication ones (2, 15, 16, 17, 23) is reported as `deauth_ap_handshake` at `medium`, so it doesn't page. Seen on our network: an AP repeatedly removing two devices with reason 15. Any other or hidden reason restores `high`. Configurable, since reason codes can be faked.
 - **Zero-config by default:** the sensor is found by the `hello` handshake on Espressif USB ports, Ragnar's folder is detected by the installer, and the config file is optional.
 - **Bridge implementation changes from section 4:**
   - Standard library only. On Linux the port is driven with `termios`, not pyserial, so nothing needs installing; pyserial is only used off Linux for development.

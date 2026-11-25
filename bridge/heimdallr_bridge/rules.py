@@ -34,6 +34,13 @@ DEFAULTS = {
     "channel_flood_senders": 3,    # ... from at least this many senders
     "broadcast_high_frames": 10,   # broadcast frames from one sender: medium below, high at/above
     "realert_s": 60,               # repeat a standing alert at most this often (escalations go at once)
+    # An AP repeatedly removing clients for handshake/authentication reasons is
+    # usually a wrong password or a security mismatch, not an attack: rate such a
+    # flood lower so it shows in Watchtower without paging. Any other reason in
+    # the window, a hidden (protected) reason, or a sender that isn't the BSSID
+    # keeps the normal severity.
+    "ap_handshake_reasons": [2, 15, 16, 17, 23],
+    "ap_handshake_severity": "medium",
     "troubleshoot_severity": "info",
     "watch_severity": "low",
     "watch": [],
@@ -95,7 +102,8 @@ class Rules:
         self.cfg.update({k: v for k, v in (config or {}).items() if k in DEFAULTS})
         if self.cfg["profile"] not in PROFILES:
             raise ValueError("profile must be one of %s" % ", ".join(PROFILES))
-        for key in ("troubleshoot_severity", "watch_severity"):
+        self._handshake = {str(r) for r in self.cfg["ap_handshake_reasons"] or []}
+        for key in ("troubleshoot_severity", "watch_severity", "ap_handshake_severity"):
             if self.cfg[key] not in SEV_RANK:
                 raise ValueError("%s must be one of %s" % (key, ", ".join(SEV_RANK)))
         self._calls = 0
@@ -229,16 +237,29 @@ class Rules:
             w = self._win(("src", src))
             w.add(now, count, reason, dst, src)
             n = w.frames
-            if n >= int(self.cfg["flood_frames"]) and self._due(("src", src), "high", now):
+            reasons = w.reasons()
+            ap_handshake = bool(src) and src == bssid and bool(self._handshake) \
+                and set(reasons) <= self._handshake
+            sev = self.cfg["ap_handshake_severity"] if ap_handshake else "high"
+            if n >= int(self.cfg["flood_frames"]) and self._due(("src", src), sev, now):
                 targets = w.targets()
                 target = targets[0] if len(targets) == 1 else "multiple"
                 to = self._name(target) if target != "multiple" else "%d devices" % len(targets)
-                findings.append(self._finding(
-                    rec, "high", "deauth_flood",
-                    "%s flood from %s to %s on ch %s: %d frames in %d s" % (
-                        sub.capitalize(), self._name(src), to, ch, n, span),
-                    src, target, {"frames": n, "window_s": span, "reasons": w.reasons(),
-                                  "targets": len(targets)}))
+                extra = {"frames": n, "window_s": span, "reasons": reasons, "targets": len(targets)}
+                if ap_handshake:
+                    top = max(reasons, key=lambda r: reasons[r])
+                    findings.append(self._finding(
+                        rec, sev, "deauth_ap_handshake",
+                        "AP %s repeatedly disconnected %s on ch %s: %d frames in %d s, mostly %s. "
+                        "Usually a wrong password or security-settings mismatch on the device" % (
+                            self._name(src), to, ch, n, span, describe(int(top))),
+                        src, target, extra))
+                else:
+                    findings.append(self._finding(
+                        rec, "high", "deauth_flood",
+                        "%s flood from %s to %s on ch %s: %d frames in %d s" % (
+                            sub.capitalize(), self._name(src), to, ch, n, span),
+                        src, target, extra))
 
         cw = self._win(("ch", ch))
         cw.add(now, count, reason, dst, src)
