@@ -9,6 +9,7 @@
 | File | Change |
 |---|---|
 | `heimdallr_view.py` (new) | Reads the files the Heimdallr bridge already writes: `/var/lib/heimdallr/status.json`, `/var/lib/heimdallr/aps.json`, the last findings in `/var/log/ragnar/heimdallr.jsonl`. Read-only. Costs nothing when Heimdallr isn't installed. |
+| `watchtower.py` | Adds Heimdallr to Watchtower's known sources, so its findings are labelled "Heimdallr (2.4/5 GHz deauth sensor)" like the CYD's. |
 | `webapp_modern.py` | One read-only route, `GET /api/heimdallr/nodes`. It sits behind Ragnar's normal login like the other `/api` routes. |
 | `web/index_modern.html` | The tab button and the view, plus a script cache-buster bump so browsers load the new script. |
 | `web/scripts/ragnar_modern.js` | Loads and renders the view; refreshes every 15 s while the tab is open. |
@@ -40,19 +41,46 @@ sudo systemctl restart ragnar
 
 `git status` isn't a useful check on a running Ragnar: it always lists Ragnar's own runtime files (`config/actions.json`, `web/screen.png`, the `data/` folders), which the patch never touches. `git apply --check` is what matters.
 
-To confirm the three changed files hold only this patch:
+To confirm the changed files hold only this patch:
 
 ```bash
-git diff --stat web/index_modern.html web/scripts/ragnar_modern.js webapp_modern.py
+git diff --stat web/index_modern.html web/scripts/ragnar_modern.js webapp_modern.py watchtower.py
 ```
 
-Expect about 38, 112 and 9 changed lines. Much larger numbers mean the files had other local edits.
+Expect about 38, 112 and 9 changed lines (and 5 in `watchtower.py`). Much larger numbers mean the files had other local edits.
 
 If `git apply` says "Permission denied", put `sudo` in front of it.
 
 Restarting Ragnar also restarts the Heimdallr bridge, since it's tied to Ragnar; it reconnects to the sensor by itself.
 
 Then, in the browser, do a hard refresh (**Ctrl+F5**) and open **Ragnar Mesh → Heimdallr Nodes**.
+
+## Upgrade from an earlier version of the patch
+
+Keep the patch that's applied now, so it can be undone first. Copy the new one under a different name (PowerShell):
+
+```powershell
+pscp D:\ClaudeProjects\ragnar-heimdall\ragnar\heimdallr-nodes.patch <pi-user>@<pi-ip>:heimdallr-nodes-new.patch
+```
+
+Then on the Pi:
+
+```bash
+cd /home/ragnar/Ragnar
+git apply -R ~/heimdallr-nodes.patch            # undo the old version
+git apply --check ~/heimdallr-nodes-new.patch   # should print nothing
+git apply ~/heimdallr-nodes-new.patch
+mv ~/heimdallr-nodes-new.patch ~/heimdallr-nodes.patch
+sudo systemctl restart ragnar
+```
+
+**If `git apply -R` fails** (for example "patch does not apply" on `watchtower.py`), the old patch file was probably replaced by the new one already. A failed `git apply` changes nothing. The new patch is the old one plus the Watchtower label, so apply just that part, then confirm the whole new patch now matches:
+
+```bash
+git apply --check --include=watchtower.py ~/heimdallr-nodes.patch
+git apply --include=watchtower.py ~/heimdallr-nodes.patch
+git apply -R --check ~/heimdallr-nodes.patch      # prints nothing when everything matches
+```
 
 ## Undo
 

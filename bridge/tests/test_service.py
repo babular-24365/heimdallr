@@ -164,6 +164,33 @@ class ServiceTest(unittest.TestCase):
         with redirect_stdout(io.StringIO()):
             self.assertEqual(service.self_test(), 0)
 
+    def test_findings_file_exists_before_first_finding(self):
+        # Watchtower skips a file's existing contents on first sight, so the
+        # file must be there (empty) before anything is written to it.
+        cfg = service.load_config(None)
+        cfg.update(ragnar_dir=str(self.root / "no-ragnar"),
+                   watchtower_log=str(self.root / "log" / "heimdallr.jsonl"),
+                   frames_log=str(self.root / "lib" / "frames.jsonl"),
+                   status_file=str(self.root / "lib" / "status.json"),
+                   aps_file=str(self.root / "lib" / "aps.json"))
+        b = service.build(cfg)
+        try:
+            path = self.root / "log" / "heimdallr.jsonl"
+            self.assertTrue(path.exists())
+            self.assertEqual(path.stat().st_size, 0)
+        finally:
+            b.close()
+
+    def test_test_finding_reaches_the_log(self):
+        log_path = self.root / "heimdallr.jsonl"
+        cfg_path = self.root / "h.json"
+        cfg_path.write_text(json.dumps({"watchtower_log": str(log_path)}))
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(service.main(["--config", str(cfg_path), "--test-finding"]), 0)
+        rec = json.loads(log_path.read_text().strip())
+        self.assertEqual((rec["severity"], rec["detector"]), ("medium", "heimdallr_test"))
+        self.assertIn("summary", rec)
+
     def test_jsonl_writer_rotates(self):
         path = self.root / "frames.jsonl"
         w = JsonlWriter(str(path), max_bytes=200, backups=2)

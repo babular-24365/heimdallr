@@ -145,6 +145,22 @@ index 0000000..80e14de
 +        'aps_total': len(aps),
 +        'findings': findings,
 +    }
+diff --git a/watchtower.py b/watchtower.py
+index 7b1553c..9c83376 100755
+--- a/watchtower.py
++++ b/watchtower.py
+@@ -225,6 +225,11 @@ DEFAULT_SOURCES = {
+     # second WiFi-Defense vantage point.
+     'cydsensor': {'label': 'CYD Sensor (2.4 GHz WiFi Defense)',
+                   'paths': ['/var/log/ragnar/cydsensor.jsonl']},
++    # Heimdallr deauth sensor (XIAO ESP32-C5 on USB, heimdallr-bridge.service):
++    # every deauth/disassoc with sender, target, reason and signal on 2.4 + 5 GHz,
++    # scored by the bridge (detector deauth_flood joins wifi_dos incidents).
++    'heimdallr': {'label': 'Heimdallr (2.4/5 GHz deauth sensor)',
++                  'paths': ['/var/log/ragnar/heimdallr.jsonl']},
+ }
+ 
+ # Directories globbed for `*.jsonl`; the basename becomes the source name. This is
 diff --git a/web/index_modern.html b/web/index_modern.html
 index 84fcb81..fd653ca 100644
 --- a/web/index_modern.html

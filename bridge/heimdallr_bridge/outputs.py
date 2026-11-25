@@ -31,6 +31,12 @@ class JsonlWriter:
             self._fh = open(self.path, "a", encoding="utf-8")
         return self._fh
 
+    def touch(self) -> None:
+        """Create the file now if it doesn't exist. Watchtower skips whatever a
+        file already holds the first time it sees it, so the findings file must
+        exist (empty) before the first finding is written, or that finding is lost."""
+        self._open()
+
     def _rotate(self) -> None:
         self.close()
         for i in range(self.backups - 1, 0, -1):

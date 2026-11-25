@@ -217,6 +217,10 @@ def build(cfg: dict, to_stdout: bool = False, clock=time.monotonic) -> Bridge:
         findings, frames, status = StdoutWriter("finding "), NullWriter(), StatusFile(None)
     else:
         findings = JsonlWriter(cfg["watchtower_log"])
+        try:
+            findings.touch()
+        except OSError as exc:
+            log.warning("cannot create %s: %s", cfg["watchtower_log"], exc)
         frames = JsonlWriter(cfg["frames_log"], max_bytes=int(float(cfg["frames_log_max_mb"]) * 1024 * 1024))
         status = StatusFile(cfg["status_file"])
     return Bridge(cfg, findings, frames, status, directory, clock=clock, aps=aps)
@@ -280,6 +284,27 @@ def replay(path: str, bridge: Bridge) -> int:
         if fh is not sys.stdin:
             fh.close()
     return n
+
+
+def write_test_finding(cfg: dict) -> int:
+    """Append one harmless finding to the Watchtower log, to check that findings
+    reach Watchtower and the Dashboard. It's medium, because the Dashboard shows
+    medium and above, while Watchtower only pages from high (by default)."""
+    finding = {
+        "ts": round(time.time(), 3),
+        "severity": "medium",
+        "detector": "heimdallr_test",
+        "summary": "Heimdallr test finding: the bridge can write to Watchtower",
+        "src": "heimdallr",
+        "target": "test",
+        "module": "heimdallr:test",
+    }
+    w = JsonlWriter(cfg["watchtower_log"])
+    w.write(finding)
+    w.close()
+    print("wrote a test finding to %s; Watchtower should show it within its poll interval (30 s by default)"
+          % cfg["watchtower_log"])
+    return 0
 
 
 def self_test() -> int:
@@ -347,6 +372,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--stdout", action="store_true", help="print findings instead of writing files")
     ap.add_argument("--replay", metavar="FILE", help="run a saved capture through the bridge, then exit")
     ap.add_argument("--self-test", action="store_true", help="check the alert rules and exit")
+    ap.add_argument("--test-finding", action="store_true",
+                    help="write one medium test finding to the Watchtower log and exit (not paged by default)")
     ap.add_argument("-v", "--verbose", action="store_true")
     args = ap.parse_args(argv)
 
@@ -356,6 +383,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         return self_test()
 
     cfg = load_config(args.config, required=args.config != DEFAULT_CONFIG_PATH)
+    if args.test_finding:
+        return write_test_finding(cfg)
     if args.port:
         cfg["port"] = args.port
     if args.profile:

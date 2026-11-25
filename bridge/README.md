@@ -8,7 +8,7 @@ What it does:
 1. **Finds the sensor on USB by itself.** It checks Espressif USB serial ports and keeps the one that answers Heimdallr's `hello`. After an unplug it keeps looking and reconnects when the sensor comes back.
 2. **Names the devices** in each frame (see [Device names from Ragnar](#device-names-from-ragnar)).
 3. **Logs every frame** to `/var/lib/heimdallr/frames.jsonl` (rotated at 20 MB, two old files kept). This file is outside Watchtower's folder on purpose.
-4. **Writes findings** chosen by the alert profile to `/var/log/ragnar/heimdallr.jsonl`. Watchtower picks up any `.jsonl` file there, so no change to Ragnar is needed.
+4. **Writes findings** chosen by the alert profile to `/var/log/ragnar/heimdallr.jsonl`. Watchtower picks up any `.jsonl` file there, so no change to Ragnar is needed. The bridge creates this file as soon as it starts: Watchtower ignores whatever a file already holds the first time it sees it, so a file created by the first finding would lose that finding.
 5. **Learns your APs** from the sensor's beacon reports and saves them in `/var/lib/heimdallr/aps.json`, so AP radios are named by their network with no config. List them with `python3 -m heimdallr_bridge.aps`. Radios not heard for 30 days are forgotten.
 6. **Keeps a status file,** `/var/lib/heimdallr/status.json`: connected or searching, the port, the node name, firmware version and its latest heartbeat.
 
@@ -47,7 +47,12 @@ python3 -m heimdallr_bridge --self-test                    # check the alert rul
 python3 -m heimdallr_bridge --stdout                       # live: print findings, write no files
 python3 -m heimdallr_bridge --stdout --profile troubleshoot
 python3 -m heimdallr_bridge --replay capture.log --stdout  # run a saved capture through it
+sudo python3 -m heimdallr_bridge --test-finding            # check findings reach Watchtower
 ```
+
+`--test-finding` appends one `medium` finding ("Heimdallr test finding: …") to the Watchtower log. Within Watchtower's poll interval (30 s by default) it should appear under **Network → Watchtower** and on the **Dashboard**. It's below Watchtower's default paging level (`high`), so it won't page. Clear it from Watchtower afterwards if you like.
+
+Watchtower also skips anything written before Ragnar last restarted, by design, so a finding from before a restart won't appear there. It's still in the log file and in the Heimdallr Nodes tab.
 
 Stop the installed service first (`sudo systemctl stop heimdallr-bridge`), since only one program can hold the sensor's port.
 
