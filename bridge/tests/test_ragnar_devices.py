@@ -11,7 +11,7 @@ import sqlite3
 import sys
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -173,6 +173,96 @@ class RagnarDevicesTest(unittest.TestCase):
         self.assertEqual(len(lines), 1)
         self.assertEqual(lines[0]["dst_who"]["match"], "broadcast")
         self.assertEqual(lines[0]["src_who"]["match"], "near")
+
+
+GUEST_A = "50:aa:bb:cc:00:01"   # Ragnar's "(Unknown)" vendor, with an IP
+GUEST_B = "50:aa:bb:cc:00:02"   # "(Unknown)" vendor, no IP
+
+
+class ActiveNetworkTest(unittest.TestCase):
+    """Ragnar scanning the wired "lan" network now; "Home WiFi" is an earlier scan."""
+
+    def setUp(self):
+        self.fake = FakeRagnar()
+        nets = self.fake.root / "data" / "networks"
+        (nets / ".last_ssid").write_text("LAN\n", encoding="utf-8")   # slug "lan"
+        self.fake.lan.executemany(
+            "INSERT INTO hosts (mac, ip, hostname, vendor, status, last_seen) VALUES (?,?,?,?,?,?)",
+            [(GUEST_A, "192.0.2.153", "", "(Unknown)", "alive", "2026-11-24T08:00:00"),
+             (GUEST_B, "", "", "(Unknown)", "alive", "2026-11-24T08:00:00")])
+        self.fake.lan.commit()
+        self.dir = rd.DeviceDirectory(str(self.fake.root))
+
+    def tearDown(self):
+        self.fake.close()
+
+    def test_active_network_read_from_last_ssid(self):
+        self.dir.refresh(force=True)
+        self.assertEqual((self.dir.active_ssid, self.dir.active_slug), ("LAN", "lan"))
+
+    def test_active_record_beats_newer_record_elsewhere(self):
+        m = self.dir.lookup(LAPTOP)
+        self.assertEqual(m.device.ip, "192.168.1.41")   # the lan record, though older and degraded
+        self.assertEqual(m.label, "Test laptop")        # no "earlier scan" note
+        self.assertIs(m.to_dict()["active_network"], True)
+        self.assertNotIn("last_seen", m.to_dict())
+
+    def test_earlier_scan_is_named_and_flagged(self):
+        m = self.dir.lookup(AP_DEVICE)
+        self.assertEqual(m.kind, "exact")
+        self.assertEqual(m.label, "U6-Office (from the Home WiFi scan, last seen 2026-11-24)")
+        d = m.to_dict()
+        self.assertIs(d["active_network"], False)
+        self.assertEqual(d["last_seen"], "2026-11-24T10:00:00")
+
+    def test_near_match_carries_the_flag(self):
+        m = self.dir.lookup(AP_BSSID)
+        self.assertEqual(m.kind, "near")
+        self.assertIn("from the Home WiFi scan", m.label)
+        self.assertIs(m.to_dict()["active_network"], False)
+
+    def test_unknown_vendor_is_not_used_as_a_name(self):
+        self.assertEqual(self.dir.lookup(GUEST_A).label, "192.0.2.153")
+        self.assertEqual(self.dir.lookup(GUEST_B).label, GUEST_B)
+        self.assertNotIn("vendor", self.dir.lookup(GUEST_A).to_dict())
+
+    def test_records_scopes(self):
+        active = {d.mac for d in self.dir.records()}
+        self.assertEqual(active, {PHONE, LAPTOP, GUEST_A, GUEST_B})
+        home = self.dir.records("Home WiFi")
+        self.assertEqual({d.mac for d in home}, {AP_DEVICE, LAPTOP})
+        self.assertEqual({d.mac for d in self.dir.records("home_wifi")}, {AP_DEVICE, LAPTOP})
+        everything = [d.mac for d in self.dir.records("all")]
+        self.assertEqual(everything.count(LAPTOP), 2)      # one record per network
+        self.assertIn("11:22:33:44:55:66", everything)     # label-only device
+
+    def test_no_last_ssid_means_no_flags(self):
+        (self.fake.root / "data" / "networks" / ".last_ssid").unlink()
+        self.dir.refresh(force=True)
+        self.assertIsNone(self.dir.active_slug)
+        self.assertNotIn("active_network", self.dir.lookup(AP_DEVICE).to_dict())
+        self.assertEqual(self.dir.lookup(LAPTOP).device.ip, "192.168.1.40")  # live record again
+        self.assertEqual(len(self.dir.records()), len(self.dir.records("all")))
+
+    def test_active_network_without_records_warns(self):
+        (self.fake.root / "data" / "networks" / ".last_ssid").write_text("Brand New", encoding="utf-8")
+        self.dir.refresh(force=True)
+        self.assertTrue(any("Brand New" in w for w in self.dir.warnings))
+        self.assertEqual(self.dir.records(), [])
+
+    def test_cli_list_scopes(self):
+        def run(*extra):
+            buf = io.StringIO()
+            with redirect_stdout(buf), redirect_stderr(io.StringIO()):
+                rd.main(["--ragnar-dir", str(self.fake.root), "list", *extra])
+            return buf.getvalue()
+        self.assertNotIn(AP_DEVICE, run())
+        self.assertIn(AP_DEVICE, run("--all-networks"))
+        self.assertIn(AP_DEVICE, run("--network", "Home WiFi"))
+
+    def test_short_date(self):
+        self.assertEqual(rd._short_date("2026-11-20 14:03:00"), "2026-11-20")
+        self.assertEqual(rd._short_date("not a date"), "not a date")
 
 
 if __name__ == "__main__":

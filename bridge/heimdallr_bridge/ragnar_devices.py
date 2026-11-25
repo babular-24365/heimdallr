@@ -11,13 +11,18 @@ Sources, all on the Ragnar Pi:
 * Optional ``known`` entries from Heimdallr's own config: MAC or MAC-prefix to
   name. Useful for AP radios (BSSIDs), which Ragnar never sees directly.
 
-Ragnar only sees devices on networks the Pi is connected to, so clients on a
-separate guest network/VLAN won't be found. Those that use private (randomized)
-addresses are labelled as such.
+Ragnar keeps one database per network it has scanned, and names the network it is
+scanning now in ``<ragnar>/data/networks/.last_ssid``. Devices on that active
+network win; devices known only from an earlier scan are still named (the sensor
+hears every network in range) but flagged ``active_network: false`` with the date
+Ragnar last saw them. Ragnar only sees networks the Pi has scanned, so clients of
+other networks/VLANs won't be found; private (randomized) addresses are labelled
+as such.
 
 Usage on the Pi::
 
-    python3 -m heimdallr_bridge.ragnar_devices list
+    python3 -m heimdallr_bridge.ragnar_devices list              # active network
+    python3 -m heimdallr_bridge.ragnar_devices list --all-networks
     python3 -m heimdallr_bridge.ragnar_devices lookup aa:bb:cc:dd:ee:ff
     python3 -m heimdallr_bridge.ragnar_devices annotate capture.jsonl
 """
@@ -100,6 +105,8 @@ class Device:
     status: str = ""
     last_seen: str = ""
     source: str = "ragnar"    # ragnar | config
+    network_slug: str = ""    # Ragnar's folder name for that network
+    active: Optional[bool] = None  # on the network Ragnar scans now; None if unknown
 
 
 @dataclass
@@ -117,23 +124,56 @@ class Match:
                 val = getattr(dev, key)
                 if val:
                     d[key] = val
+            if dev.active is not None:
+                d["active_network"] = dev.active
+                if not dev.active and dev.last_seen:
+                    d["last_seen"] = dev.last_seen
         return d
 
 
 def _clean(value: object) -> str:
+    """Empty string for missing values, including Ragnar's "(Unknown)"."""
     if value is None:
         return ""
     text = str(value).strip()
-    return "" if text.lower() in _EMPTY else text
+    return "" if text.strip("()[] ").lower() in _EMPTY else text
 
 
 def _best_name(label: str, hostname: str, vendor: str, ip: str, mac: str) -> str:
+    """Label, else hostname, else "Vendor device (ip)", else vendor, ip or the MAC."""
     for candidate in (label, hostname):
         if candidate:
             return candidate
     if vendor and ip:
         return "%s device (%s)" % (vendor, ip)
     return vendor or ip or mac
+
+
+def slugify(ssid: Optional[str]) -> str:
+    """Ragnar's folder name for a network (NetworkStorageManager._slugify)."""
+    source = ssid.strip().lower() if ssid else "default"
+    source = source.encode("ascii", errors="ignore").decode() or "default"
+    return re.sub(r"[^a-z0-9]+", "_", source).strip("_") or "default"
+
+
+def _short_date(value: str) -> str:
+    """'2026-11-20T14:03:00' -> '2026-11-20'; epoch seconds -> local date."""
+    if re.match(r"^\d{4}-\d{2}-\d{2}", value):
+        return value[:10]
+    try:
+        return time.strftime("%Y-%m-%d", time.localtime(float(value)))
+    except (ValueError, OverflowError, OSError):
+        return value
+
+
+def _where(dev: Device) -> str:
+    """Note for a device known only from an earlier scan, else ''."""
+    if dev.active is not False:
+        return ""
+    text = "from the %s scan" % (dev.network or dev.network_slug or "earlier")
+    if dev.last_seen:
+        text += ", last seen %s" % _short_date(dev.last_seen)
+    return " (%s)" % text
 
 
 # --------------------------------------------------------------------------- directory
@@ -155,6 +195,9 @@ class DeviceDirectory:
         self._loaded_at: Optional[float] = None
         self._by_mac: Dict[str, Device] = {}
         self._by_family: Dict[str, Device] = {}
+        self._records: List[Device] = []  # every network's records, for listing
+        self.active_ssid: Optional[str] = None
+        self.active_slug: Optional[str] = None
         self._known: List[tuple] = []  # (prefix, name), longest prefix first
         self.warnings: List[str] = []
         for key, name in (known or {}).items():
@@ -170,6 +213,8 @@ class DeviceDirectory:
         if not force and self._loaded_at is not None and now - self._loaded_at < self.refresh_s:
             return
         warnings: List[str] = []
+        active_ssid = self._load_active_ssid()
+        active_slug = slugify(active_ssid) if active_ssid else None
         devices = self._load_hosts(warnings)
         labels = self._load_labels(warnings)
 
@@ -177,22 +222,37 @@ class DeviceDirectory:
         for dev in devices:
             dev.label = labels.get(dev.mac, "")
             dev.name = _best_name(dev.label, dev.hostname, dev.vendor, dev.ip, dev.mac)
+            if active_slug is not None:
+                dev.active = dev.network_slug == active_slug
             current = by_mac.get(dev.mac)
             if current is None or _prefer(dev, current):
                 by_mac[dev.mac] = dev
+        if active_slug is not None and devices and not any(d.active for d in devices):
+            warnings.append("no devices recorded yet for the active network %s" % active_ssid)
 
         # Labelled devices that Ragnar's databases don't (or no longer) list.
+        records = list(devices)
         for mac, label in labels.items():
             if mac not in by_mac:
                 by_mac[mac] = Device(mac=mac, name=label, label=label, source="ragnar")
+                records.append(by_mac[mac])
 
+        # An AP's radios point at its best record, so build after choosing those.
         by_family: Dict[str, Device] = {}
-        for dev in by_mac.values():
+        for dev in sorted(by_mac.values(), key=lambda d: not d.active):
             by_family.setdefault(family_key(dev.mac), dev)
 
-        self._by_mac, self._by_family = by_mac, by_family
+        self._by_mac, self._by_family, self._records = by_mac, by_family, records
+        self.active_ssid, self.active_slug = active_ssid, active_slug
         self.warnings = warnings
         self._loaded_at = now
+
+    def _load_active_ssid(self) -> Optional[str]:
+        path = self.ragnar_dir / "data" / "networks" / ".last_ssid"
+        try:
+            return path.read_text(encoding="utf-8").strip() or None
+        except OSError:
+            return None
 
     def _network_dbs(self) -> Iterable[tuple]:
         base = self.ragnar_dir / "data" / "networks"
@@ -209,7 +269,7 @@ class DeviceDirectory:
                     name = ssid
             except OSError:
                 pass
-            found.append((db, name))
+            found.append((db, name, net_dir.name))
         return found
 
     def _load_hosts(self, warnings: List[str]) -> List[Device]:
@@ -217,9 +277,9 @@ class DeviceDirectory:
         if not dbs:
             warnings.append("no Ragnar network databases under %s" % (self.ragnar_dir / "data" / "networks"))
         devices: List[Device] = []
-        for path, network in dbs:
+        for path, network, slug in dbs:
             try:
-                devices.extend(_read_hosts(path, network))
+                devices.extend(_read_hosts(path, network, slug))
             except sqlite3.Error as exc:
                 warnings.append("could not read %s: %s" % (path, exc))
         return devices
@@ -246,8 +306,23 @@ class DeviceDirectory:
     # -- lookups -----------------------------------------------------------
 
     def devices(self) -> List[Device]:
+        """One device per MAC: the record lookups use."""
         self.refresh()
         return sorted(self._by_mac.values(), key=lambda d: (d.network, d.name.lower()))
+
+    def records(self, network: str = "active") -> List[Device]:
+        """Ragnar's records for listing: "active" (the network Ragnar scans now,
+        or everything if that isn't known), "all", or one network by name."""
+        self.refresh()
+        if network == "all" or (network == "active" and self.active_slug is None):
+            chosen = self._records
+        elif network == "active":
+            chosen = [d for d in self._records if d.active]
+        else:
+            want = slugify(network)
+            chosen = [d for d in self._records
+                      if d.network_slug == want or d.network.lower() == network.strip().lower()]
+        return sorted(chosen, key=lambda d: (d.network, d.name.lower()))
 
     def lookup(self, value: object) -> Match:
         self.refresh()
@@ -259,7 +334,7 @@ class DeviceDirectory:
 
         dev = self._by_mac.get(mac)
         if dev is not None:
-            return Match(mac=mac, kind="exact", label=dev.name, device=dev)
+            return Match(mac=mac, kind="exact", label=dev.name + _where(dev), device=dev)
 
         for prefix, name in self._known:
             if mac.startswith(prefix):
@@ -269,7 +344,8 @@ class DeviceDirectory:
         if not is_group(mac):
             near = self._by_family.get(family_key(mac))
             if near is not None:
-                return Match(mac=mac, kind="near", label="%s (likely a radio of this device)" % near.name,
+                return Match(mac=mac, kind="near",
+                             label="%s (likely a radio of this device)%s" % (near.name, _where(near)),
                              device=near)
 
         if is_group(mac):
@@ -288,7 +364,10 @@ class DeviceDirectory:
 
 
 def _prefer(new: Device, old: Device) -> bool:
-    """When a MAC appears in several network databases, keep the live, newest one."""
+    """When a MAC appears in several network databases, keep the record from the
+    active network, else the live one, else the newest."""
+    if bool(new.active) != bool(old.active):
+        return bool(new.active)
     new_alive = new.status in ("alive", "up")
     old_alive = old.status in ("alive", "up")
     if new_alive != old_alive:
@@ -296,7 +375,7 @@ def _prefer(new: Device, old: Device) -> bool:
     return (new.last_seen or "") > (old.last_seen or "")
 
 
-def _read_hosts(path: Path, network: str) -> List[Device]:
+def _read_hosts(path: Path, network: str, slug: str = "") -> List[Device]:
     uri = path.resolve().as_uri() + "?mode=ro"
     conn = sqlite3.connect(uri, uri=True, timeout=5)
     try:
@@ -323,6 +402,7 @@ def _read_hosts(path: Path, network: str) -> List[Device]:
             network=network,
             status=_clean(rec.get("status")),
             last_seen=_clean(rec.get("last_seen")),
+            network_slug=slug,
         ))
     return devices
 
@@ -360,7 +440,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--ragnar-dir", help="Ragnar install directory (default %s)" % DEFAULT_RAGNAR_DIR)
     ap.add_argument("--config", help="Heimdallr config JSON (uses ragnar_dir and known)")
     sub = ap.add_subparsers(dest="cmd", required=True)
-    sub.add_parser("list", help="list the devices Ragnar knows")
+    p_list = sub.add_parser("list", help="list the devices Ragnar knows (active network by default)")
+    scope = p_list.add_mutually_exclusive_group()
+    scope.add_argument("--all-networks", action="store_true", help="every network Ragnar has scanned")
+    scope.add_argument("--network", metavar="NAME", help="one network, by SSID or Ragnar folder name")
     p_lookup = sub.add_parser("lookup", help="look up one or more MACs")
     p_lookup.add_argument("macs", nargs="+")
     p_ann = sub.add_parser("annotate", help="label the df lines of a Heimdallr capture")
@@ -375,7 +458,14 @@ def main(argv: Optional[List[str]] = None) -> int:
         print("warning: " + w, file=sys.stderr)
 
     if args.cmd == "list":
-        for dev in directory.devices():
+        if args.all_networks:
+            scope = "all"
+        elif args.network:
+            scope = args.network
+        else:
+            scope = "active"
+        print("active network: %s" % (directory.active_ssid or "not known (showing all)"), file=sys.stderr)
+        for dev in directory.records(scope):
             print("%-17s  %-15s  %-24s  %s" % (dev.mac, dev.ip or "-", dev.network or "-", dev.name))
     elif args.cmd == "lookup":
         for mac in args.macs:
