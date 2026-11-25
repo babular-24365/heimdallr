@@ -25,6 +25,7 @@ The installer:
 - copies the bridge to `/opt/heimdallr/bridge`
 - creates `/etc/ragnar/heimdallr.json` on first install, pointing at Ragnar's folder (an existing config is never overwritten)
 - runs the self-test
+- lets the locked-down service create SQLite's small `-shm` file under `<ragnar_dir>/data/networks`, which reading a WAL database can need (a drop-in in `/etc/systemd/system/heimdallr-bridge.service.d/`; the databases themselves are only read). If you change `ragnar_dir`, run the installer again.
 - installs and starts `heimdallr-bridge.service`, tied to `ragnar.service` (or started at boot if there's no `ragnar.service`)
 
 Then:

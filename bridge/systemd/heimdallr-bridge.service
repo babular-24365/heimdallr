@@ -20,6 +20,8 @@ Environment=PYTHONUNBUFFERED=1
 # Everything else is locked down. It never transmits Wi-Fi frames.
 StateDirectory=heimdallr
 ReadWritePaths=-/var/log/ragnar
+# install.sh adds a drop-in (heimdallr-bridge.service.d/ragnar-data.conf) allowing
+# <ragnar_dir>/data/networks, where SQLite may need to create its -shm file.
 ProtectSystem=strict
 ProtectHome=read-only
 PrivateTmp=yes

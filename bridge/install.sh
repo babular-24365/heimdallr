@@ -17,7 +17,7 @@ has_unit() { systemctl list-unit-files "$1" --no-legend 2>/dev/null | grep -q "^
 if [ "${1:-install}" = "uninstall" ]; then
     systemctl disable --now heimdallr-bridge 2>/dev/null || true
     rm -f "$UNIT"
-    rm -rf "$PREFIX/bridge"
+    rm -rf "$UNIT.d" "$PREFIX/bridge"
     systemctl daemon-reload
     echo "Removed. Kept $CONF, /var/lib/heimdallr and /var/log/ragnar/heimdallr.jsonl."
     exit 0
@@ -58,6 +58,18 @@ else
         "$HERE/systemd/heimdallr-bridge.service" > "$UNIT"
     chmod 644 "$UNIT"
 fi
+
+# The unit makes the whole filesystem read-only. Reading Ragnar's databases still
+# needs one exception: SQLite has to create a small shared-memory file (-shm) next
+# to a WAL database when Ragnar hasn't left one open. The database itself is
+# opened read-only and never changed. The path comes from the config.
+ragnar_dir="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get("ragnar_dir") or "/home/ragnar/Ragnar")' "$CONF")" \
+    || die "could not read $CONF"
+install -d "$UNIT.d"
+printf '[Service]\n# Written by install.sh from ragnar_dir in %s\nReadWritePaths=-%s/data/networks\n' \
+    "$CONF" "$ragnar_dir" > "$UNIT.d/ragnar-data.conf"
+chmod 644 "$UNIT.d/ragnar-data.conf"
+echo "Allowing SQLite's shared-memory files under $ragnar_dir/data/networks"
 
 (cd "$PREFIX/bridge" && python3 -m heimdallr_bridge --self-test) || die "self-test failed"
 

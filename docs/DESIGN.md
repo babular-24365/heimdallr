@@ -4,7 +4,7 @@ A passive Wi-Fi deauthentication and disassociation sensor for Ragnar. A Seeed X
 
 **Why it exists:** Ragnar's CYD node detects deauth floods but only reports a frame count. Tracing a source needs the sender address, BSSID, reason code, signal strength, channel, sequence number and PMF status. The CYD also only hears 2.4 GHz.
 
-**Status:** Phase 1 firmware done and tested on hardware. Phase 2 bridge service built and tested against the sensor on a PC; not yet run on the Pi. See section 8 for the Phase 2 decisions.
+**Status:** Phase 1 firmware done and tested on hardware. Phase 2 bridge service installed and running on the Ragnar Pi (2026-11-25): finds the sensor by itself, names devices from Ragnar's active network, recovers from unplug/replug, and runs alongside the CYD without interference. See section 8 for the Phase 2 decisions.
 
 ---
 
@@ -141,7 +141,7 @@ Example finding:
 - Does the ESP-IDF version we pick support promiscuous mode on 5 GHz on the C5?
 - How does `ragnar.life/forge` source its listings?
 - Which licence for this repository (MIT suggested)?
-- Does Ragnar's wardriving monitor leave a port alone when another process holds it? (Test on the Pi with wardriving on.)
+- Does Ragnar's wardriving monitor leave a port alone when another process holds it? Untested. Our deployment never runs wardriving and Heimdallr at the same time, so it's deferred; it matters for other users before a Forge release.
 
 ## 8. Phase 2 decisions (2026-11-25)
 
@@ -152,7 +152,7 @@ Goals: useful as a drop-in for any Ragnar user, ready to integrate into Ragnar l
 - **Zero-config by default:** the sensor is found by the `hello` handshake on Espressif USB ports, Ragnar's folder is detected by the installer, and the config file is optional.
 - **Bridge implementation changes from section 4:**
   - Standard library only. On Linux the port is driven with `termios`, not pyserial, so nothing needs installing; pyserial is only used off Linux for development.
-  - Runs as root rather than DynamicUser: it must see which processes hold a serial port (`/proc/*/fd`, same user as Ragnar), read Ragnar's data and write into `/var/log/ragnar`. The unit is otherwise locked down (`ProtectSystem=strict`, write access only to `/var/log/ragnar` and `/var/lib/heimdallr`).
+  - Runs as root rather than DynamicUser: it must see which processes hold a serial port (`/proc/*/fd`, same user as Ragnar), read Ragnar's data and write into `/var/log/ragnar`. The unit is otherwise locked down (`ProtectSystem=strict`, write access only to `/var/log/ragnar`, `/var/lib/heimdallr` and Ragnar's `data/networks`). That last one is needed because opening a WAL database, even read-only, makes SQLite create a `-shm` file when Ragnar hasn't left one; found on the Pi, where the first install couldn't open the active network's database. Running as root, SQLite gives that file the database's owner, so Ragnar is unaffected.
   - Starts and stops with `ragnar.service` (`PartOf`, `WantedBy`), and reconnects by rescanning rather than through udev.
   - Frame times come from the node's uptime, synced at the `hello` handshake, so buffered frames keep their real time and thresholds stay accurate.
 - **Coexisting with the CYD:** ports already open in another process are skipped; held ports are locked (`flock`, `TIOCEXCL`). The CYD's CP210x/CH34x chip and the XIAO's native USB never overlap.
