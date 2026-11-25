@@ -1,9 +1,9 @@
 diff --git a/heimdallr_view.py b/heimdallr_view.py
 new file mode 100644
-index 0000000..80e14de
+index 0000000..ddd69cd
 --- /dev/null
 +++ b/heimdallr_view.py
-@@ -0,0 +1,141 @@
+@@ -0,0 +1,192 @@
 +#!/usr/bin/env python3
 +"""heimdallr_view.py — read-only view of Heimdallr sensor nodes for the Mesh tab.
 +
@@ -13,6 +13,7 @@ index 0000000..80e14de
 +
 +  /var/lib/heimdallr/status.json   bridge + node state, latest heartbeat
 +  /var/lib/heimdallr/aps.json      AP radios learned from beacons
++  /var/lib/heimdallr/clients.json  devices seen joining, with their PMF support
 +  /var/log/ragnar/heimdallr.jsonl  findings (Watchtower already tails this)
 +  /etc/ragnar/heimdallr.json       bridge config (optional)
 +
@@ -27,11 +28,13 @@ index 0000000..80e14de
 +
 +STATUS_PATH = '/var/lib/heimdallr/status.json'
 +APS_PATH = '/var/lib/heimdallr/aps.json'
++CLIENTS_PATH = '/var/lib/heimdallr/clients.json'
 +FINDINGS_PATH = '/var/log/ragnar/heimdallr.jsonl'
 +CONFIG_PATH = '/etc/ragnar/heimdallr.json'
 +
 +STALE_AFTER = 90          # node heartbeats every 30 s
 +MAX_APS = 300
++MAX_CLIENTS = 1000
 +MAX_FINDINGS = 15
 +TAIL_BYTES = 64 * 1024
 +
@@ -108,6 +111,47 @@ index 0000000..80e14de
 +    }
 +
 +
++def _readiness(client, ap_pmf):
++    """ready | at_risk | unknown | not_applicable (same rules as the bridge)."""
++    if not client.get('rsn'):
++        return 'not_applicable'          # open or old-WPA network: PMF doesn't apply
++    if (client.get('pmf') or 0) >= 1:
++        return 'ready'
++    if ap_pmf == 0:
++        return 'unknown'                 # AP has PMF off; some devices only offer it when the AP does
++    return 'at_risk'                     # would be refused if the network required PMF
++
++
++def _pmf_report(raw_clients, raw_aps):
++    clients, nets = [], {}
++    for mac, c in raw_clients.items():
++        if not isinstance(c, dict):
++            continue
++        ap = raw_aps.get(c.get('bssid') or '') if isinstance(raw_aps, dict) else None
++        state = _readiness(c, ap.get('pmf') if isinstance(ap, dict) else None)
++        ssid = c.get('ssid') or ''
++        clients.append({
++            'mac': mac,
++            'name': c.get('name') or '',
++            'match': c.get('match') or '',
++            'ssid': ssid,
++            'sec': c.get('sec') or '',
++            'pmf': c.get('pmf'),
++            'state': state,
++            'joins': c.get('joins') or 0,
++            'roams': c.get('roams') or 0,
++            'last_seen': c.get('last_seen'),
++        })
++        n = nets.setdefault(ssid, {'ssid': ssid, 'total': 0, 'ready': 0, 'at_risk': 0,
++                                   'unknown': 0, 'not_applicable': 0})
++        n['total'] += 1
++        n[state] += 1
++    order = {'at_risk': 0, 'unknown': 1, 'ready': 2, 'not_applicable': 3}
++    clients.sort(key=lambda c: (order[c['state']], (c['name'] or c['mac']).lower()))
++    networks = sorted(nets.values(), key=lambda n: (-n['at_risk'], -n['total'], n['ssid'].lower()))
++    return clients[:MAX_CLIENTS], networks
++
++
 +def snapshot(now=None):
 +    """Everything the Heimdallr Nodes view shows, from the bridge's files."""
 +    now = time.time() if now is None else now
@@ -138,8 +182,15 @@ index 0000000..80e14de
 +    for f in _tail_jsonl(FINDINGS_PATH, MAX_FINDINGS):
 +        findings.append({k: f.get(k) for k in ('ts', 'severity', 'detector', 'summary', 'src', 'target', 'ch')})
 +
++    raw_clients = _read_json(CLIENTS_PATH)
++    clients, networks = _pmf_report(raw_clients if isinstance(raw_clients, dict) else {},
++                                    raw if isinstance(raw, dict) else {})
++
 +    return {
 +        'installed': installed,
++        'clients': clients,
++        'clients_total': len(raw_clients) if isinstance(raw_clients, dict) else 0,
++        'pmf_networks': networks,
 +        'nodes': nodes,
 +        'aps': aps[:MAX_APS],
 +        'aps_total': len(aps),
@@ -162,7 +213,7 @@ index 7b1553c..9c83376 100755
  
  # Directories globbed for `*.jsonl`; the basename becomes the source name. This is
 diff --git a/web/index_modern.html b/web/index_modern.html
-index 84fcb81..fd653ca 100644
+index 84fcb81..44703a4 100644
 --- a/web/index_modern.html
 +++ b/web/index_modern.html
 @@ -4441,6 +4441,7 @@
@@ -173,7 +224,7 @@ index 84fcb81..fd653ca 100644
                  </div>
              </div>
  
-@@ -4819,6 +4820,41 @@
+@@ -4819,6 +4820,68 @@
                  </div>
              </div><!-- /mesh-view-cyd -->
  
@@ -187,27 +238,54 @@ index 84fcb81..fd653ca 100644
 +                        </div>
 +                        <button onclick="loadHeimdallrNodes()" class="bg-slate-700 hover:bg-slate-600 text-white px-4 py-2 rounded-lg text-sm transition-colors">Refresh</button>
 +                    </div>
-+                    <p class="text-sm text-gray-400 mb-3">Passive deauth/disassoc sensors (Seeed XIAO ESP32-C5, 2.4 and 5&nbsp;GHz) cabled to this Pi over USB. Each reports every deauth with its sender, target, reason and signal, and learns nearby APs from their beacons. The Heimdallr bridge service names devices from Ragnar's own data and sends findings to Watchtower. Read-only here; it never transmits.</p>
++                    <div class="flex flex-wrap items-center gap-2 mt-2 mb-3">
++                        <button id="heimdallr-nav-findings" onclick="showHeimdallrPane('findings')" class="px-3 py-1.5 rounded-lg text-sm bg-slate-700 text-gray-300 hover:text-white transition-colors">Findings<span id="heimdallr-badge-findings" class="hidden ml-1.5 text-xs bg-slate-600 text-white px-1.5 rounded-full">0</span></button>
++                        <button id="heimdallr-nav-aps" onclick="showHeimdallrPane('aps')" class="px-3 py-1.5 rounded-lg text-sm bg-slate-700 text-gray-300 hover:text-white transition-colors">Access Points<span id="heimdallr-badge-aps" class="hidden ml-1.5 text-xs bg-slate-600 text-white px-1.5 rounded-full">0</span></button>
++                        <button id="heimdallr-nav-pmf" onclick="showHeimdallrPane('pmf')" class="px-3 py-1.5 rounded-lg text-sm bg-slate-700 text-gray-300 hover:text-white transition-colors">PMF Readiness<span id="heimdallr-badge-pmf" class="hidden ml-1.5 text-xs bg-red-500 text-white font-bold px-1.5 rounded-full">0</span></button>
++                    </div>
++                    <p class="text-sm text-gray-400 mb-4">Passive deauth/disassoc sensors (Seeed XIAO ESP32-C5, 2.4 and 5&nbsp;GHz) cabled to this Pi over USB. Each reports every deauth with its sender, target, reason and signal, learns nearby APs from their beacons, and records which devices support PMF as they join. The Heimdallr bridge service names devices from Ragnar's own data and sends findings to Watchtower. Read-only here; it never transmits.</p>
 +                    <div id="heimdallr-nodes-list" class="bg-slate-800/40 border border-slate-700 rounded-lg divide-y divide-slate-700/50"><p class="text-gray-500 text-sm p-4">Loading…</p></div>
 +                </div>
 +
-+                <div class="glass rounded-xl p-6 mb-4">
-+                    <h4 class="font-semibold mb-2">Recent findings <span class="text-xs text-gray-500 font-normal">— also in Watchtower</span></h4>
-+                    <div id="heimdallr-findings" class="bg-slate-800/40 border border-slate-700 rounded-lg divide-y divide-slate-700/50"><p class="text-gray-500 text-sm p-4">None yet.</p></div>
-+                </div>
-+
 +                <div class="glass rounded-xl p-6">
-+                    <div class="flex items-center justify-between gap-2 mb-2 flex-wrap">
-+                        <h4 class="font-semibold">Learned APs <span id="heimdallr-aps-count" class="text-xs text-gray-500 font-normal"></span></h4>
-+                        <input id="heimdallr-aps-filter" type="text" oninput="renderHeimdallrAps()" placeholder="Filter by name, BSSID, channel…" class="bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-sm w-64 max-w-full">
++                    <div id="heimdallr-pane-findings">
++                        <h4 class="font-semibold mb-2">Recent findings <span class="text-xs text-gray-500 font-normal">— also in Watchtower</span></h4>
++                        <div id="heimdallr-findings" class="bg-slate-800/40 border border-slate-700 rounded-lg divide-y divide-slate-700/50"><p class="text-gray-500 text-sm p-4">None yet.</p></div>
 +                    </div>
-+                    <div class="overflow-x-auto">
-+                        <table class="w-full text-sm">
-+                            <thead class="text-xs text-gray-500 uppercase text-left">
-+                                <tr><th class="py-2 pr-3">Network</th><th class="py-2 pr-3">Band</th><th class="py-2 pr-3">Ch</th><th class="py-2 pr-3">Security</th><th class="py-2 pr-3">PMF</th><th class="py-2 pr-3">Signal</th><th class="py-2">BSSID</th></tr>
-+                            </thead>
-+                            <tbody id="heimdallr-aps-body" class="divide-y divide-slate-700/50"><tr><td colspan="7" class="py-3 text-gray-500">No APs learned yet.</td></tr></tbody>
-+                        </table>
++
++                    <div id="heimdallr-pane-aps" class="hidden">
++                        <div class="flex items-center justify-between gap-2 mb-2 flex-wrap">
++                            <h4 class="font-semibold">Learned APs <span id="heimdallr-aps-count" class="text-xs text-gray-500 font-normal"></span></h4>
++                            <input id="heimdallr-aps-filter" type="text" oninput="renderHeimdallrAps()" placeholder="Filter by name, BSSID, channel…" class="bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-sm w-64 max-w-full">
++                        </div>
++                        <div class="overflow-x-auto">
++                            <table class="w-full text-sm">
++                                <thead class="text-xs text-gray-500 uppercase text-left">
++                                    <tr><th class="py-2 pr-3">Network</th><th class="py-2 pr-3">Band</th><th class="py-2 pr-3">Ch</th><th class="py-2 pr-3">Security</th><th class="py-2 pr-3">PMF</th><th class="py-2 pr-3">Signal</th><th class="py-2">BSSID</th></tr>
++                                </thead>
++                                <tbody id="heimdallr-aps-body" class="divide-y divide-slate-700/50"><tr><td colspan="7" class="py-3 text-gray-500">No APs learned yet.</td></tr></tbody>
++                            </table>
++                        </div>
++                    </div>
++
++                    <div id="heimdallr-pane-pmf" class="hidden">
++                        <div class="flex items-center justify-between gap-2 mb-1 flex-wrap">
++                            <h4 class="font-semibold">PMF readiness <span class="text-xs text-gray-500 font-normal">— which devices would lose Wi-Fi if PMF were required</span></h4>
++                            <div class="flex items-center gap-2 flex-wrap">
++                                <select id="heimdallr-pmf-net" onchange="renderHeimdallrPmf()" class="bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-sm"></select>
++                                <label class="flex items-center gap-1.5 text-sm text-gray-300 cursor-pointer"><input id="heimdallr-pmf-risk" type="checkbox" onchange="renderHeimdallrPmf()" class="rounded bg-slate-900 border-slate-700">At risk only</label>
++                            </div>
++                        </div>
++                        <p class="text-xs text-gray-500 mb-3">Each device says whether it supports Protected Management Frames when it joins or roams. A device appears once it joins while the sensor is listening on that channel, so leave the sensor running for a day for a fuller picture. Results are reliable on networks with PMF set to <em>optional</em>.</p>
++                        <div id="heimdallr-pmf-tiles" class="grid grid-cols-2 md:grid-cols-4 gap-2 text-center mb-3"></div>
++                        <div class="overflow-x-auto">
++                            <table class="w-full text-sm">
++                                <thead class="text-xs text-gray-500 uppercase text-left">
++                                    <tr><th class="py-2 pr-3">Device</th><th class="py-2 pr-3">Status</th><th class="py-2 pr-3">Network</th><th class="py-2 pr-3">Security</th><th class="py-2 pr-3">Seen</th><th class="py-2">MAC</th></tr>
++                                </thead>
++                                <tbody id="heimdallr-pmf-body" class="divide-y divide-slate-700/50"><tr><td colspan="6" class="py-3 text-gray-500">No devices seen joining yet.</td></tr></tbody>
++                            </table>
++                        </div>
 +                    </div>
 +                </div>
 +            </div><!-- /mesh-view-heimdallr -->
@@ -215,17 +293,17 @@ index 84fcb81..fd653ca 100644
              <!-- File Transfer view -->
              <div id="mesh-view-transfer" class="hidden">
                  <div class="glass rounded-xl p-6">
-@@ -10218,7 +10254,7 @@
+@@ -10218,7 +10281,7 @@
      <!-- JavaScript -->
      <script src="/web/scripts/skyview.js?v=20260822-mobile-opacity"></script>
      <script src="/web/scripts/skyview_vr.js?v=20260822-rich-info-panel"></script>
 -    <script src="/web/scripts/ragnar_modern.js?v=20261125-http-watch-v7"></script>
-+    <script src="/web/scripts/ragnar_modern.js?v=20261125-heimdallr-nodes-1"></script>
++    <script src="/web/scripts/ragnar_modern.js?v=20261125-heimdallr-nodes-3"></script>
  
  
  
 diff --git a/web/scripts/ragnar_modern.js b/web/scripts/ragnar_modern.js
-index 192c4e8..3839739 100644
+index 192c4e8..d4f27aa 100644
 --- a/web/scripts/ragnar_modern.js
 +++ b/web/scripts/ragnar_modern.js
 @@ -28977,8 +28977,8 @@ let _xferPollTimer = null;
@@ -239,7 +317,7 @@ index 192c4e8..3839739 100644
      Object.entries(views).forEach(([k, id]) => document.getElementById(id)?.classList.toggle('hidden', k !== view));
      Object.entries(navs).forEach(([k, id]) => {
          const el = document.getElementById(id);
-@@ -28993,6 +28993,114 @@ function showMeshView(view) {
+@@ -28993,6 +28993,202 @@ function showMeshView(view) {
      else _xferStopPolling();
      if (view === 'share') loadMeshShare();
      if (view === 'cyd') { loadCydNodes(); loadCydTokens(); }
@@ -249,10 +327,14 @@ index 192c4e8..3839739 100644
 +
 +// ── Heimdallr nodes (passive deauth sensors on USB; read-only) ───────────────
 +let _heimdallrTimer = null;
++let _heimdallrData = null;
 +let _heimdallrAps = [];
++let _heimdallrPane = 'findings';
++try { _heimdallrPane = localStorage.getItem('heimdallrPane') || 'findings'; } catch (e) { /* storage off */ }
 +
 +function _heimdallrStartPolling() {
 +    _heimdallrStopPolling();
++    showHeimdallrPane(_heimdallrPane, true);
 +    _heimdallrTimer = setInterval(() => {
 +        const view = document.getElementById('mesh-view-heimdallr');
 +        if (!view || view.classList.contains('hidden') || document.hidden) return;
@@ -264,17 +346,42 @@ index 192c4e8..3839739 100644
 +    if (_heimdallrTimer) { clearInterval(_heimdallrTimer); _heimdallrTimer = null; }
 +}
 +
++function showHeimdallrPane(pane, quiet) {
++    const panes = ['findings', 'aps', 'pmf'];
++    if (!panes.includes(pane)) pane = 'findings';
++    _heimdallrPane = pane;
++    try { localStorage.setItem('heimdallrPane', pane); } catch (e) { /* storage off */ }
++    panes.forEach(p => {
++        document.getElementById('heimdallr-pane-' + p)?.classList.toggle('hidden', p !== pane);
++        const btn = document.getElementById('heimdallr-nav-' + p);
++        if (!btn) return;
++        btn.classList.toggle('bg-Ragnar-600', p === pane);
++        btn.classList.toggle('text-white', p === pane);
++        btn.classList.toggle('bg-slate-700', p !== pane);
++        btn.classList.toggle('text-gray-300', p !== pane);
++    });
++    if (!quiet && _heimdallrData) _renderHeimdallrPane();
++}
++
 +function _heimdallrTile(value, label, cls) {
 +    return `<div class="bg-slate-900/40 rounded-lg py-1.5"><div class="text-base font-bold ${cls || ''}">${escapeHtml(String(value))}</div><div class="text-xs text-gray-500 uppercase">${escapeHtml(label)}</div></div>`;
++}
++
++function _heimdallrBadge(id, n) {
++    const el = document.getElementById(id);
++    if (!el) return;
++    el.textContent = String(n);
++    el.classList.toggle('hidden', !n);
 +}
 +
 +function loadHeimdallrNodes() {
 +    const box = document.getElementById('heimdallr-nodes-list');
 +    if (!box) return;
 +    networkAwareFetch('/api/heimdallr/nodes').then(r => r.json()).then(d => {
-+        const nodes = (d && d.nodes) || [];
++        _heimdallrData = d || {};
++        const nodes = _heimdallrData.nodes || [];
 +        if (!nodes.length) {
-+            box.innerHTML = d && d.installed
++            box.innerHTML = _heimdallrData.installed
 +                ? '<p class="text-gray-500 text-sm p-4">The Heimdallr bridge is installed but has not reported yet. Check <code class="text-gray-400">journalctl -u heimdallr-bridge</code>.</p>'
 +                : '<p class="text-gray-500 text-sm p-4">No Heimdallr bridge on this unit. Plug in a Heimdallr sensor and install the bridge service to see it here.</p>';
 +        } else {
@@ -306,12 +413,25 @@ index 192c4e8..3839739 100644
 +                </div>`;
 +            }).join('');
 +        }
-+        _renderHeimdallrFindings((d && d.findings) || []);
-+        _heimdallrAps = (d && d.aps) || [];
-+        const count = document.getElementById('heimdallr-aps-count');
-+        if (count) count.textContent = d && d.aps_total ? `— ${d.aps_total} radios` : '';
-+        renderHeimdallrAps();
++        _heimdallrAps = _heimdallrData.aps || [];
++        const atRisk = (_heimdallrData.pmf_networks || []).reduce((s, n) => s + (n.at_risk || 0), 0);
++        _heimdallrBadge('heimdallr-badge-findings', (_heimdallrData.findings || []).length);
++        _heimdallrBadge('heimdallr-badge-aps', _heimdallrData.aps_total || 0);
++        _heimdallrBadge('heimdallr-badge-pmf', atRisk);
++        _renderHeimdallrPane();
 +    }).catch(() => { box.innerHTML = '<p class="text-red-400 text-sm p-4">Failed to load Heimdallr nodes.</p>'; });
++}
++
++function _renderHeimdallrPane() {
++    if (_heimdallrPane === 'aps') {
++        const count = document.getElementById('heimdallr-aps-count');
++        if (count) count.textContent = _heimdallrData.aps_total ? `— ${_heimdallrData.aps_total} radios` : '';
++        renderHeimdallrAps();
++    } else if (_heimdallrPane === 'pmf') {
++        renderHeimdallrPmf();
++    } else {
++        _renderHeimdallrFindings(_heimdallrData.findings || []);
++    }
 +}
 +
 +function _renderHeimdallrFindings(list) {
@@ -351,6 +471,52 @@ index 192c4e8..3839739 100644
 +        <td class="py-1.5 pr-3 text-gray-400 whitespace-nowrap">${a.rssi != null ? escapeHtml(String(a.rssi)) + ' dBm' : ''}</td>
 +        <td class="py-1.5 font-mono text-xs text-gray-400">${escapeHtml(a.bssid)}</td>
 +    </tr>`).join('');
++}
++
++function renderHeimdallrPmf() {
++    const d = _heimdallrData || {};
++    const sel = document.getElementById('heimdallr-pmf-net');
++    const body = document.getElementById('heimdallr-pmf-body');
++    const tiles = document.getElementById('heimdallr-pmf-tiles');
++    if (!sel || !body || !tiles) return;
++    const nets = d.pmf_networks || [];
++    const keep = sel.value;
++    const opts = [['', `All networks (${d.clients_total || 0})`]].concat(
++        nets.map(n => [n.ssid, `${n.ssid || '(hidden)'} (${n.total}${n.at_risk ? ', ' + n.at_risk + ' at risk' : ''})`]));
++    sel.innerHTML = opts.map(([v, t]) => `<option value="${escapeAttr(v)}">${escapeHtml(t)}</option>`).join('');
++    sel.value = opts.some(o => o[0] === keep) ? keep : '';
++    const net = sel.value;
++    const riskOnly = !!(document.getElementById('heimdallr-pmf-risk') || {}).checked;
++    const all = (d.clients || []).filter(c => net === '' || c.ssid === net);
++    const count = s => all.filter(c => c.state === s).length;
++    tiles.innerHTML = [
++        _heimdallrTile(count('ready'), 'Ready', 'text-green-400'),
++        _heimdallrTile(count('at_risk'), 'Would lose Wi-Fi', count('at_risk') ? 'text-red-400' : ''),
++        _heimdallrTile(count('unknown'), 'Unknown (AP PMF off)', count('unknown') ? 'text-amber-400' : ''),
++        _heimdallrTile(count('not_applicable'), 'Open / WPA'),
++    ].join('');
++    const rows = riskOnly ? all.filter(c => c.state === 'at_risk') : all;
++    if (!rows.length) {
++        body.innerHTML = `<tr><td colspan="6" class="py-3 text-gray-500">${(d.clients || []).length ? 'No matching devices.' : 'No devices seen joining yet.'}</td></tr>`;
++        return;
++    }
++    const st = {
++        ready: ['text-green-400', 'ready'], at_risk: ['text-red-400', 'would lose Wi-Fi'],
++        unknown: ['text-amber-400', 'unknown (AP PMF off)'], not_applicable: ['text-gray-400', 'open/WPA network'],
++    };
++    body.innerHTML = rows.map(c => {
++        const [cls, txt] = st[c.state] || ['text-gray-400', c.state];
++        const pmfNote = c.pmf === 2 ? ' · requires PMF' : '';
++        const seen = c.last_seen ? _cydAgo(Math.max(0, Math.round(Date.now() / 1000 - c.last_seen))) : '';
++        return `<tr>
++            <td class="py-1.5 pr-3 whitespace-nowrap">${c.name ? escapeHtml(c.name) : `<span class="text-gray-500 italic">${c.match === 'private' ? 'private address' : 'unnamed'}</span>`}</td>
++            <td class="py-1.5 pr-3 ${cls} whitespace-nowrap">${escapeHtml(txt + pmfNote)}</td>
++            <td class="py-1.5 pr-3 whitespace-nowrap">${c.ssid ? escapeHtml(c.ssid) : '<span class="text-gray-500 italic">hidden</span>'}</td>
++            <td class="py-1.5 pr-3">${escapeHtml(c.sec || '')}</td>
++            <td class="py-1.5 pr-3 text-gray-400 whitespace-nowrap">${escapeHtml(seen)}</td>
++            <td class="py-1.5 font-mono text-xs text-gray-400">${escapeHtml(c.mac)}</td>
++        </tr>`;
++    }).join('');
  }
  
  // ── CYD hybrid nodes ─────────────────────────────────────────────────────────

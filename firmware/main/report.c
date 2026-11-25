@@ -15,6 +15,7 @@
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "sdkconfig.h"
+#include "sta.h"
 
 #define QUEUE_LEN 256
 #define AGG_SLOTS 32
@@ -256,11 +257,12 @@ static void print_heartbeat(void)
     char line[LINE_LEN];
     snprintf(line, sizeof(line),
              "{\"t\":\"hb\",\"node\":\"%s\",\"up_ms\":%lu,\"mgmt\":%u,\"frames\":%u,\"dropped\":%u,\"lines\":%u,"
-             "\"out_dropped\":%u,\"ch\":%u,\"n_channels\":%u,\"focus_ch\":%u,\"aps\":%lu,\"heap\":%lu}",
+             "\"out_dropped\":%u,\"ch\":%u,\"n_channels\":%u,\"focus_ch\":%u,\"aps\":%lu,\"joins\":%lu,\"heap\":%lu}",
              c.node, (unsigned long)uptime_ms(), atomic_load(&s_mgmt), atomic_load(&s_frames),
              atomic_load(&s_dropped),
              atomic_load(&s_lines), atomic_load(&s_out_drop), atomic_load(&s_ch), c.n_channels,
-             hd_focus_channel(), (unsigned long)hd_ap_count(), (unsigned long)xPortGetFreeHeapSize());
+             hd_focus_channel(), (unsigned long)hd_ap_count(), (unsigned long)hd_sta_count(),
+             (unsigned long)xPortGetFreeHeapSize());
     hd_out_line(line);
 }
 
@@ -280,6 +282,7 @@ static void report_task(void *arg)
             hd_focus_note(&f);
         }
         hd_ap_poll();
+        hd_sta_poll();
         now = xTaskGetTickCount();
         if ((int32_t)(now - window_end) >= 0) {
             flush_agg();

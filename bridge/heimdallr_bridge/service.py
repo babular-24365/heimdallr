@@ -30,6 +30,7 @@ from typing import Callable, List, Optional
 
 from . import __version__, serial_link
 from .aps import ApBook
+from .clients import ClientBook
 from .outputs import JsonlWriter, NullWriter, StatusFile, StdoutWriter
 from .ragnar_devices import DEFAULT_RAGNAR_DIR, DeviceDirectory
 from .rules import DEFAULTS as RULE_DEFAULTS, Rules
@@ -47,6 +48,7 @@ DEFAULTS = {
     "frames_log_max_mb": 20,
     "status_file": "/var/lib/heimdallr/status.json",
     "aps_file": "/var/lib/heimdallr/aps.json",       # AP radios learned from beacons
+    "clients_file": "/var/lib/heimdallr/clients.json",  # devices seen joining (PMF readiness)
     "rescan_s": 5,                                  # how often to look for the node
     "silence_s": 90,                                # reconnect if the node goes quiet this long
 }
@@ -83,9 +85,10 @@ class Bridge:
                  directory: Optional[DeviceDirectory] = None,
                  clock: Callable[[], float] = time.monotonic,
                  wall: Callable[[], float] = time.time,
-                 aps: Optional[ApBook] = None) -> None:
+                 aps: Optional[ApBook] = None, clients: Optional[ClientBook] = None) -> None:
         self.cfg = cfg
         self.aps = aps if aps is not None else ApBook(None, clock=wall)
+        self.clients = clients if clients is not None else ClientBook(None, clock=wall)
         self.findings = findings
         self.frames = frames
         self.status_file = status
@@ -162,7 +165,7 @@ class Bridge:
             return out
         if t == "hb":
             self.status["heartbeat"] = {k: rec.get(k) for k in (
-                "up_ms", "mgmt", "frames", "dropped", "out_dropped", "ch", "n_channels", "focus_ch", "aps", "heap")}
+                "up_ms", "mgmt", "frames", "dropped", "out_dropped", "ch", "n_channels", "focus_ch", "aps", "joins", "heap")}
             self._save()
         elif t == "cfg":
             self.status["node_config"] = {k: v for k, v in rec.items() if k != "t"}
@@ -177,6 +180,17 @@ class Bridge:
                 log.debug("AP %s: %s", rec.get("bssid"), rec)
             self.aps.save()
             self.status["aps_known"] = len(self.aps)
+        elif t == "sta":
+            who = None
+            if self.directory is not None and rec.get("mac"):
+                try:
+                    who = self.directory.lookup(rec["mac"]).to_dict()
+                except Exception:
+                    who = None
+            if self.clients.learn(rec, who, self.rules.node):
+                log.debug("device %s: %s", rec.get("mac"), rec)
+            self.clients.save()
+            self.status["clients_known"] = len(self.clients)
         elif t == "aps_end":
             log.info("node reported its AP table; %d AP radios known", len(self.aps))
             self.aps.save(force=True)
@@ -199,6 +213,7 @@ class Bridge:
 
     def close(self) -> None:
         self.aps.save(force=True)
+        self.clients.save(force=True)
         self.findings.close()
         self.frames.close()
 
@@ -207,8 +222,10 @@ class Bridge:
 
 def build(cfg: dict, to_stdout: bool = False, clock=time.monotonic) -> Bridge:
     aps = ApBook(cfg.get("aps_file")).load()
+    clients = ClientBook(cfg.get("clients_file")).load()
     if to_stdout:
         aps.path = None             # use what was learned before, but write nothing
+        clients.path = None
     directory = DeviceDirectory(cfg["ragnar_dir"], known=cfg.get("known"), aps=aps)
     directory.refresh(force=True)
     for w in directory.warnings:
@@ -223,7 +240,7 @@ def build(cfg: dict, to_stdout: bool = False, clock=time.monotonic) -> Bridge:
             log.warning("cannot create %s: %s", cfg["watchtower_log"], exc)
         frames = JsonlWriter(cfg["frames_log"], max_bytes=int(float(cfg["frames_log_max_mb"]) * 1024 * 1024))
         status = StatusFile(cfg["status_file"])
-    return Bridge(cfg, findings, frames, status, directory, clock=clock, aps=aps)
+    return Bridge(cfg, findings, frames, status, directory, clock=clock, aps=aps, clients=clients)
 
 
 def _version(text: object) -> tuple:

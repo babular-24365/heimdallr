@@ -19,6 +19,7 @@
 #include "led.h"
 #include "nvs_flash.h"
 #include "report.h"
+#include "sta.h"
 #include "sdkconfig.h"
 #include "soc/soc_caps.h"
 
@@ -33,6 +34,7 @@ static void sniff_cb(void *buf, wifi_promiscuous_pkt_type_t type)
     }
     hd_report_count_mgmt();
     hd_ap_sniff(pkt->payload, pkt->rx_ctrl.sig_len, (int8_t)pkt->rx_ctrl.rssi, hd_report_channel());
+    hd_sta_sniff(pkt->payload, pkt->rx_ctrl.sig_len, (int8_t)pkt->rx_ctrl.rssi, hd_report_channel());
     hd_frame_t f;
     if (!hd_parse_deauth(pkt->payload, pkt->rx_ctrl.sig_len, &f)) {
         return;
@@ -161,6 +163,7 @@ void app_main(void)
 
     hd_report_init();
     hd_ap_init();
+    hd_sta_init();
     hd_config_init();
     hd_cmd_start();
 

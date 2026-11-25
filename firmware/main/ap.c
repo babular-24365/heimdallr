@@ -89,29 +89,11 @@ void hd_ap_sniff(const uint8_t *p, uint32_t len, int8_t rssi, uint8_t tuned_ch)
     xQueueSend(s_q, &b, 0); /* full queue: drop; the radio will be heard again */
 }
 
-/* JSON string body for raw SSID bytes: escapes quotes, backslashes and control bytes. */
-static void json_escape(const char *in, uint8_t n, char *out, size_t size)
-{
-    size_t j = 0;
-    for (uint8_t i = 0; i < n && j + 7 < size; i++) {
-        unsigned char c = (unsigned char)in[i];
-        if (c == '"' || c == '\\') {
-            out[j++] = '\\';
-            out[j++] = (char)c;
-        } else if (c < 0x20 || c == 0x7F) {
-            j += snprintf(out + j, size - j, "\\u%04x", c);
-        } else {
-            out[j++] = (char)c; /* bytes >= 0x80 pass through (UTF-8) */
-        }
-    }
-    out[j] = '\0';
-}
-
 static void print_ap(const ap_entry_t *e, const char *why)
 {
     char bssid[18], ssid[33 * 6 + 1], line[400];
     hd_mac_str(e->b.bssid, bssid);
-    json_escape(e->b.ssid, e->b.ssid_len, ssid, sizeof(ssid));
+    hd_json_escape(e->b.ssid, e->b.ssid_len, ssid, sizeof(ssid));
     snprintf(line, sizeof(line),
              "{\"t\":\"ap\",\"bssid\":\"%s\",\"ssid\":\"%s\",\"hidden\":%s,\"ch\":%u,\"rssi\":%d,"
              "\"sec\":\"%s\",\"pmf\":%u,\"why\":\"%s\",\"up_ms\":%lu}",

@@ -200,6 +200,88 @@ bool hd_parse_beacon(const uint8_t *p, uint32_t len, hd_beacon_t *out)
     return true;
 }
 
+/* Key management a device chose (or an AP offers) -> hd_sec_t. */
+static uint8_t sec_from_akm(uint32_t akm)
+{
+    if (akm & AKM_ENT)                           return HD_SEC_ENTERPRISE;
+    if ((akm & AKM_SAE) && (akm & AKM_PSK))      return HD_SEC_WPA2_WPA3;
+    if (akm & AKM_SAE)                           return HD_SEC_WPA3;
+    if (akm & AKM_PSK)                           return HD_SEC_WPA2;
+    if (akm & AKM_OWE)                           return HD_SEC_OWE;
+    return HD_SEC_OTHER;
+}
+
+/*
+ * Association request body: capability (2), listen interval (2), elements.
+ * Reassociation request adds the current AP address (6) before the elements.
+ */
+#define SUB_ASSOC_REQ    0x00
+#define SUB_REASSOC_REQ  0x02
+
+bool hd_parse_assoc(const uint8_t *p, uint32_t len, hd_sta_t *out)
+{
+    if (p == NULL || out == NULL || len < HDR_LEN + 4 + 4) {
+        return false;
+    }
+    uint8_t sub = (p[0] >> 4) & 0xF;
+    if ((p[0] & 0x0F) != 0 || (sub != SUB_ASSOC_REQ && sub != SUB_REASSOC_REQ)) {
+        return false;
+    }
+    if ((p[1] & 0x47) != 0 || (p[10] & 0x01) || (p[16] & 0x01)) {
+        return false; /* no DS/fragment/protected bits; no group sender or BSSID */
+    }
+    memset(out, 0, sizeof(*out));
+    out->reassoc = sub == SUB_REASSOC_REQ;
+    memcpy(out->mac, p + 10, 6);
+    memcpy(out->bssid, p + 16, 6);
+
+    uint32_t i = HDR_LEN + 4 + (out->reassoc ? 6 : 0);
+    uint32_t end = len - 4; /* drop the FCS */
+    bool have_ssid = false, wpa1 = false;
+    uint32_t akm = 0;
+    for (; i + 2 <= end;) {
+        uint8_t id = p[i], n = p[i + 1];
+        const uint8_t *d = p + i + 2;
+        if (i + 2 + n > end) {
+            break;
+        }
+        if (id == 0 && !have_ssid && n <= 32) {
+            have_ssid = true;
+            memcpy(out->ssid, d, n);
+            out->ssid[n] = '\0';
+            out->ssid_len = n;
+        } else if (id == 48) {
+            out->rsn = true;
+            parse_rsn(d, n, &akm, &out->pmf);
+        } else if (id == 221 && n >= 4 && memcmp(d, WPA_OUI, 4) == 0) {
+            wpa1 = true;
+        }
+        i += 2 + n;
+    }
+    if (!have_ssid) {
+        return false; /* every (re)association request names the network */
+    }
+    out->sec = out->rsn ? sec_from_akm(akm) : (wpa1 ? HD_SEC_WPA : HD_SEC_OPEN);
+    return true;
+}
+
+void hd_json_escape(const char *in, uint8_t n, char *out, size_t size)
+{
+    size_t j = 0;
+    for (uint8_t i = 0; i < n && j + 7 < size; i++) {
+        unsigned char c = (unsigned char)in[i];
+        if (c == '"' || c == '\\') {
+            out[j++] = '\\';
+            out[j++] = (char)c;
+        } else if (c < 0x20 || c == 0x7F) {
+            j += snprintf(out + j, size - j, "\\u%04x", c);
+        } else {
+            out[j++] = (char)c; /* bytes >= 0x80 pass through (UTF-8) */
+        }
+    }
+    out[j] = '\0';
+}
+
 const char *hd_sec_name(uint8_t sec)
 {
     static const char *names[] = {"open", "wep", "wpa", "wpa2", "wpa2/wpa3", "wpa3", "enterprise", "owe", "other"};

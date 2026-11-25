@@ -10,7 +10,8 @@ What it does:
 3. **Logs every frame** to `/var/lib/heimdallr/frames.jsonl` (rotated at 20 MB, two old files kept). This file is outside Watchtower's folder on purpose.
 4. **Writes findings** chosen by the alert profile to `/var/log/ragnar/heimdallr.jsonl`. Watchtower picks up any `.jsonl` file there, so no change to Ragnar is needed. The bridge creates this file as soon as it starts: Watchtower ignores whatever a file already holds the first time it sees it, so a file created by the first finding would lose that finding.
 5. **Learns your APs** from the sensor's beacon reports and saves them in `/var/lib/heimdallr/aps.json`, so AP radios are named by their network with no config. List them with `python3 -m heimdallr_bridge.aps`. Radios not heard for 30 days are forgotten.
-6. **Keeps a status file,** `/var/lib/heimdallr/status.json`: connected or searching, the port, the node name, firmware version and its latest heartbeat.
+6. **Records PMF readiness:** each device seen joining, its own PMF support, and its name from Ragnar, in `/var/lib/heimdallr/clients.json`. `python3 -m heimdallr_bridge.clients` prints, per network, which devices would lose Wi-Fi if PMF were required. A device that joined an AP with PMF turned off shows as "unknown", since some devices only offer PMF when the AP does.
+7. **Keeps a status file,** `/var/lib/heimdallr/status.json`: connected or searching, the port, the node name, firmware version and its latest heartbeat.
 
 It starts and stops with Ragnar (`ragnar.service`). It works with no config file at all.
 
@@ -101,6 +102,7 @@ Example findings (made-up addresses):
 | `frames_log`, `frames_log_max_mb` | `/var/lib/heimdallr/frames.jsonl`, 20 | Every frame |
 | `status_file` | `/var/lib/heimdallr/status.json` | State snapshot |
 | `aps_file` | `/var/lib/heimdallr/aps.json` | AP radios learned from beacons |
+| `clients_file` | `/var/lib/heimdallr/clients.json` | Devices seen joining, with PMF support |
 | `rescan_s`, `silence_s` | 5, 90 | How often to look for the sensor; reconnect after this long without hearing from it |
 
 Restart after editing: `sudo systemctl restart heimdallr-bridge`.
@@ -194,6 +196,7 @@ python -m unittest discover -s tests -v
 They use made-up MAC addresses, fake serial ports and a fake Ragnar data folder with the same layout. Two tests need Linux and are skipped elsewhere.
 
 The bridge service tests cover:
+- PMF readiness: the four states, joins and roams, naming, saving and forgetting, and the report
 - learned APs: new and changed radios, hidden networks, saving, forgetting, naming, and `known` taking priority
 - the alert profiles, thresholds, windows, repeats and escalation, `watch` and `ignore`
 - the Watchtower finding format

@@ -32,14 +32,14 @@ If the flash step can't connect, put the board in download mode: hold **BOOT**, 
 After boot (the ROM's own boot text may appear first; ignore any line that doesn't start with `{`):
 
 ```json
-{"t":"hello","fw":"heimdallr","ver":"0.2.0","chip":"esp32c5","node":"heimdallr-a1b2c3","up_ms":312}
+{"t":"hello","fw":"heimdallr","ver":"0.3.0","chip":"esp32c5","node":"heimdallr-a1b2c3","up_ms":312}
 {"t":"cfg","node":"heimdallr-a1b2c3","dwell_ms":250,"channels":[1,6,11,36,40,44,48,149,153,157,161]}
 ```
 
 Every 30 seconds:
 
 ```json
-{"t":"hb","node":"heimdallr-a1b2c3","up_ms":30312,"mgmt":1459,"frames":4,"dropped":0,"lines":3,"out_dropped":0,"ch":44,"n_channels":11,"focus_ch":0,"aps":23,"heap":150000}
+{"t":"hb","node":"heimdallr-a1b2c3","up_ms":30312,"mgmt":1459,"frames":4,"dropped":0,"lines":3,"out_dropped":0,"ch":44,"n_channels":11,"focus_ch":0,"aps":23,"joins":4,"heap":150000}
 ```
 
 | Field | Meaning |
@@ -49,6 +49,7 @@ Every 30 seconds:
 | `dropped` | Frames lost because the internal queue was full (only during a heavy flood) |
 | `out_dropped` | Lines skipped because no program on the host was reading the port. The firmware never stalls waiting for a reader. |
 | `aps` | AP radios in the node's table (see below) |
+| `joins` | Join requests reported since boot (see below) |
 
 For each group of identical frames within one second:
 
@@ -86,6 +87,23 @@ The node learns each AP radio (BSSID) from its beacons and probe responses, so a
 
 - **Light on the radio.** The capture callback passes on each AP at most once every 5 seconds, before parsing anything.
 - **Bounded table.** The node keeps up to 128 radios; when it's full, the one heard longest ago is replaced.
+
+### Devices joining (PMF readiness)
+
+When a device joins or roams to an AP, it says whether it supports Protected Management Frames. The node reports that, so the bridge can show which devices would lose Wi-Fi if PMF were required:
+
+```json
+{"t":"sta","sub":"assoc","mac":"12:34:56:78:9a:bc","bssid":"aa:bb:cc:11:22:33","ssid":"Office WiFi","rsn":true,"pmf":1,"sec":"wpa2","rssi":-61,"ch":36,"up_ms":51234}
+```
+
+| Field | Meaning |
+|---|---|
+| `sub` | `assoc` (first join) or `reassoc` (roam) |
+| `rsn` | The device joined with WPA2/WPA3. `false` means open or old WPA, where PMF doesn't apply. |
+| `pmf` | The device's own PMF support: 0 none, 1 supported, 2 required |
+| `sec` | The security it chose: `wpa2`, `wpa3`, `enterprise`, ... |
+
+Each device is reported at most once every 10 seconds. A device only appears when it joins or roams while the node is on that channel.
 
 Errors appear as `{"t":"err","msg":"..."}`. For example, if a 5 GHz channel isn't allowed by the country setting, it's reported once and skipped.
 

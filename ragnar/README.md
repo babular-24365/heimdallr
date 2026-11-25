@@ -8,17 +8,24 @@
 
 | File | Change |
 |---|---|
-| `heimdallr_view.py` (new) | Reads the files the Heimdallr bridge already writes: `/var/lib/heimdallr/status.json`, `/var/lib/heimdallr/aps.json`, the last findings in `/var/log/ragnar/heimdallr.jsonl`. Read-only. Costs nothing when Heimdallr isn't installed. |
+| `heimdallr_view.py` (new) | Reads the files the Heimdallr bridge already writes: `/var/lib/heimdallr/status.json`, `aps.json`, `clients.json`, and the last findings in `/var/log/ragnar/heimdallr.jsonl`. Works out PMF readiness per device and network. Read-only. Costs nothing when Heimdallr isn't installed. |
 | `watchtower.py` | Adds Heimdallr to Watchtower's known sources, so its findings are labelled "Heimdallr (2.4/5 GHz deauth sensor)" like the CYD's. |
 | `webapp_modern.py` | One read-only route, `GET /api/heimdallr/nodes`. It sits behind Ragnar's normal login like the other `/api` routes. |
 | `web/index_modern.html` | The tab button and the view, plus a script cache-buster bump so browsers load the new script. |
 | `web/scripts/ragnar_modern.js` | Loads and renders the view; refreshes every 15 s while the tab is open. |
 
-The tab shows:
-- each node: status dot, name, port, firmware, last heard
-- tiles: management frames, deauths, APs learned, findings, current channel (or focus), alert profile
-- recent findings, with severity
-- the learned AP list, with a filter: network, band, channel, security, PMF, signal, BSSID
+The tab has two boxes:
+1. **Header box, always visible:**
+   - the title and Refresh
+   - bubble buttons for **Findings**, **Access Points** and **PMF Readiness**, each with a count badge (red for devices at risk)
+   - the description
+   - each node's status: status dot, name, port, firmware, last heard, and tiles for management frames, deauths, APs, findings, channel and alert profile
+2. **The selected section:**
+   - **Findings:** recent findings with severity.
+   - **Access Points:** the learned AP list with a filter (network, band, channel, security, PMF, signal, BSSID).
+   - **PMF Readiness:** devices seen joining, by network, with tiles for ready / would lose Wi-Fi / unknown / open, and an "at risk only" filter.
+
+The browser remembers the last section opened.
 
 Nothing about the CYD changes, and Heimdallr's alerts still go to Watchtower as before.
 
@@ -47,7 +54,7 @@ To confirm the changed files hold only this patch:
 git diff --stat web/index_modern.html web/scripts/ragnar_modern.js webapp_modern.py watchtower.py
 ```
 
-Expect about 38, 112 and 9 changed lines (and 5 in `watchtower.py`). Much larger numbers mean the files had other local edits.
+Expect about 65, 200 and 9 changed lines (and 5 in `watchtower.py`). Much larger numbers mean the files had other local edits.
 
 If `git apply` says "Permission denied", put `sudo` in front of it.
 

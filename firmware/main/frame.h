@@ -1,6 +1,7 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #define HD_SUB_DISASSOC 0x0A
@@ -64,6 +65,29 @@ bool hd_parse_beacon(const uint8_t *payload, uint32_t len, hd_beacon_t *out);
 
 /* "open", "wpa2", "wpa3", ... */
 const char *hd_sec_name(uint8_t sec);
+
+/* What a device says about itself when it joins or roams (association request). */
+typedef struct {
+    uint8_t mac[6];       /* the joining device (addr2) */
+    uint8_t bssid[6];     /* the AP radio it's joining (addr3) */
+    char    ssid[33];
+    uint8_t ssid_len;
+    bool    reassoc;      /* reassociation (roam) rather than a first join */
+    bool    rsn;          /* the device offered RSN (WPA2/WPA3) */
+    uint8_t pmf;          /* the device's own PMF support: 0 none, 1 capable, 2 required */
+    uint8_t sec;          /* hd_sec_t from the key management the device chose */
+    int8_t  rssi;
+    uint8_t ch;
+} hd_sta_t;
+
+/*
+ * Parses an association or reassociation request. Returns true and fills `out`
+ * (except rssi and ch) when it is one.
+ */
+bool hd_parse_assoc(const uint8_t *payload, uint32_t len, hd_sta_t *out);
+
+/* Writes raw bytes as a JSON string body: escapes quotes, backslashes and control bytes. */
+void hd_json_escape(const char *in, uint8_t n, char *out, size_t size);
 
 /* "deauth" or "disassoc". */
 const char *hd_sub_name(uint8_t sub);
