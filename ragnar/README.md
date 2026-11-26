@@ -10,8 +10,8 @@
 |---|---|
 | `heimdallr_view.py` (new) | Reads the files the Heimdallr bridge already writes: `/var/lib/heimdallr/status.json`, `aps.json`, `clients.json`, `trusted.json`, `timeline.json`, and the last findings in `/var/log/ragnar/heimdallr.jsonl`. Works out PMF readiness per device and network. Its only write is the bridge config, from the Settings section. Costs nothing when Heimdallr isn't installed. |
 | `watchtower.py` | Adds Heimdallr to Watchtower's known sources, so its findings are labelled "Heimdallr (2.4/5 GHz deauth sensor)" like the CYD's. |
-| `webapp_modern.py` | Routes behind Ragnar's normal login: `GET /api/heimdallr/nodes` and `GET /api/heimdallr/timeline?mac=` (read-only); `POST /api/heimdallr/settings`, which validates and saves the Settings section into `/etc/ragnar/heimdallr.json`, keeping any other keys (the bridge applies it within a few seconds); and `POST /api/ai/heimdallr-explain`, which sends one finding's or one device's evidence to Ragnar's AI. Also two read-only chat tools in the route table (`get_heimdallr`, `get_heimdallr_device`). |
-| `ai_service.py` | `analyze_heimdallr()`: explains a finding or a device's history, written like Ragnar's other analyses (cached, same language setting, works with OpenAI or a self-hosted model). `_ask()` gains an optional per-call `timeout`; only Heimdallr uses it (90 s, no retry), because a self-hosted model may be busy with Ragnar's other AI requests. Every other call keeps the client's 20 s. |
+| `webapp_modern.py` | Routes behind Ragnar's normal login: `GET /api/heimdallr/nodes` and `GET /api/heimdallr/timeline?mac=` (read-only); `POST /api/heimdallr/settings`, which validates and saves the Settings section into `/etc/ragnar/heimdallr.json`, keeping any other keys (the bridge applies it within a few seconds); `POST /api/ai/heimdallr-explain`, which sends one finding's or one device's evidence to Ragnar's AI; and `POST /api/ai/heimdallr-pmf-plan`, which asks it for a plan to require PMF on one network. Also two read-only chat tools in the route table (`get_heimdallr`, `get_heimdallr_device`). |
+| `ai_service.py` | `analyze_heimdallr()` explains a finding or a device's history and `analyze_pmf_plan()` writes a PMF rollout plan for one network, written like Ragnar's other analyses (cached, same language setting, works with OpenAI or a self-hosted model). `_ask()` gains an optional per-call `timeout`; only Heimdallr uses it (90 s, no retry), because a self-hosted model may be busy with Ragnar's other AI requests. Every other call keeps the client's 20 s. |
 | `ai_chat.py` | The two chat tools and their result shaping, sized for small local models. MAC addresses are shortened to their last three bytes. |
 | `docs/heimdallr.md` (new) | What Heimdallr is, its sections and findings, so the chat's documentation search can answer questions about it. |
 | `web/index_modern.html` | The tab button and the view, plus a script cache-buster bump so browsers load the new script. |
@@ -26,7 +26,7 @@ The tab has two boxes:
 2. **The selected section:**
    - **Findings:** recent findings with severity, each with an **Explain** button when Ragnar's AI is on.
    - **Access Points:** the learned AP list with a filter (network, band, channel, security, PMF, signal, BSSID).
-   - **PMF Readiness:** devices seen joining, by network, with tiles for ready / would lose Wi-Fi / unknown / open, and an "at risk only" filter.
+   - **PMF Readiness:** devices seen joining, by network, with tiles for ready / would lose Wi-Fi / unknown / open, an "at risk only" filter, and **Plan with AI** for the picked network.
    - **Timeline:** each device's joins, roams and disconnects with reasons, with **Explain with AI** for the selected device.
    - **Settings:** your networks (ticked from the networks the sensor has heard), alert profile, listening only on your channels, and watch and ignore lists. Its badge counts radios broadcasting your network names that aren't trusted.
    - In **Access Points**, a "Your networks only" toggle and a **Yours?** column with Trust and Untrust buttons; untrusted radios are listed first.
@@ -60,7 +60,7 @@ To confirm the changed files hold only this patch:
 git diff --stat web/index_modern.html web/scripts/ragnar_modern.js webapp_modern.py watchtower.py ai_service.py ai_chat.py
 ```
 
-Expect about 147, 468 and 92 changed lines, 123 in `ai_service.py`, 78 in `ai_chat.py` and 5 in `watchtower.py`. Much larger numbers mean the files had other local edits.
+Expect about 148, 488 and 118 changed lines, 182 in `ai_service.py`, 78 in `ai_chat.py` and 5 in `watchtower.py`. Much larger numbers mean the files had other local edits.
 
 If `git apply` says "Permission denied", put `sudo` in front of it.
 

@@ -102,7 +102,7 @@ index 9f8996a..f8d6e23 100755
              return {**data, "note": "current state only; past scans are not recorded here"}
      except Exception:  # pragma: no cover - shaping is best-effort
 diff --git a/ai_service.py b/ai_service.py
-index a285e73..e05aa9a 100755
+index a285e73..c9183ed 100755
 --- a/ai_service.py
 +++ b/ai_service.py
 @@ -99,6 +99,11 @@ load_env()
@@ -182,7 +182,7 @@ index a285e73..e05aa9a 100755
                  except Exception as e2:
                      return self._maybe_fallback(system_msg, user_msg, e2)
              else:
-@@ -1192,6 +1208,101 @@ Keep it tight and practical."""
+@@ -1192,6 +1208,160 @@ Keep it tight and practical."""
              self._cache_set(key, resp)
          return resp
  
@@ -281,15 +281,74 @@ index a285e73..e05aa9a 100755
 +            self._cache_set(key, resp)
 +        return resp
 +
++    def analyze_pmf_plan(self, context: Dict):
++        """A plan to require PMF (802.11w) on one network, from Heimdallr's PMF
++        readiness data: which devices would be refused, what to do about each,
++        and the order to roll it out in. `context` comes from
++        heimdallr_view.pmf_plan_context via /api/ai/heimdallr-pmf-plan."""
++        if not self.is_enabled():
++            return None
++        key = self._cache_key("pmfplan", {
++            "net": (context or {}).get('network'),
++            "counts": (context or {}).get('counts'),
++            "radios": [(r.get('radio'), r.get('pmf')) for r in (context or {}).get('radios') or []],
++        })
++        cached = self._cache_get(key)
++        if cached:
++            return cached
++
++        data_json = json.dumps(context, indent=2, default=str, ensure_ascii=False)[:6000]
++        system = (
++            "You are a professional wireless network engineer planning a change to "
++            "require PMF (Protected Management Frames, 802.11w) on one Wi-Fi network. "
++            "Requiring PMF stops forged deauthentication attacks, but devices that "
++            "don't support PMF can no longer join. PMF 'optional' refuses no device. "
++            "The data comes from Heimdallr, a passive sensor that records each "
++            "device's PMF support when it joins. Start from `key_facts`: they are "
++            "verified. Typical options for a device that doesn't support PMF: a "
++            "firmware or driver update, moving it to a separate network (for example "
++            "an IoT network) left at PMF optional, or replacing it. Judge what a "
++            "device probably is only from its name; say 'unnamed device' otherwise. "
++            "MAC addresses appear as xx:xx:xx: plus their last three bytes. Do not "
++            "invent devices or counts. Neutral professional tone, no personas. "
++            "Short markdown sections and bullet points."
++        )
++        user = f"""Plan requiring PMF on this network.
++
++Data (JSON):
++{data_json}
++
++Provide:
++
++**Readiness** — one or two sentences: can PMF be required now, after some
++work, or not yet (and why).
++
++**Blockers** — each device that would lose Wi-Fi, with the most practical
++option for it. Mention unknown devices and how to resolve them.
++
++**Rollout steps** — numbered, in order, starting from the current setting.
++Include how to confirm nothing broke (watch Heimdallr's Timeline and PMF
++Readiness for devices that stop joining).
++
++**Watch-outs** — anything in the data that could surprise the owner, only if
++there is something.
++
++Keep it tight and practical: about 250 words in total."""
++
++        resp = self._ask(system, user, timeout=HEIMDALLR_AI_TIMEOUT_S)
++        if resp:
++            self._cache_set(key, resp)
++        return resp
++
      # ===================================================================
      #   PARALLEL BATCH PREP (FUTURE SUPPORT)
      # ===================================================================
 diff --git a/docs/heimdallr.md b/docs/heimdallr.md
 new file mode 100644
-index 0000000..85ffa15
+index 0000000..43fb7fb
 --- /dev/null
 +++ b/docs/heimdallr.md
-@@ -0,0 +1,61 @@
+@@ -0,0 +1,63 @@
 +# Heimdallr — passive 2.4/5 GHz deauth sensor
 +
 +Heimdallr is a **passive Wi-Fi sensor**: a Seeed XIAO ESP32-C5 cabled to the Pi
@@ -308,7 +367,9 @@ index 0000000..85ffa15
 +  neighbours; the **Yours?** column shows which radios are trusted, with
 +  Trust / Untrust buttons.
 +- **PMF Readiness** — which devices would lose Wi-Fi if a network required
-+  PMF (Protected Management Frames, 802.11w), per network.
++  PMF (Protected Management Frames, 802.11w), per network. Pick a network and
++  **Plan with AI** writes a rollout plan: what blocks requiring PMF, what to
++  do about each device, and the steps in order.
 +- **Timeline** — each device's joins, roams between APs and disconnects, with
 +  the reason in plain English. **Explain with AI** reads one device's history.
 +- **Settings** — your networks, the alert profile, channel focus, and the
@@ -353,10 +414,10 @@ index 0000000..85ffa15
 +three bytes before they reach the AI.
 diff --git a/heimdallr_view.py b/heimdallr_view.py
 new file mode 100644
-index 0000000..24069b1
+index 0000000..645469d
 --- /dev/null
 +++ b/heimdallr_view.py
-@@ -0,0 +1,736 @@
+@@ -0,0 +1,833 @@
 +#!/usr/bin/env python3
 +"""heimdallr_view.py — read-only view of Heimdallr sensor nodes for the Mesh tab.
 +
@@ -772,6 +833,18 @@ index 0000000..24069b1
 +    return _ANY_MAC_RE.sub(lambda m: _short(m.group(0).replace('-', ':')), str(text or ''))
 +
 +
++_IP_RE = re.compile(r'\b\d{1,3}(\.\d{1,3}){3}\b')
++
++
++def _ai_name(label):
++    """A device name fit for an AI prompt: Ragnar labels can carry the IP and
++    scan details ("Acme device (192.0.2.7) (from the guest scan, last seen
++    ...)"); keep the name, drop those."""
++    text = _mask(label)
++    text = re.sub(r'\s*\((?:[^()]*\b\d{1,3}(?:\.\d{1,3}){3}\b[^()]*|from [^()]*scan[^()]*)\)', '', text)
++    return _IP_RE.sub('', text).strip(' ,-')
++
++
 +def ai_context(kind, ts=None, detector=None, mac=None, now=None):
 +    """Evidence for an AI explanation of one finding (kind='finding', matched by
 +    its ts and detector) or one device (kind='device', by MAC). MAC addresses
@@ -814,7 +887,7 @@ index 0000000..24069b1
 +        c = clients.get(m) or {}
 +        d = tl.get(m) or {}
 +        name = d.get('name') or c.get('name') or ''
-+        out = {'device': _short(m), 'name': name or 'unnamed'}
++        out = {'device': _short(m), 'name': _ai_name(name) or 'unnamed'}
 +        if c:
 +            ap_pmf = (aps.get(c.get('bssid')) or {}).get('pmf')
 +            out['pmf_readiness'] = _readiness(c, ap_pmf)
@@ -911,7 +984,7 @@ index 0000000..24069b1
 +            subject[key] = _short(v)
 +            who = want.get(key + '_who') or {}
 +            if who.get('label') and who.get('match') in ('exact', 'config', 'near', 'ap'):
-+                subject[key + '_name'] = _mask(who['label'])
++                subject[key + '_name'] = _ai_name(who['label'])
 +        elif v:
 +            subject[key] = v
 +    radios = [b for b in (want.get('src'), want.get('bssid')) if isinstance(b, str) and len(b) == 17]
@@ -1021,6 +1094,91 @@ index 0000000..24069b1
 +    return facts
 +
 +
++def pmf_plan_context(ssid, now=None):
++    """Evidence for an AI plan to require PMF on one network: its radios and
++    their settings, every device seen joining it with its readiness, how long
++    the sensor has been watching, and key facts worked out here. None when no
++    device has been seen joining that network."""
++    now = time.time() if now is None else now
++    aps = _read_json(APS_PATH)
++    aps = aps if isinstance(aps, dict) else {}
++    clients = _read_json(CLIENTS_PATH)
++    clients = clients if isinstance(clients, dict) else {}
++    settings = _settings(_read_json(CONFIG_PATH))
++    status = _read_json(STATUS_PATH)
++    status = status if isinstance(status, dict) else {}
++    ssid = ssid if isinstance(ssid, str) else ''
++
++    radios = [(b, a) for b, a in aps.items() if isinstance(a, dict) and (a.get('ssid') or '') == ssid and ssid]
++    devs = []
++    for m, c in clients.items():
++        if not isinstance(c, dict) or (c.get('ssid') or '') != ssid:
++            continue
++        ap_pmf = (aps.get(c.get('bssid')) or {}).get('pmf')
++        devs.append((m, c, _readiness(c, ap_pmf)))
++    if not devs:
++        return None
++
++    def row(m, c, state):
++        days = (now - c['last_seen']) / 86400 if isinstance(c.get('last_seen'), (int, float)) else None
++        out = {'device': _short(m), 'name': _ai_name(c.get('name')) or 'unnamed',
++               'joined_with': c.get('sec') or '?', 'device_pmf': PMF_WORD.get(c.get('pmf'), '?'),
++               'joins': (c.get('joins') or 0) + (c.get('roams') or 0)}
++        if c.get('match') == 'private':
++            out['note'] = 'private (randomized) address: a phone, tablet or laptop'
++        if days is not None:
++            out['last_seen'] = 'today' if days < 1 else '%d days ago' % days
++        return out
++
++    count = {s: sum(1 for d in devs if d[2] == s) for s in ('ready', 'at_risk', 'unknown', 'not_applicable')}
++    pmfs = sorted({a.get('pmf') for _, a in radios if a.get('pmf') is not None})
++    secs = sorted({a.get('sec') for _, a in radios if a.get('sec')})
++    first = min((c.get('first_seen') for _, c, _ in devs if isinstance(c.get('first_seen'), (int, float))), default=None)
++    watched = (now - first) / 86400 if first else 0
++    private = sum(1 for _, c, _ in devs if c.get('match') == 'private')
++
++    facts = []
++    pmf_now = ' and '.join(PMF_WORD.get(p, '?') for p in pmfs) or 'unknown'
++    facts.append("Network '%s': %d radio(s), security %s, PMF currently %s%s." % (
++        ssid, len(radios), ', '.join(secs) or 'unknown', pmf_now,
++        ' (the radios differ)' if len(pmfs) > 1 else ''))
++    if ssid not in settings['own_ssids']:
++        facts.append('This network is not marked as one of yours in Heimdallr settings.')
++    facts.append('Seen joining over %s: %d device(s). %d support PMF, %d do NOT and would be refused if PMF were '
++                 'required, %d unknown (joined a radio with PMF off), %d on open/old-WPA where PMF does not apply.'
++                 % ('%.0f day(s)' % watched if watched >= 1 else 'less than a day', len(devs), count['ready'],
++                    count['at_risk'], count['unknown'], count['not_applicable']))
++    if 2 in pmfs and len(pmfs) == 1:
++        facts.append('PMF is already required on every radio: devices without PMF cannot join, so none appear as at risk.')
++    if 0 in pmfs:
++        facts.append('Some radios have PMF off. Setting them to optional refuses no device and reveals which '
++                     'devices support PMF, so it is the safe first step.')
++    if any('wpa3' in (s or '') for s in secs):
++        facts.append('WPA3-only networks always require PMF; WPA2/WPA3 mixed mode runs PMF as optional.')
++    if count['at_risk'] == 0 and count['unknown'] == 0 and 2 not in pmfs:
++        facts.append('No device seen so far would lose Wi-Fi, so requiring PMF looks safe for the devices seen.')
++    if private:
++        facts.append('%d device(s) use private addresses: phones, tablets and laptops, which in current versions '
++                     'support PMF.' % private)
++    facts.append('Devices are recorded only when seen joining. Devices that rarely reconnect (printers, cameras, '
++                 'IoT) may be missing; a full reconnect, such as an off-hours AP restart while the sensor listens '
++                 'on this network\'s channels, catches them.')
++    if not status.get('focus_channels'):
++        facts.append('The sensor is hopping channels, so some joins were missed.')
++
++    return {
++        'kind': 'pmf_plan',
++        'key_facts': facts,
++        'network': ssid,
++        'radios': [{'radio': _short(b), 'band': _band(a.get('ch')), 'channel': a.get('ch'),
++                    'security': a.get('sec'), 'pmf': PMF_WORD.get(a.get('pmf'))} for b, a in radios][:12],
++        'counts': count,
++        'would_lose_wifi': [row(*d) for d in devs if d[2] == 'at_risk'][:20],
++        'unknown': [row(*d) for d in devs if d[2] == 'unknown'][:15],
++        'ready_examples': [row(*d)['name'] for d in devs if d[2] == 'ready'][:10],
++    }
++
++
 +def snapshot(now=None):
 +    """Everything the Heimdallr Nodes view shows, from the bridge's files."""
 +    now = time.time() if now is None else now
@@ -1110,7 +1268,7 @@ index 7b1553c..9c83376 100755
  
  # Directories globbed for `*.jsonl`; the basename becomes the source name. This is
 diff --git a/web/index_modern.html b/web/index_modern.html
-index 84fcb81..981e9d8 100644
+index 84fcb81..f2aafe1 100644
 --- a/web/index_modern.html
 +++ b/web/index_modern.html
 @@ -4441,6 +4441,7 @@
@@ -1121,7 +1279,7 @@ index 84fcb81..981e9d8 100644
                  </div>
              </div>
  
-@@ -4819,6 +4820,150 @@
+@@ -4819,6 +4820,151 @@
                  </div>
              </div><!-- /mesh-view-cyd -->
  
@@ -1188,6 +1346,7 @@ index 84fcb81..981e9d8 100644
 +                            <h4 class="font-semibold">PMF readiness <span class="text-xs text-gray-500 font-normal">— which devices would lose Wi-Fi if PMF were required</span></h4>
 +                            <div class="flex items-center gap-2 flex-wrap">
 +                                <select id="heimdallr-pmf-net" onchange="renderHeimdallrPmf()" class="bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-sm"></select>
++                                <button id="heimdallr-pmf-plan" onclick="heimdallrPmfPlan(this)" class="hidden text-sm text-purple-300 hover:text-white border border-purple-500/40 hover:bg-purple-600 disabled:opacity-40 disabled:hover:bg-transparent rounded-lg px-3 py-1.5">Plan with AI</button>
 +                                <label class="flex items-center gap-1.5 text-sm text-gray-300 cursor-pointer"><input id="heimdallr-pmf-risk" type="checkbox" onchange="renderHeimdallrPmf()" class="rounded bg-slate-900 border-slate-700">At risk only</label>
 +                            </div>
 +                        </div>
@@ -1272,17 +1431,17 @@ index 84fcb81..981e9d8 100644
              <!-- File Transfer view -->
              <div id="mesh-view-transfer" class="hidden">
                  <div class="glass rounded-xl p-6">
-@@ -10218,7 +10363,7 @@
+@@ -10218,7 +10364,7 @@
      <!-- JavaScript -->
      <script src="/web/scripts/skyview.js?v=20260822-mobile-opacity"></script>
      <script src="/web/scripts/skyview_vr.js?v=20260822-rich-info-panel"></script>
 -    <script src="/web/scripts/ragnar_modern.js?v=20261125-http-watch-v7"></script>
-+    <script src="/web/scripts/ragnar_modern.js?v=20261125-heimdallr-nodes-9"></script>
++    <script src="/web/scripts/ragnar_modern.js?v=20261125-heimdallr-nodes-11"></script>
  
  
  
 diff --git a/web/scripts/ragnar_modern.js b/web/scripts/ragnar_modern.js
-index 192c4e8..d6039fc 100644
+index 192c4e8..1b2ca25 100644
 --- a/web/scripts/ragnar_modern.js
 +++ b/web/scripts/ragnar_modern.js
 @@ -28977,8 +28977,8 @@ let _xferPollTimer = null;
@@ -1296,7 +1455,7 @@ index 192c4e8..d6039fc 100644
      Object.entries(views).forEach(([k, id]) => document.getElementById(id)?.classList.toggle('hidden', k !== view));
      Object.entries(navs).forEach(([k, id]) => {
          const el = document.getElementById(id);
-@@ -28993,6 +28993,470 @@ function showMeshView(view) {
+@@ -28993,6 +28993,490 @@ function showMeshView(view) {
      else _xferStopPolling();
      if (view === 'share') loadMeshShare();
      if (view === 'cyd') { loadCydNodes(); loadCydTokens(); }
@@ -1533,19 +1692,31 @@ index 192c4e8..d6039fc 100644
 +
 +let _heimdallrAiSeq = 0;   // bumped on section change, so a late answer isn't shown elsewhere
 +
-+async function heimdallrExplain(req, btn) {
++function heimdallrExplain(req, btn) {
++    return _heimdallrAiRun('/api/ai/heimdallr-explain', req,
++        req.kind === 'device' ? 'AI explanation: this device' : 'AI explanation: this finding', btn);
++}
++
++// AI plan to require PMF on the network picked in PMF Readiness.
++function heimdallrPmfPlan(btn) {
++    const ssid = (document.getElementById('heimdallr-pmf-net') || {}).value || '';
++    if (!ssid) return;
++    return _heimdallrAiRun('/api/ai/heimdallr-pmf-plan', { ssid }, 'AI plan: require PMF on ' + ssid, btn);
++}
++
++async function _heimdallrAiRun(url, req, heading, btn) {
 +    const seq = ++_heimdallrAiSeq;
 +    const panel = document.getElementById('heimdallr-ai-panel');
 +    const content = document.getElementById('heimdallr-ai-content');
 +    const title = document.getElementById('heimdallr-ai-title');
 +    if (!panel || !content) return;
 +    panel.classList.remove('hidden');
-+    if (title) title.textContent = req.kind === 'device' ? 'AI explanation: this device' : 'AI explanation: this finding';
++    if (title) title.textContent = heading;
 +    content.innerHTML = '<span class="text-gray-400">Reading the evidence… a local model can take a minute.</span>';
 +    panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 +    if (btn) btn.disabled = true;
 +    try {
-+        const resp = await fetch('/api/ai/heimdallr-explain', {
++        const resp = await fetch(url, {
 +            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(req)
 +        });
 +        const d = await resp.json();
@@ -1667,6 +1838,14 @@ index 192c4e8..d6039fc 100644
 +    sel.innerHTML = opts.map(([v, t]) => `<option value="${escapeAttr(v)}">${escapeHtml(t)}</option>`).join('');
 +    sel.value = opts.some(o => o[0] === keep) ? keep : '';
 +    const net = sel.value;
++    const planBtn = document.getElementById('heimdallr-pmf-plan');
++    if (planBtn) {
++        planBtn.classList.toggle('hidden', !d.ai_enabled);
++        planBtn.disabled = !net;
++        planBtn.title = net ? 'Ask the AI for a plan to require PMF on ' + net : 'A plan covers one network: pick it in the list';
++        // Say it on the button too: a tooltip never shows on touch screens.
++        planBtn.textContent = net ? 'Plan with AI' : 'Pick a network to plan';
++    }
 +    const riskOnly = !!(document.getElementById('heimdallr-pmf-risk') || {}).checked;
 +    const all = (d.clients || []).filter(c => net === '' || c.ssid === net);
 +    const count = s => all.filter(c => c.state === s).length;
@@ -1768,7 +1947,7 @@ index 192c4e8..d6039fc 100644
  
  // ── CYD hybrid nodes ─────────────────────────────────────────────────────────
 diff --git a/webapp_modern.py b/webapp_modern.py
-index 1d8aa1c..44f6e74 100755
+index 1d8aa1c..7999a9a 100755
 --- a/webapp_modern.py
 +++ b/webapp_modern.py
 @@ -64,6 +64,7 @@ import cyd_node
@@ -1817,7 +1996,7 @@ index 1d8aa1c..44f6e74 100755
  @app.route('/api/cyd/serial/toggle', methods=['POST'])
  def cyd_serial_toggle():
      """Enable/disable the USB-serial bridge (persisted in config)."""
-@@ -31788,6 +31820,38 @@ def ai_wifidef_analyze():
+@@ -31788,6 +31820,64 @@ def ai_wifidef_analyze():
          return jsonify({'error': str(e)}), 500
  
  
@@ -1853,10 +2032,36 @@ index 1d8aa1c..44f6e74 100755
 +        return jsonify({'error': str(e)}), 500
 +
 +
++@app.route('/api/ai/heimdallr-pmf-plan', methods=['POST'])
++def ai_heimdallr_pmf_plan():
++    """AI plan to require PMF on one network, from Heimdallr's PMF readiness
++    data. Body: `{"ssid": "..."}`. MAC addresses are shortened and device names
++    stripped of IPs before they reach the model. Advisory only."""
++    try:
++        ai_service = getattr(shared_data, 'ai_service', None)
++        if not ai_service or not ai_service.is_enabled():
++            return jsonify({'enabled': False,
++                            'message': 'AI service is not enabled. Configure an OpenAI API token or a self-hosted model in the Config tab.'})
++        ssid = (request.get_json(silent=True) or {}).get('ssid')
++        context = heimdallr_view.pmf_plan_context(ssid)
++        if not context:
++            return jsonify({'enabled': True, 'analysis': None,
++                            'message': 'No devices have been seen joining that network yet.'})
++        analysis = ai_service.analyze_pmf_plan(context)
++        if not analysis:
++            return jsonify({'enabled': True, 'analysis': None,
++                            'message': "The AI didn't answer in time or sent back nothing. A busy or slow "
++                                       "self-hosted model is the usual cause: try again in a minute."})
++        return jsonify({'enabled': True, 'analysis': analysis})
++    except Exception as e:
++        logger.error(f"Error in AI Heimdallr PMF plan: {e}")
++        return jsonify({'error': str(e)}), 500
++
++
  @app.route('/api/ai/network-summary')
  def get_ai_network_summary():
      """Get AI-generated network security summary"""
-@@ -32010,6 +32074,8 @@ _CHAT_TOOL_ROUTES = {
+@@ -32010,6 +32100,8 @@ _CHAT_TOOL_ROUTES = {
      'get_incidents':            ('GET',  '/api/net/incidents'),
      'get_scan_status':          ('GET',  '/api/scan/status'),
      'get_wifi_status':          ('GET',  '/api/wifi/scan-control'),
@@ -1865,7 +2070,7 @@ index 1d8aa1c..44f6e74 100755
      'run_network_scan':         ('GET',  '/api/scan/combined-network'),
      'start_vulnerability_scan': ('POST', '/api/manual/scan/vulnerability'),
      'deep_scan_host':           ('POST', '/api/scan/deep'),
-@@ -32093,6 +32159,32 @@ def _chat_dispatch(tool, args, cookie):
+@@ -32093,6 +32185,32 @@ def _chat_dispatch(tool, args, cookie):
              return {'ok': False, 'error': str(exc)}
      method, path = route
      body = {}
