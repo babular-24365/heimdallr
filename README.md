@@ -1,6 +1,6 @@
 # Heimdallr
 
-A passive Wi-Fi deauthentication and disassociation sensor for [Ragnar](https://github.com/PierreGode/Ragnar). It runs on a Seeed XIAO ESP32-C5 (2.4 + 5 GHz) and reports each frame's sender, target, reason code, PMF status and signal strength, so deauth alerts can be traced to a source instead of just counted.
+A passive 2.4/5 GHz Wi-Fi sensor kit for [Ragnar](https://github.com/PierreGode/Ragnar): deauth tracing, evil-twin alerts and PMF readiness. It runs on a Seeed XIAO ESP32-C5 and reports each deauth/disassoc frame's sender, target, reason code, PMF status and signal strength, so deauth alerts can be traced to a source instead of just counted.
 
 | Part | Status |
 |---|---|
