@@ -102,7 +102,7 @@ index 9f8996a..f8d6e23 100755
              return {**data, "note": "current state only; past scans are not recorded here"}
      except Exception:  # pragma: no cover - shaping is best-effort
 diff --git a/ai_service.py b/ai_service.py
-index a285e73..c9183ed 100755
+index a285e73..216eac8 100755
 --- a/ai_service.py
 +++ b/ai_service.py
 @@ -99,6 +99,11 @@ load_env()
@@ -182,7 +182,85 @@ index a285e73..c9183ed 100755
                  except Exception as e2:
                      return self._maybe_fallback(system_msg, user_msg, e2)
              else:
-@@ -1192,6 +1208,160 @@ Keep it tight and practical."""
+@@ -1065,16 +1081,25 @@ If the environment is healthy, say so plainly. Keep it tight and practical."""
+         if not self.is_enabled():
+             return None
+ 
++        heimdallr = (posture or {}).get("heimdallr") or {}
+         key = self._cache_key("posture", {
+             "total": (posture or {}).get("total_alerts"),
+             "worst": (posture or {}).get("worst"),
+             "by_sev": (posture or {}).get("by_severity"),
++            "heimdallr": [heimdallr.get("findings_last_24h"), heimdallr.get("by_severity"),
++                          len(heimdallr.get("untrusted_radios_using_your_names") or [])] if heimdallr else None,
+         })
+         cached = self._cache_get(key)
+         if cached:
+             return cached
+ 
+-        data_json = json.dumps(posture, indent=2, default=str)[:5000]
++        # With a Heimdallr block the JSON grows; allow for it (it is compact).
++        # The model echoes key names, so the Heimdallr data goes in under the
++        # name it should use in its answer.
++        shown = dict(posture or {})
++        if heimdallr:
++            shown["Heimdallr Wi-Fi sensor"] = shown.pop("heimdallr")
++        data_json = json.dumps(shown, indent=2, default=str, ensure_ascii=False)[:5000 + (2500 if heimdallr else 0)]
+         system = (
+             "You are a professional security operations analyst. Summarize the "
+             "current passive-monitoring posture from the alert data. Watchtower "
+@@ -1083,6 +1108,33 @@ If the environment is healthy, say so plainly. Keep it tight and practical."""
+             "(ndpwatch, arp_guard, …). Use a neutral, professional tone. Base "
+             "every statement on the data; do not invent alerts. Be concise."
+         )
++        heimdallr_ask = ""
++        if heimdallr:
++            system += (
++                " The 'Heimdallr Wi-Fi sensor' data comes from a passive 2.4/5 GHz "
++                "Wi-Fi sensor; refer to it as the Heimdallr Wi-Fi sensor. "
++                "Every section must agree with its key facts: when they show the "
++                "owner's own AP sent the deauths, recommend reviewing that AP's "
++                "client-steering / idle-timeout settings, not looking for a "
++                "compromise. Never recommend requiring PMF on a network where a "
++                "device would lose Wi-Fi; recommend the PMF plan in Heimdallr's "
++                "PMF Readiness section instead. "
++                "PMF means Protected Management Frames (802.11w); requiring it "
++                "stops forged deauths. Use each finding's `sent_by` exactly for "
++                "which network and band it came from, and the `pmf_readiness` "
++                "lines exactly as given, one network per line. "
++                "Its `key_facts` are verified: when they say the sender is the "
++                "owner's own access point (or the same AP hardware) and the signal "
++                "check matches, treat the deauths as the AP managing its clients, "
++                "not an attack. MAC addresses appear as xx:xx:xx: plus their last "
++                "three bytes."
++            )
++            heimdallr_ask = """
++
++**Wi-Fi sensor** — from the Heimdallr Wi-Fi sensor data: what it saw in the last 24 hours,
++whether any of it looks like an attack (using its key facts), any untrusted
++radios using the owner's network names, and the PMF readiness that matters.
++Two to four bullets."""
+         user = f"""Summarize this passive security-monitoring posture.
+ 
+ Data (JSON):
+@@ -1096,12 +1148,14 @@ active incidents), grounded in the alert counts.
+ **Top concerns** — the most important active findings (by severity and source),
+ naming the finding codes/summaries present.
+ 
+-**Recommended actions** — concrete next steps for the highest-severity items.
++**Recommended actions** — concrete next steps for the highest-severity items.{heimdallr_ask}
+ 
+ If there are no alerts, state that the monitored surface is currently clean and
+ note which watchers are reporting. Keep it short."""
+ 
+-        resp = self._ask(system, user)
++        # Insights run in the background, so the longer Heimdallr prompt can have
++        # the longer timeout a self-hosted model needs; otherwise unchanged.
++        resp = self._ask(system, user, timeout=HEIMDALLR_AI_TIMEOUT_S if heimdallr else None)
+         if resp:
+             self._cache_set(key, resp)
+         return resp
+@@ -1192,6 +1246,160 @@ Keep it tight and practical."""
              self._cache_set(key, resp)
          return resp
  
@@ -345,10 +423,10 @@ index a285e73..c9183ed 100755
      # ===================================================================
 diff --git a/docs/heimdallr.md b/docs/heimdallr.md
 new file mode 100644
-index 0000000..43fb7fb
+index 0000000..f68129e
 --- /dev/null
 +++ b/docs/heimdallr.md
-@@ -0,0 +1,63 @@
+@@ -0,0 +1,68 @@
 +# Heimdallr — passive 2.4/5 GHz deauth sensor
 +
 +Heimdallr is a **passive Wi-Fi sensor**: a Seeed XIAO ESP32-C5 cabled to the Pi
@@ -375,6 +453,11 @@ index 0000000..43fb7fb
 +- **Settings** — your networks, the alert profile, channel focus, and the
 +  watch / ignore lists. Saved to `/etc/ragnar/heimdallr.json`; the bridge
 +  applies changes within a few seconds.
++
++On the **Dashboard**, the AI card *Passive Monitoring & Wi-Fi Defense* adds a
++**Wi-Fi sensor** section when Heimdallr is installed: the last 24 hours of
++findings read with the same verified facts as Explain, any untrusted radios
++using your network names, and PMF readiness of your networks.
 +
 +## What the findings mean
 +
@@ -414,10 +497,10 @@ index 0000000..43fb7fb
 +three bytes before they reach the AI.
 diff --git a/heimdallr_view.py b/heimdallr_view.py
 new file mode 100644
-index 0000000..645469d
+index 0000000..bd140ce
 --- /dev/null
 +++ b/heimdallr_view.py
-@@ -0,0 +1,833 @@
+@@ -0,0 +1,920 @@
 +#!/usr/bin/env python3
 +"""heimdallr_view.py — read-only view of Heimdallr sensor nodes for the Mesh tab.
 +
@@ -1094,6 +1177,93 @@ index 0000000..645469d
 +    return facts
 +
 +
++def posture_summary(now=None, top=3):
++    """A compact Heimdallr block for the Dashboard's AI posture card: sensor
++    state, the last 24 hours of findings (with key facts for the most severe),
++    your networks and untrusted radios, and PMF readiness of your networks.
++    None when Heimdallr isn't installed. MACs shortened, names cleaned."""
++    now = time.time() if now is None else now
++    status = _read_json(STATUS_PATH)
++    if not isinstance(status, dict) and not os.path.exists(CONFIG_PATH):
++        return None
++    status = status if isinstance(status, dict) else {}
++    node = _node(status, now)
++    settings = _settings(_read_json(CONFIG_PATH))
++    aps = _read_json(APS_PATH)
++    aps = aps if isinstance(aps, dict) else {}
++    trust = _read_json(TRUST_PATH)
++    learned = trust.get('learned') if isinstance(trust, dict) and isinstance(trust.get('learned'), dict) else {}
++
++    day = [f for f in _tail_jsonl(FINDINGS_PATH, 5000, 1024 * 1024)
++           if isinstance(f.get('ts'), (int, float)) and f['ts'] >= now - 86400
++           and f.get('detector') != 'heimdallr_test']
++    by_detector, by_sev = {}, {}
++    for f in day:
++        by_detector[f.get('detector') or '?'] = by_detector.get(f.get('detector') or '?', 0) + 1
++        by_sev[f.get('severity') or '?'] = by_sev.get(f.get('severity') or '?', 0) + 1
++    rank = {'critical': 0, 'high': 1, 'medium': 2, 'low': 3, 'info': 4}
++    worst = sorted(day, key=lambda f: (rank.get(f.get('severity'), 5), -(f.get('ts') or 0)))[:top]
++    mine = [b for b, x in aps.items() if isinstance(x, dict)
++            and _trust_state(b, x.get('ssid') or '', settings, learned) in ('manual', 'learned', 'same_ap')]
++
++    def sender(src):
++        """'hidden network on 2.4 GHz ch 11 (same AP as Office WiFi)': stated outright,
++        because a small model otherwise guesses which network it was."""
++        a = aps.get(src) if isinstance(src, str) else None
++        if not isinstance(a, dict):
++            return 'not a known access point' if src else 'unknown'
++        net = ("'%s'" % a['ssid']) if a.get('ssid') else 'hidden network'
++        text = '%s on %s ch %s' % (net, _band(a.get('ch')) or '?', a.get('ch'))
++        if src in mine:
++            return text + ' (your AP)'
++        twin = next((b for b in mine if _family(b) == _family(src) or _likely_sibling(b, src)), None)
++        if twin:
++            return text + " (same AP as your '%s')" % (aps[twin].get('ssid') or 'hidden')
++        return text
++
++    top_findings = []
++    for f in worst:
++        ctx = ai_context('finding', ts=f['ts'], detector=f.get('detector'), now=now) or {}
++        top_findings.append({
++            'time': time.strftime('%H:%M', time.localtime(f['ts'])),
++            'severity': f.get('severity'), 'detector': f.get('detector'),
++            'sent_by': sender(f.get('src')),
++            'summary': _mask(f.get('summary'))[:200],
++            'key_facts': [x for x in ctx.get('key_facts') or [] if not x.startswith('The sensor was hopping')][:6],
++        })
++
++    untrusted = []
++    for b, a in aps.items():
++        if isinstance(a, dict) and _trust_state(b, a.get('ssid') or '', settings, learned) in ('untrusted', 'distrusted'):
++            untrusted.append('%s on %s ch %s' % (_short(b), a.get('ssid'), a.get('ch')))
++    raw_clients = _read_json(CLIENTS_PATH)
++    _, nets = _pmf_report(raw_clients if isinstance(raw_clients, dict) else {}, aps)
++    own = settings['own_ssids']
++    # Only networks with something to act on; the rest in one line, so a small
++    # model can't blend them together.
++    scope = [n for n in nets if not own or n['ssid'] in own]
++    pmf = ["'%s': %d device(s) would lose Wi-Fi if PMF were required, %d unknown (of %d seen)"
++           % (n['ssid'], n['at_risk'], n['unknown'], n['total'])
++           for n in scope if n['at_risk'] or n['unknown']][:6]
++    clear = ["'%s'" % n['ssid'] for n in scope if not n['at_risk'] and not n['unknown'] and n['total']]
++    if clear:
++        pmf.append('No device at risk on: %s.' % ', '.join(clear[:8]))
++
++    return {
++        'what': 'Heimdallr, a passive 2.4/5 GHz sensor recording deauth/disassoc frames, AP radios and device joins',
++        'sensor': ('connected' if node['connected'] else 'not reporting') + ', ' +
++                  ('focused on your channels' if status.get('focus_channels') else 'hopping all channels') +
++                  ', alert profile ' + str(node.get('profile') or settings['profile']),
++        'findings_last_24h': len(day),
++        'by_severity': by_sev,
++        'by_detector': by_detector,
++        'top_findings': top_findings,
++        'your_networks': own,
++        'untrusted_radios_using_your_names': untrusted[:5],
++        'pmf_readiness': pmf,
++    }
++
++
 +def pmf_plan_context(ssid, now=None):
 +    """Evidence for an AI plan to require PMF on one network: its radios and
 +    their settings, every device seen joining it with its readiness, how long
@@ -1268,7 +1438,7 @@ index 7b1553c..9c83376 100755
  
  # Directories globbed for `*.jsonl`; the basename becomes the source name. This is
 diff --git a/web/index_modern.html b/web/index_modern.html
-index 84fcb81..f2aafe1 100644
+index 84fcb81..a1926e4 100644
 --- a/web/index_modern.html
 +++ b/web/index_modern.html
 @@ -4441,6 +4441,7 @@
@@ -1436,12 +1606,12 @@ index 84fcb81..f2aafe1 100644
      <script src="/web/scripts/skyview.js?v=20260822-mobile-opacity"></script>
      <script src="/web/scripts/skyview_vr.js?v=20260822-rich-info-panel"></script>
 -    <script src="/web/scripts/ragnar_modern.js?v=20261125-http-watch-v7"></script>
-+    <script src="/web/scripts/ragnar_modern.js?v=20261125-heimdallr-nodes-11"></script>
++    <script src="/web/scripts/ragnar_modern.js?v=20261125-heimdallr-nodes-12"></script>
  
  
  
 diff --git a/web/scripts/ragnar_modern.js b/web/scripts/ragnar_modern.js
-index 192c4e8..1b2ca25 100644
+index 192c4e8..23bd046 100644
 --- a/web/scripts/ragnar_modern.js
 +++ b/web/scripts/ragnar_modern.js
 @@ -28977,8 +28977,8 @@ let _xferPollTimer = null;
@@ -1946,8 +2116,18 @@ index 192c4e8..1b2ca25 100644
  }
  
  // ── CYD hybrid nodes ─────────────────────────────────────────────────────────
+@@ -33373,7 +33857,8 @@ function displayAIInsights(insights) {
+                 const bs = pd.by_severity || {};
+                 postureStat.textContent = `— ${pd.total_alerts || 0} alert(s)`
+                     + (bs.critical ? ` · ${bs.critical} critical` : '')
+-                    + (bs.warning ? ` · ${bs.warning} warning` : '');
++                    + (bs.warning ? ` · ${bs.warning} warning` : '')
++                    + (pd.heimdallr ? ` · Heimdallr: ${pd.heimdallr.findings_last_24h || 0} in 24 h` : '');
+             }
+             postureSection.style.display = 'block';
+         } else if (postureSection) {
 diff --git a/webapp_modern.py b/webapp_modern.py
-index 1d8aa1c..7999a9a 100755
+index 1d8aa1c..b3e2e45 100755
 --- a/webapp_modern.py
 +++ b/webapp_modern.py
 @@ -64,6 +64,7 @@ import cyd_node
@@ -1996,7 +2176,34 @@ index 1d8aa1c..7999a9a 100755
  @app.route('/api/cyd/serial/toggle', methods=['POST'])
  def cyd_serial_toggle():
      """Enable/disable the USB-serial bridge (persisted in config)."""
-@@ -31788,6 +31820,64 @@ def ai_wifidef_analyze():
+@@ -31547,9 +31579,14 @@ def _build_ai_posture():
+             wt = _wt_get()
+             summ = wt.summary()
+             recent = wt.recent(limit=12, min_severity=None)
+-        if not summ.get('total') and not cfg.get('watchtower_enabled', False):
++        try:
++            heimdallr = heimdallr_view.posture_summary()
++        except Exception as exc:          # Heimdallr must never sink the posture card
++            logger.debug(f"[ai] heimdallr posture failed: {exc}")
++            heimdallr = None
++        if not summ.get('total') and not cfg.get('watchtower_enabled', False) and not heimdallr:
+             return None
+-        return {
++        posture = {
+             'total_alerts': summ.get('total', 0),
+             'worst': summ.get('worst'),
+             'by_severity': summ.get('by_severity', {}),
+@@ -31560,6 +31597,9 @@ def _build_ai_posture():
+                         'codes': a.get('codes'), 'title': a.get('title')}
+                        for a in recent],
+         }
++        if heimdallr:
++            posture['heimdallr'] = heimdallr
++        return posture
+     except Exception as exc:
+         logger.debug(f"[ai] posture build failed: {exc}")
+         return None
+@@ -31788,6 +31828,64 @@ def ai_wifidef_analyze():
          return jsonify({'error': str(e)}), 500
  
  
@@ -2061,7 +2268,7 @@ index 1d8aa1c..7999a9a 100755
  @app.route('/api/ai/network-summary')
  def get_ai_network_summary():
      """Get AI-generated network security summary"""
-@@ -32010,6 +32100,8 @@ _CHAT_TOOL_ROUTES = {
+@@ -32010,6 +32108,8 @@ _CHAT_TOOL_ROUTES = {
      'get_incidents':            ('GET',  '/api/net/incidents'),
      'get_scan_status':          ('GET',  '/api/scan/status'),
      'get_wifi_status':          ('GET',  '/api/wifi/scan-control'),
@@ -2070,7 +2277,7 @@ index 1d8aa1c..7999a9a 100755
      'run_network_scan':         ('GET',  '/api/scan/combined-network'),
      'start_vulnerability_scan': ('POST', '/api/manual/scan/vulnerability'),
      'deep_scan_host':           ('POST', '/api/scan/deep'),
-@@ -32093,6 +32185,32 @@ def _chat_dispatch(tool, args, cookie):
+@@ -32093,6 +32193,32 @@ def _chat_dispatch(tool, args, cookie):
              return {'ok': False, 'error': str(exc)}
      method, path = route
      body = {}
