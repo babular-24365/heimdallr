@@ -102,7 +102,7 @@ index 9f8996a..f8d6e23 100755
              return {**data, "note": "current state only; past scans are not recorded here"}
      except Exception:  # pragma: no cover - shaping is best-effort
 diff --git a/ai_service.py b/ai_service.py
-index a285e73..216eac8 100755
+index a285e73..cd61eb6 100755
 --- a/ai_service.py
 +++ b/ai_service.py
 @@ -99,6 +99,11 @@ load_env()
@@ -260,10 +260,76 @@ index a285e73..216eac8 100755
          if resp:
              self._cache_set(key, resp)
          return resp
-@@ -1192,6 +1246,160 @@ Keep it tight and practical."""
-             self._cache_set(key, resp)
-         return resp
+@@ -1130,6 +1184,9 @@ note which watchers are reporting. Keep it short."""
+             "at": len(airtime.get('findings') or []),
+             "iso": [(b.get('bssid'), b.get('verdict')) for b in (isolation.get('bss') or [])[:12]],
+             "frames": wids.get('frames'),
++            "heimdallr": [((context or {}).get('heimdallr') or {}).get('findings_last_24h'),
++                          ((context or {}).get('heimdallr') or {}).get('by_severity')]
++                         if (context or {}).get('heimdallr') else None,
+         })
+         cached = self._cache_get(key)
+         if cached:
+@@ -1142,8 +1199,16 @@ note which watchers are reporting. Keep it short."""
+             present.append("airtime/link-quality")
+         if isolation:
+             present.append("client-isolation")
+-
+-        data_json = json.dumps(context, indent=2, default=str)[:6500]
++        heimdallr = (context or {}).get('heimdallr')
++        if heimdallr:
++            present.append("Heimdallr sensor")
++
++        # The model echoes key names, so the Heimdallr data goes in under the
++        # name it should use; it is compact, so allow for it.
++        shown = dict(context or {})
++        if heimdallr:
++            shown["Heimdallr Wi-Fi sensor"] = shown.pop("heimdallr")
++        data_json = json.dumps(shown, indent=2, default=str, ensure_ascii=not heimdallr)[:6500 + (2500 if heimdallr else 0)]
+         system = (
+             "You are a professional wireless security operations analyst reviewing "
+             "a single passive 802.11 monitor-mode capture through three lenses: an "
+@@ -1162,6 +1227,27 @@ note which watchers are reporting. Keep it short."""
+             "airspace looks clean, say so plainly. Neutral professional tone, no "
+             "personas. Use short markdown sections and bullet points."
+         )
++        heimdallr_ask = ""
++        if heimdallr:
++            system += (
++                " The 'Heimdallr Wi-Fi sensor' data comes from a separate passive "
++                "2.4/5 GHz sensor watching continuously (the last 24 hours), and "
++                "knows which access points are the owner's. Its MAC addresses are "
++                "shortened to xx:xx:xx: plus the last three bytes: match them to "
++                "full BSSIDs in the capture by those last three bytes. Its "
++                "`key_facts` are verified; when they show the owner's own AP sent "
++                "deauths, treat matching deauths in the capture the same way. Use "
++                "each finding's `sent_by` exactly, and its `pmf_readiness` lines "
++                "one network per line. PMF means Protected Management Frames "
++                "(802.11w); never recommend requiring it where a device would lose "
++                "Wi-Fi."
++            )
++            heimdallr_ask = """
++
++**Heimdallr sensor** — what the continuous sensor adds: whether its findings
++match anything in this capture (by BSSID suffix), which of the senders are the
++owner's own APs, untrusted radios using the owner's network names, and the PMF
++readiness that matters. Two to four bullets."""
+         user = f"""Review this WiFi Defense capture ({', '.join(present) or 'no modules'} present).
  
+ Data (JSON):
+@@ -1185,9 +1271,163 @@ data is present.
+ items. If the capture is too short/hopping to be sure, say so and name the one
+ capture (fixed channel, longer dwell) that would confirm it.
+ 
+-Keep it tight and practical."""
++Keep it tight and practical.{heimdallr_ask}"""
+ 
+-        resp = self._ask(system, user)
++        resp = self._ask(system, user, timeout=HEIMDALLR_AI_TIMEOUT_S if heimdallr else None)
++        if resp:
++            self._cache_set(key, resp)
++        return resp
++
 +    def analyze_heimdallr(self, context: Dict):
 +        """Explain one Heimdallr finding, or one device's join / roam /
 +        disconnect history, from the evidence the Heimdallr bridge recorded.
@@ -414,19 +480,15 @@ index a285e73..216eac8 100755
 +Keep it tight and practical: about 250 words in total."""
 +
 +        resp = self._ask(system, user, timeout=HEIMDALLR_AI_TIMEOUT_S)
-+        if resp:
-+            self._cache_set(key, resp)
-+        return resp
-+
-     # ===================================================================
-     #   PARALLEL BATCH PREP (FUTURE SUPPORT)
-     # ===================================================================
+         if resp:
+             self._cache_set(key, resp)
+         return resp
 diff --git a/docs/heimdallr.md b/docs/heimdallr.md
 new file mode 100644
-index 0000000..f68129e
+index 0000000..c3ec5ed
 --- /dev/null
 +++ b/docs/heimdallr.md
-@@ -0,0 +1,68 @@
+@@ -0,0 +1,70 @@
 +# Heimdallr — passive 2.4/5 GHz deauth sensor
 +
 +Heimdallr is a **passive Wi-Fi sensor**: a Seeed XIAO ESP32-C5 cabled to the Pi
@@ -457,7 +519,9 @@ index 0000000..f68129e
 +On the **Dashboard**, the AI card *Passive Monitoring & Wi-Fi Defense* adds a
 +**Wi-Fi sensor** section when Heimdallr is installed: the last 24 hours of
 +findings read with the same verified facts as Explain, any untrusted radios
-+using your network names, and PMF readiness of your networks.
++using your network names, and PMF readiness of your networks. **Analyze with AI**
++on the Wi-Fi Defense page adds a **Heimdallr sensor** section the same way,
++matching Heimdallr's findings to radios in the capture.
 +
 +## What the findings mean
 +
@@ -1438,7 +1502,7 @@ index 7b1553c..9c83376 100755
  
  # Directories globbed for `*.jsonl`; the basename becomes the source name. This is
 diff --git a/web/index_modern.html b/web/index_modern.html
-index 84fcb81..a1926e4 100644
+index 84fcb81..a18ffd9 100644
 --- a/web/index_modern.html
 +++ b/web/index_modern.html
 @@ -4441,6 +4441,7 @@
@@ -1606,14 +1670,23 @@ index 84fcb81..a1926e4 100644
      <script src="/web/scripts/skyview.js?v=20260822-mobile-opacity"></script>
      <script src="/web/scripts/skyview_vr.js?v=20260822-rich-info-panel"></script>
 -    <script src="/web/scripts/ragnar_modern.js?v=20261125-http-watch-v7"></script>
-+    <script src="/web/scripts/ragnar_modern.js?v=20261125-heimdallr-nodes-12"></script>
++    <script src="/web/scripts/ragnar_modern.js?v=20261125-heimdallr-nodes-13"></script>
  
  
  
 diff --git a/web/scripts/ragnar_modern.js b/web/scripts/ragnar_modern.js
-index 192c4e8..23bd046 100644
+index 192c4e8..3f27a3a 100644
 --- a/web/scripts/ragnar_modern.js
 +++ b/web/scripts/ragnar_modern.js
+@@ -5344,7 +5344,7 @@ async function wifidefAnalyzeAI() {
+         if (!d.analysis) { content.innerHTML = '<span class="text-amber-400">' + _esc(d.message || 'No analysis returned.') + '</span>'; return; }
+         content.innerHTML = formatAIText(d.analysis);
+         _wifidef.ai = { text: d.analysis, modules: d.modules || [], ts: Date.now() };
+-        const mods = (d.modules || []).map(m => m === 'isolation' ? 'client-isolation' : m).join(' + ');
++        const mods = (d.modules || []).map(m => m === 'isolation' ? 'client-isolation' : (m === 'heimdallr' ? 'Heimdallr sensor' : m)).join(' + ');
+         if (status) status.textContent = mods ? 'covers ' + mods : '';
+     } catch (e) {
+         content.innerHTML = '<span class="text-red-400">AI analysis failed.</span>';
 @@ -28977,8 +28977,8 @@ let _xferPollTimer = null;
  
  // Toggle the Ragnar Mesh sub-views (Overview / File Transfer / Mesh Share).
@@ -2127,7 +2200,7 @@ index 192c4e8..23bd046 100644
              postureSection.style.display = 'block';
          } else if (postureSection) {
 diff --git a/webapp_modern.py b/webapp_modern.py
-index 1d8aa1c..b3e2e45 100755
+index 1d8aa1c..9624730 100755
 --- a/webapp_modern.py
 +++ b/webapp_modern.py
 @@ -64,6 +64,7 @@ import cyd_node
@@ -2203,7 +2276,23 @@ index 1d8aa1c..b3e2e45 100755
      except Exception as exc:
          logger.debug(f"[ai] posture build failed: {exc}")
          return None
-@@ -31788,6 +31828,64 @@ def ai_wifidef_analyze():
+@@ -31777,6 +31817,15 @@ def ai_wifidef_analyze():
+         if not context:
+             return jsonify({'enabled': True, 'analysis': None,
+                             'message': 'Run a WiFi Defense scan first, then Analyze with AI.'})
++        # A Heimdallr sensor adds 2.4/5 GHz deauth evidence and which APs are the
++        # owner's; it never sinks the analysis.
++        try:
++            heimdallr = heimdallr_view.posture_summary()
++        except Exception as exc:
++            logger.debug(f"[ai] heimdallr context failed: {exc}")
++            heimdallr = None
++        if heimdallr:
++            context['heimdallr'] = heimdallr
+         analysis = ai_service.analyze_wifi_defense(context)
+         return jsonify({
+             'enabled': True,
+@@ -31788,6 +31837,64 @@ def ai_wifidef_analyze():
          return jsonify({'error': str(e)}), 500
  
  
@@ -2268,7 +2357,7 @@ index 1d8aa1c..b3e2e45 100755
  @app.route('/api/ai/network-summary')
  def get_ai_network_summary():
      """Get AI-generated network security summary"""
-@@ -32010,6 +32108,8 @@ _CHAT_TOOL_ROUTES = {
+@@ -32010,6 +32117,8 @@ _CHAT_TOOL_ROUTES = {
      'get_incidents':            ('GET',  '/api/net/incidents'),
      'get_scan_status':          ('GET',  '/api/scan/status'),
      'get_wifi_status':          ('GET',  '/api/wifi/scan-control'),
@@ -2277,7 +2366,7 @@ index 1d8aa1c..b3e2e45 100755
      'run_network_scan':         ('GET',  '/api/scan/combined-network'),
      'start_vulnerability_scan': ('POST', '/api/manual/scan/vulnerability'),
      'deep_scan_host':           ('POST', '/api/scan/deep'),
-@@ -32093,6 +32193,32 @@ def _chat_dispatch(tool, args, cookie):
+@@ -32093,6 +32202,32 @@ def _chat_dispatch(tool, args, cookie):
              return {'ok': False, 'error': str(exc)}
      method, path = route
      body = {}
