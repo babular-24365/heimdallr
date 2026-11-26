@@ -8,6 +8,7 @@ A passive Wi-Fi deauthentication and disassociation sensor for [Ragnar](https://
 | [bridge/](bridge/) | Pi service that finds the sensor, names devices from Ragnar, writes Watchtower findings, learns your APs (evil-twin, clone and downgrade alerts), records PMF readiness and a per-device timeline; installer and systemd unit. |
 | [ragnar/](ragnar/) | Prototype patch for Ragnar: a Heimdallr Nodes tab under Ragnar Mesh (findings, access points with trust, PMF readiness, device timeline, settings) and Ragnar AI integration (Explain, PMF rollout plan, chat tools, Dashboard and Wi-Fi Defense analyses). Under Ragnar's licence; see [ragnar/NOTICE.md](ragnar/NOTICE.md). |
 | [docs/DESIGN.md](docs/DESIGN.md) | Design and Ragnar integration notes |
+| [docs/TESTING.md](docs/TESTING.md) | Test plan for outside testers |
 
 To set up the build environment on Windows, install ESP-IDF v5.5.6 with Espressif's EIM, then dot-source `tools\idf-env.ps1` (see [firmware/README.md](firmware/README.md)).
 

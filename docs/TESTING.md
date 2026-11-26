@@ -1,0 +1,206 @@
+# Heimdallr test plan for outside testers
+
+Thank you for testing Heimdallr. This plan takes about **an hour of hands-on
+time plus a day of running in the background**. Every step says what you
+should see, so you can tell a pass from a fail without knowing the code.
+
+**What we want to learn:** whether Heimdallr installs and runs on setups other
+than ours (different Pis, USB devices, networks and AI models), whether its
+alerts are right, and where the instructions are unclear.
+
+## Ground rules
+
+- **Only use networks you own or are authorized to monitor.** Heimdallr only
+  listens, but the tests involve your own Wi-Fi.
+- **Never run deauth or jamming tools** to "test" detection, not even on your
+  own network unless it's an isolated lab. Section 5 uses a phone hotspot
+  instead.
+- **Keep your network details out of reports.** Before sending anything,
+  replace MAC addresses, network names (SSIDs), IP addresses and hostnames with
+  placeholders such as `AP-1`, `MyNet`, `192.0.2.x`. See *Reporting* below.
+
+## What you need
+
+| Item | Notes |
+|---|---|
+| **Seeed XIAO ESP32-C5** | The only supported sensor for now. |
+| **USB-C data cable** | Charge-only cables are a common cause of "not found". |
+| **Raspberry Pi running Ragnar** | Ragnar at commit **`08b5c7d2`**, the version the patch is made against (see 3). |
+| A Windows, macOS or Linux computer with Chrome or Edge | For flashing the firmware from the browser. |
+| **Optional:** an Android phone | For the evil-twin test (5). iPhones can't rename their hotspot freely. |
+| **Optional:** Ragnar's AI turned on | OpenAI or a self-hosted model, for section 9. |
+
+## 1. Flash the sensor (10 min)
+
+1. Plug the XIAO into your computer.
+2. Open the Heimdallr web flasher, click **Connect**, pick the XIAO's port and
+   **Install**. *(Without the web flasher: build and flash with ESP-IDF 5.5.6,
+   `idf.py set-target esp32c5`, `idf.py -p <port> flash`; see
+   [firmware/README.md](../firmware/README.md).)*
+3. If it can't connect: hold **BOOT**, tap **RESET**, release **BOOT**, retry.
+
+| Check | Pass |
+|---|---|
+| 1.1 After flashing, the board's LED pulses about once a second | Heartbeat = the sniffer is running |
+| 1.2 *(optional)* In a serial monitor at any baud, a `{"t":"hello",...,"ver":"0.3.0"}` line, then `ap` lines | Firmware 0.3.0, hearing APs |
+
+## 2. Install the bridge on the Pi (10 min)
+
+Copy the `bridge` folder to the Pi, plug the XIAO into the Pi, then:
+
+```bash
+cd ~/bridge && sudo bash install.sh
+```
+
+| Check | Pass |
+|---|---|
+| 2.1 The installer finishes and its self-test passes | No errors at the end |
+| 2.2 `systemctl status heimdallr-bridge --no-pager` | `active (running)` |
+| 2.3 `journalctl -u heimdallr-bridge -n 30 --no-pager` | A line naming the sensor's port (for example `/dev/ttyACM0`), no tracebacks |
+| 2.4 `sudo python3 -m heimdallr_bridge --test-finding` | Within about 30 s a **medium** "Heimdallr test finding" in **Network → Watchtower** and on the **Dashboard** |
+| 2.5 Unplug the XIAO for 10 s, plug it back in | The journal shows it disconnect and reconnect within about 10 s, on its own |
+| 2.6 `sudo systemctl restart ragnar` | The bridge restarts with Ragnar (`systemctl status` shows a fresh start time) |
+| 2.7 If other USB serial devices are attached (a CYD, a GPS, ...) | They keep working; the bridge never takes their port |
+
+## 3. Apply the Ragnar patch (10 min)
+
+The patch only applies to Ragnar **`08b5c7d2`**. If your Ragnar is newer, test
+on a copy checked out at that commit, or tell us your version and skip to 4
+with what works.
+
+```bash
+cd /home/ragnar/Ragnar
+git apply --check ~/heimdallr-nodes.patch      # must print nothing
+git apply ~/heimdallr-nodes.patch
+sudo systemctl restart ragnar
+```
+
+Then reload the web UI with **Ctrl+F5**.
+
+| Check | Pass |
+|---|---|
+| 3.1 `git apply --check` printed nothing | The patch fits your Ragnar |
+| 3.2 **Mesh → Heimdallr Nodes** exists | Tab shows the node with a green dot and "seconds ago" |
+| 3.3 The tiles fill in | Mgmt frames and Deauth say "since <time>"; Findings says "last 24 h" |
+| 3.4 Each bubble opens: Findings, Access Points, PMF Readiness, Timeline, Settings | No errors, no blank sections |
+| 3.5 Any other Ragnar feature you use | Still works as before |
+
+## 4. Your networks and settings (15 min, then wait 15 min)
+
+1. **Settings** → tick your own network names → **Save settings**.
+2. A line "Learning: <network> (15 min left)" appears.
+3. After 15 minutes, open **Access Points**, tick **Your networks only**.
+
+| Check | Pass |
+|---|---|
+| 4.1 Save shows "Saved. The bridge applies it within a few seconds." | No "read-only" warning |
+| 4.2 After the learning window, every radio of your networks shows **yours** in the Yours? column | The Settings badge shows no count |
+| 4.3 The header reads "N of M radios" with the toggle on, "M radios" with it off | Counts make sense |
+| 4.4 Alert profile → **Troubleshoot** → Save; turn a phone's Wi-Fi off and on | Within a minute or two an **info** disconnect finding for the phone, with the reason in plain English. The sensor hops channels, so it can take two or three tries. Switch back to **Alert** afterwards. |
+
+## 5. Evil-twin detection (5 min)
+
+Only after 4.2 passed.
+
+1. On an Android phone, start a hotspot with **exactly the name of one of your
+   networks** and **no password**. Leave it on for 2 minutes, then turn it off.
+
+| Check | Pass |
+|---|---|
+| 5.1 Within about a minute, a **high** finding "Unknown AP broadcasting your network '...'" | It says the security differs, e.g. "open, no PMF (yours: wpa2, PMF optional)" |
+| 5.2 The same finding in Watchtower and on the Dashboard | High findings reach both |
+| 5.3 Access Points (your networks only) lists the phone first, as **untrusted** | The Settings badge shows 1 |
+
+The phone stays listed as untrusted until it hasn't been heard for 30 days;
+that's expected.
+
+## 6. PMF readiness and timeline (15 min)
+
+1. Turn Wi-Fi off and on, on two or three devices on your network.
+
+| Check | Pass |
+|---|---|
+| 6.1 **PMF Readiness** lists them with a status (ready / would lose Wi-Fi / unknown / open) | Phones from the last few years show **ready** |
+| 6.2 **Timeline** lists them; picking one shows **Joined <network> · <band> ch N** | Times match when you reconnected |
+| 6.3 Some reconnects may be missing | Expected: the sensor hops channels. Note roughly how many of your reconnects appeared. |
+
+## 7. Channel focus (5 min)
+
+1. **Settings** → tick **Listen only on your networks' channels** → Save.
+2. Wait a minute, then untick it and Save again.
+
+| Check | Pass |
+|---|---|
+| 7.1 While on, Settings shows the channels it's listening on | They're your APs' channels |
+| 7.2 After turning it off, the Channel tile goes back to changing | Hopping restored |
+
+## 8. Leave it running for a day
+
+Leave everything as it is (profile **Alert**) for 24 hours, then look at
+**Findings** and the Dashboard.
+
+| Check | Pass |
+|---|---|
+| 8.1 The node is still green, frames still counting | No crashes or stalls |
+| 8.2 Note each **high** finding | Was it a real problem, a misbehaving AP of yours, or a false alarm? Your judgement is the most useful part of this test. |
+
+## 9. AI features (optional, 15 min)
+
+Needs Ragnar's AI on. Tell us your **provider and model** (e.g. OpenAI
+gpt-5.4-nano, Ollama qwen2.5:3b) and whether it has a GPU.
+
+| Check | Pass |
+|---|---|
+| 9.1 **Explain** on a finding | An answer with Verdict / Evidence / Likely cause / Recommended actions, within 90 s |
+| 9.2 **Explain with AI** on a device in Timeline | A short history and likely cause |
+| 9.3 **PMF Readiness** → pick a network → **Plan with AI** | A rollout plan; with "All networks" selected the button reads "Pick a network to plan" |
+| 9.4 Chat assistant: "what has Heimdallr seen today?" | It uses the Heimdallr tool and the answer matches the tab |
+| 9.5 Dashboard → *Passive Monitoring & Wi-Fi Defense* → Show More | A **Wi-Fi sensor** section; the title includes "Heimdallr: N in 24 h" |
+| 9.6 *(only with a monitor-mode adapter)* Wi-Fi Defense scan → **Analyze with AI** | A **Heimdallr sensor** section; status says "covers ... + Heimdallr sensor" |
+
+For each, note whether the answer was **right**, **partly right** or
+**wrong**, and how long it took. Wrong answers are as useful as right ones.
+
+## 10. Remove it (5 min)
+
+```bash
+cd /home/ragnar/Ragnar && git apply -R ~/heimdallr-nodes.patch && sudo systemctl restart ragnar
+cd ~/bridge && sudo bash install.sh uninstall
+```
+
+| Check | Pass |
+|---|---|
+| 10.1 The Heimdallr Nodes tab is gone after Ctrl+F5 | Ragnar is as before |
+| 10.2 `systemctl status heimdallr-bridge` | Not found / inactive |
+
+## Reporting
+
+Please send one report per setup, using this template. **Replace every MAC
+address, network name, IP address and hostname with a placeholder first.**
+
+```text
+Setup
+  Pi model / OS:            e.g. Pi 4B, Raspberry Pi OS Bookworm 64-bit
+  Ragnar version:           08b5c7d2 (or yours)
+  Other USB devices:        e.g. CYD, GPS dongle, none
+  AI provider / model:      e.g. Ollama qwen2.5:3b on a GPU box, none
+  Network:                  e.g. 3 APs, mesh, WPA2, PMF optional
+
+Results
+  1.1 pass   1.2 pass
+  2.1 pass   2.2 pass ...      (fail / skipped + one line why)
+
+High findings in 24 h (section 8)
+  - deauth_flood at 14:02, sender "my AP-2": I think it was band steering
+
+AI answers (section 9)
+  - 9.1 right, 25 s
+  - 9.3 partly right: suggested requiring PMF despite 1 device at risk
+
+Anything confusing in this plan or the READMEs
+  - ...
+```
+
+If something fails, add the last 50 lines of
+`journalctl -u heimdallr-bridge --no-pager` (sanitized). Please don't send
+the files in `/var/lib/heimdallr/`: they list the devices on your network.
