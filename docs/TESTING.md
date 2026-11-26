@@ -33,8 +33,9 @@ alerts are right, and where the instructions are unclear.
 ## 1. Flash the sensor (10 min)
 
 1. Plug the XIAO into your computer.
-2. Open the Heimdallr web flasher, click **Connect**, pick the XIAO's port and
-   **Install**. *(Without the web flasher: build and flash with ESP-IDF 5.5.6,
+2. Open the Heimdallr web flasher in Chrome or Edge, click **Install Heimdallr**,
+   pick the XIAO's port and **Install**. (Running it yourself: see
+   [flasher/README.md](../flasher/README.md).) *(Without the web flasher: build and flash with ESP-IDF 5.5.6,
    `idf.py set-target esp32c5`, `idf.py -p <port> flash`; see
    [firmware/README.md](../firmware/README.md).)*
 3. If it can't connect: hold **BOOT**, tap **RESET**, release **BOOT**, retry.

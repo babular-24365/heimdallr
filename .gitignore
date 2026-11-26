@@ -17,3 +17,6 @@ __pycache__/
 *.pcap
 *.pcapng
 *.jsonl
+
+# Web flasher image: built by tools/build-flasher.ps1, published with the site
+flasher/firmware/*.bin
