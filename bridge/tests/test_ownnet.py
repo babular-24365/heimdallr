@@ -1,0 +1,191 @@
+"""Your own networks: trust learning, evil twins, live reload, channel focus. Made-up MACs."""
+
+import json
+import os
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from heimdallr_bridge import service  # noqa: E402
+from heimdallr_bridge.aps import ApBook  # noqa: E402
+from heimdallr_bridge.outputs import StatusFile  # noqa: E402
+from heimdallr_bridge.ownnet import OwnNetworks  # noqa: E402
+
+MINE_A = "0a:11:22:33:44:01"     # one of my APs
+MINE_B = "0a:11:22:33:44:02"     # another radio of the same AP (same first five bytes)
+TWIN = "0e:99:88:77:66:55"       # stranger broadcasting my network name
+
+
+def ap(bssid, ssid="Office WiFi", ch=36, sec="wpa2"):
+    return {"t": "ap", "bssid": bssid, "ssid": ssid, "hidden": False, "ch": ch, "rssi": -60,
+            "sec": sec, "pmf": 1, "why": "new"}
+
+
+class Clock:
+    def __init__(self):
+        self.t = 1795876659.0
+
+    def __call__(self):
+        return self.t
+
+
+class Mem:
+    def __init__(self):
+        self.items = []
+
+    def write(self, r):
+        self.items.append(r)
+
+    def close(self):
+        pass
+
+
+class OwnNetworksTest(unittest.TestCase):
+    def setUp(self):
+        self.clock = Clock()
+        self.tmp = tempfile.TemporaryDirectory()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def own(self, path=None):
+        return OwnNetworks(path, clock=self.clock, learn_s=900, realert_s=3600)
+
+    def test_known_radios_trusted_and_learning_window(self):
+        o = self.own()
+        o.configure(["Office WiFi"], [], {MINE_A: {"ssid": "Office WiFi"}, TWIN: {"ssid": "Other"}})
+        self.assertTrue(o.is_trusted(MINE_A))
+        self.assertIsNone(o.check(ap("0c:00:00:00:00:01")))       # heard while learning
+        self.assertTrue(o.is_trusted("0c:00:00:00:00:01"))
+        self.assertIn("Office WiFi", o.learning())
+
+    def test_after_learning_same_ap_is_low_and_stranger_is_evil_twin(self):
+        o = self.own()
+        o.configure(["Office WiFi"], [], {MINE_A: {"ssid": "Office WiFi"}})
+        self.clock.t += 901
+        self.assertEqual(o.check(ap(MINE_B))["kind"], "same_ap")
+        self.assertTrue(o.is_trusted(MINE_B))
+        self.assertEqual(o.check(ap(TWIN))["kind"], "evil_twin")
+        self.assertFalse(o.is_trusted(TWIN))
+        self.assertIsNone(o.check(ap(TWIN)))                         # not repeated within the hour
+        self.clock.t += 3601
+        self.assertEqual(o.check(ap(TWIN))["kind"], "evil_twin")
+        self.assertIsNone(o.check(ap(TWIN, ssid="Neighbour")))      # not my network
+
+    def test_manual_trust_and_removing_a_network(self):
+        o = self.own()
+        o.configure(["Office WiFi"], [TWIN.upper()], {MINE_A: {"ssid": "Office WiFi"}})
+        self.clock.t += 901
+        self.assertIsNone(o.check(ap(TWIN)))
+        o.configure([], [], {})
+        self.assertFalse(o.is_trusted(MINE_A))
+        self.assertIsNone(o.check(ap("0c:00:00:00:00:09")))
+
+    def test_untrust_marks_a_radio_as_not_mine(self):
+        o = self.own()
+        o.configure(["Office WiFi"], [], {MINE_A: {"ssid": "Office WiFi"}, TWIN: {"ssid": "Office WiFi"}})
+        self.assertTrue(o.is_trusted(TWIN))                          # was there when the network was added
+        o.configure(["Office WiFi"], [], {}, distrusted_bssids=[TWIN])
+        self.assertFalse(o.is_trusted(TWIN))
+        self.assertEqual(o.check(ap(TWIN))["kind"], "evil_twin")    # alerts even while learning
+        o2 = self.own()
+        o2.configure(["Office WiFi"], [], {TWIN: {"ssid": "Office WiFi"}}, distrusted_bssids=[TWIN])
+        self.assertFalse(o2.is_trusted(TWIN))                        # never trusted in the first place
+
+    def test_persistence_and_channels(self):
+        path = os.path.join(self.tmp.name, "trusted.json")
+        o = self.own(path)
+        o.configure(["Office WiFi"], [], {MINE_A: {"ssid": "Office WiFi"}})
+        o.restore_channels = [1, 6, 11]
+        o.mark_dirty()
+        o.save()
+        o2 = self.own(path).load()
+        self.assertTrue(o2.is_trusted(MINE_A))
+        self.assertEqual(o2.restore_channels, [1, 6, 11])
+        o2.configure(["Office WiFi"], [], {})             # same network: no new learning window
+        self.clock.t += 901
+        self.assertEqual(o2.check(ap(TWIN))["kind"], "evil_twin")
+        self.assertEqual(o2.channels({MINE_A: {"ch": 149}, TWIN: {"ch": 6}}), [149])
+
+
+class BridgeOwnNetworksTest(unittest.TestCase):
+    def setUp(self):
+        self.clock = Clock()
+
+    def bridge(self, **cfg_over):
+        cfg = service.load_config(None)
+        cfg.update(cfg_over)
+        self.findings = Mem()
+        aps = ApBook(None, clock=self.clock)
+        aps.learn(ap(MINE_A))
+        own = OwnNetworks(None, clock=self.clock, learn_s=900)
+        b = service.Bridge(cfg, self.findings, Mem(), StatusFile(None), None, wall=self.clock, aps=aps, own=own)
+        self.sent = []
+        b.send = self.sent.append
+        return b
+
+    def test_evil_twin_finding(self):
+        b = self.bridge(own_ssids=["Office WiFi"])
+        self.clock.t += 901
+        b.handle(ap(TWIN, sec="open"))
+        f = self.findings.items[-1]
+        self.assertEqual((f["severity"], f["detector"], f["src"], f["target"]), ("high", "evil_twin", TWIN, "Office WiFi"))
+        self.assertIn("security open (yours uses wpa2)", f["summary"])
+        b.handle(ap(MINE_B))
+        self.assertEqual(self.findings.items[-1]["detector"], "own_ap_new_radio")
+        self.assertEqual(self.findings.items[-1]["severity"], "low")
+
+    def test_apply_config_live(self):
+        b = self.bridge()
+        b.handle(ap(TWIN))
+        self.assertEqual(self.findings.items, [])                 # no own networks yet
+        cfg = service.load_config(None)
+        cfg.update(own_ssids=["Office WiFi"])
+        cfg["alerts"]["profile"] = "troubleshoot"
+        b.apply_config(cfg)
+        self.assertEqual(b.rules.cfg["profile"], "troubleshoot")
+        self.assertEqual(b.status["own_ssids"], ["Office WiFi"])
+        self.assertTrue(b.own.is_trusted(MINE_A))
+        self.assertTrue(b.own.is_trusted(TWIN))                    # already known when the network was added
+
+    def test_channel_focus_and_restore(self):
+        b = self.bridge(own_ssids=["Office WiFi"], focus_own_channels=True)
+        b.handle({"t": "cfg", "channels": [1, 6, 11, 36]})
+        self.assertEqual(self.sent[-1], {"cmd": "set", "channels": [36]})
+        self.assertEqual(b.own.restore_channels, [1, 6, 11, 36])
+        b.handle({"t": "cfg", "channels": [36]})                   # node confirms; nothing more sent
+        self.assertEqual(len(self.sent), 1)
+        cfg = dict(b.cfg, focus_own_channels=False)
+        b.apply_config(cfg)
+        self.assertEqual(self.sent[-1], {"cmd": "set", "channels": [1, 6, 11, 36]})
+        self.assertIsNone(b.own.restore_channels)
+
+    def test_no_focus_without_a_node(self):
+        b = self.bridge(own_ssids=["Office WiFi"], focus_own_channels=True)
+        b.send = None
+        b.handle({"t": "cfg", "channels": [1, 6]})
+        self.assertEqual(self.sent, [])
+
+    def test_config_watcher_reloads_on_change(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "heimdallr.json")
+            Path(path).write_text(json.dumps({"alerts": {"profile": "alert"}}))
+            b = self.bridge()
+            w = service.ConfigWatcher(path, every_s=0)
+            Path(path).write_text(json.dumps({"alerts": {"profile": "off"}, "own_ssids": ["Office WiFi"]}))
+            st = os.stat(path)
+            os.utime(path, (st.st_atime, st.st_mtime + 5))
+            w.poll(b)
+            self.assertEqual(b.rules.cfg["profile"], "off")
+            Path(path).write_text("{ not json")
+            os.utime(path, (st.st_atime, st.st_mtime + 10))
+            w.poll(b)                                              # bad file: keeps the old config
+            self.assertEqual(b.rules.cfg["profile"], "off")
+
+
+if __name__ == "__main__":
+    unittest.main()

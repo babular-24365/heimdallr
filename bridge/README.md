@@ -11,7 +11,14 @@ What it does:
 4. **Writes findings** chosen by the alert profile to `/var/log/ragnar/heimdallr.jsonl`. Watchtower picks up any `.jsonl` file there, so no change to Ragnar is needed. The bridge creates this file as soon as it starts: Watchtower ignores whatever a file already holds the first time it sees it, so a file created by the first finding would lose that finding.
 5. **Learns your APs** from the sensor's beacon reports and saves them in `/var/lib/heimdallr/aps.json`, so AP radios are named by their network with no config. List them with `python3 -m heimdallr_bridge.aps`. Radios not heard for 30 days are forgotten.
 6. **Records PMF readiness:** each device seen joining, its own PMF support, and its name from Ragnar, in `/var/lib/heimdallr/clients.json`. `python3 -m heimdallr_bridge.clients` prints, per network, which devices would lose Wi-Fi if PMF were required. A device that joined an AP with PMF turned off shows as "unknown", since some devices only offer PMF when the AP does.
-7. **Keeps a status file,** `/var/lib/heimdallr/status.json`: connected or searching, the port, the node name, firmware version and its latest heartbeat.
+7. **Knows your networks.** List them in `own_ssids` (or tick them under Settings in Ragnar's Heimdallr Nodes tab). Radios already broadcasting them are trusted, plus any heard in the next 15 minutes. After that:
+   - a new radio on one of your existing APs (same first five address bytes) is trusted automatically, with a `low` finding
+   - any other radio broadcasting your network name raises a `high` **evil twin** finding (`detector: "evil_twin"`), repeated hourly while it's heard and not trusted
+   - `trusted_bssids` and `distrusted_bssids` (the Trust and Untrust buttons) override the learning
+   Learned trust is kept in `/var/lib/heimdallr/trusted.json`.
+8. **Can focus the sensor on your channels** (`focus_own_channels`). Deauth attacks on your network happen on your APs' channels, so listening only there catches far more. Turning it off restores the sensor's previous channel list.
+9. **Applies config changes live.** The bridge checks its config file every few seconds and applies changes to the alert profile, thresholds, AP names, your networks, trust and channel focus without a restart. The port, Ragnar's folder and file paths still need `sudo systemctl restart heimdallr-bridge`.
+10. **Keeps a status file,** `/var/lib/heimdallr/status.json`: connected or searching, the port, the node name, firmware version and its latest heartbeat.
 
 It starts and stops with Ragnar (`ragnar.service`). It works with no config file at all.
 
@@ -101,11 +108,15 @@ Example findings (made-up addresses):
 | `watchtower_log` | `/var/log/ragnar/heimdallr.jsonl` | Findings |
 | `frames_log`, `frames_log_max_mb` | `/var/lib/heimdallr/frames.jsonl`, 20 | Every frame |
 | `status_file` | `/var/lib/heimdallr/status.json` | State snapshot |
+| `own_ssids` | `[]` | Your networks, for evil-twin alerts and "Your networks only" |
+| `trusted_bssids`, `distrusted_bssids` | `[]` | Radios you marked as yours or not yours |
+| `focus_own_channels` | `false` | Listen only on your networks' channels |
+| `trust_file` | `/var/lib/heimdallr/trusted.json` | Your radios, as learned by the bridge |
 | `aps_file` | `/var/lib/heimdallr/aps.json` | AP radios learned from beacons |
 | `clients_file` | `/var/lib/heimdallr/clients.json` | Devices seen joining, with PMF support |
 | `rescan_s`, `silence_s` | 5, 90 | How often to look for the sensor; reconnect after this long without hearing from it |
 
-Restart after editing: `sudo systemctl restart heimdallr-bridge`.
+Most changes apply within a few seconds without a restart (see point 9 above); the port, `ragnar_dir` and file paths need `sudo systemctl restart heimdallr-bridge`.
 
 ### Sharing USB with the CYD and other devices
 
@@ -196,6 +207,7 @@ python -m unittest discover -s tests -v
 They use made-up MAC addresses, fake serial ports and a fake Ragnar data folder with the same layout. Two tests need Linux and are skipped elsewhere.
 
 The bridge service tests cover:
+- your networks: learning, same-AP radios, evil twins and repeats, Trust and Untrust, removal, persistence, live config reload, channel focus and restore
 - PMF readiness: the four states, joins and roams, naming, saving and forgetting, and the report
 - learned APs: new and changed radios, hidden networks, saving, forgetting, naming, and `known` taking priority
 - the alert profiles, thresholds, windows, repeats and escalation, `watch` and `ignore`

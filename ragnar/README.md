@@ -10,7 +10,7 @@
 |---|---|
 | `heimdallr_view.py` (new) | Reads the files the Heimdallr bridge already writes: `/var/lib/heimdallr/status.json`, `aps.json`, `clients.json`, and the last findings in `/var/log/ragnar/heimdallr.jsonl`. Works out PMF readiness per device and network. Read-only. Costs nothing when Heimdallr isn't installed. |
 | `watchtower.py` | Adds Heimdallr to Watchtower's known sources, so its findings are labelled "Heimdallr (2.4/5 GHz deauth sensor)" like the CYD's. |
-| `webapp_modern.py` | One read-only route, `GET /api/heimdallr/nodes`. It sits behind Ragnar's normal login like the other `/api` routes. |
+| `webapp_modern.py` | Two routes behind Ragnar's normal login: `GET /api/heimdallr/nodes` (read-only) and `POST /api/heimdallr/settings`, which validates and saves the Settings section into `/etc/ragnar/heimdallr.json`, keeping any other keys. The bridge applies it within a few seconds. |
 | `web/index_modern.html` | The tab button and the view, plus a script cache-buster bump so browsers load the new script. |
 | `web/scripts/ragnar_modern.js` | Loads and renders the view; refreshes every 15 s while the tab is open. |
 
@@ -24,6 +24,8 @@ The tab has two boxes:
    - **Findings:** recent findings with severity.
    - **Access Points:** the learned AP list with a filter (network, band, channel, security, PMF, signal, BSSID).
    - **PMF Readiness:** devices seen joining, by network, with tiles for ready / would lose Wi-Fi / unknown / open, and an "at risk only" filter.
+   - **Settings:** your networks (ticked from the networks the sensor has heard), alert profile, listening only on your channels, and watch and ignore lists. Its badge counts radios broadcasting your network names that aren't trusted.
+   - In **Access Points**, a "Your networks only" toggle and a **Yours?** column with Trust and Untrust buttons; untrusted radios are listed first.
 
 The browser remembers the last section opened.
 
@@ -54,7 +56,7 @@ To confirm the changed files hold only this patch:
 git diff --stat web/index_modern.html web/scripts/ragnar_modern.js webapp_modern.py watchtower.py
 ```
 
-Expect about 65, 200 and 9 changed lines (and 5 in `watchtower.py`). Much larger numbers mean the files had other local edits.
+Expect about 118, 320 and 23 changed lines (and 5 in `watchtower.py`). Much larger numbers mean the files had other local edits.
 
 If `git apply` says "Permission denied", put `sudo` in front of it.
 

@@ -22,6 +22,7 @@ import argparse
 import copy
 import json
 import logging
+import os
 import signal
 import sys
 import threading
@@ -31,6 +32,7 @@ from typing import Callable, List, Optional
 from . import __version__, serial_link
 from .aps import ApBook
 from .clients import ClientBook
+from .ownnet import OwnNetworks, finding_text as own_finding_text
 from .outputs import JsonlWriter, NullWriter, StatusFile, StdoutWriter
 from .ragnar_devices import DEFAULT_RAGNAR_DIR, DeviceDirectory
 from .rules import DEFAULTS as RULE_DEFAULTS, Rules
@@ -49,6 +51,11 @@ DEFAULTS = {
     "status_file": "/var/lib/heimdallr/status.json",
     "aps_file": "/var/lib/heimdallr/aps.json",       # AP radios learned from beacons
     "clients_file": "/var/lib/heimdallr/clients.json",  # devices seen joining (PMF readiness)
+    "trust_file": "/var/lib/heimdallr/trusted.json",    # your AP radios learned by the bridge
+    "own_ssids": [],                                # your networks: evil-twin alerts, "yours" in the UI
+    "trusted_bssids": [],                           # radios you trusted by hand (the Trust button)
+    "distrusted_bssids": [],                        # radios you marked as not yours (Untrust)
+    "focus_own_channels": False,                    # listen only on your networks' channels
     "rescan_s": 5,                                  # how often to look for the node
     "silence_s": 90,                                # reconnect if the node goes quiet this long
 }
@@ -85,7 +92,8 @@ class Bridge:
                  directory: Optional[DeviceDirectory] = None,
                  clock: Callable[[], float] = time.monotonic,
                  wall: Callable[[], float] = time.time,
-                 aps: Optional[ApBook] = None, clients: Optional[ClientBook] = None) -> None:
+                 aps: Optional[ApBook] = None, clients: Optional[ClientBook] = None,
+                 own: Optional[OwnNetworks] = None) -> None:
         self.cfg = cfg
         self.aps = aps if aps is not None else ApBook(None, clock=wall)
         self.clients = clients if clients is not None else ClientBook(None, clock=wall)
@@ -97,6 +105,11 @@ class Bridge:
         lookup = (lambda mac: directory.lookup(mac).to_dict()) if directory else None
         self.rules = Rules(cfg["alerts"], lookup=lookup, clock=clock, wall=wall)
         self._boot_wall: Optional[float] = None   # wall time when the node booted
+        self.own = own if own is not None else OwnNetworks(None, clock=wall)
+        self.own.configure(cfg.get("own_ssids"), cfg.get("trusted_bssids"), self.aps.all(),
+                           cfg.get("distrusted_bssids") or [])
+        self.send: Optional[Callable[[dict], None]] = None   # set while a node is connected
+        self._node_channels: Optional[List[int]] = None      # the node's current channel plan
         self.status = {
             "bridge_version": __version__,
             "state": "starting",
@@ -104,6 +117,80 @@ class Bridge:
             "findings_written": 0,
             "frames_logged": 0,
         }
+
+    # -- config ------------------------------------------------------------------
+
+    def apply_config(self, cfg: dict) -> None:
+        """Apply a changed config without a restart: alert profile and thresholds,
+        AP names, your networks and trust, channel focus. The port, Ragnar's
+        folder and file paths need a restart."""
+        node = self.rules.node
+        lookup = self.rules.lookup
+        self.rules = Rules(cfg["alerts"], lookup=lookup, clock=self.rules._clock, wall=self._wall)
+        self.rules.node = node
+        if self.directory is not None:
+            self.directory.set_known(cfg.get("known"))
+        self.own.configure(cfg.get("own_ssids"), cfg.get("trusted_bssids"), self.aps.all(),
+                           cfg.get("distrusted_bssids") or [])
+        self.own.save()
+        self.cfg = cfg
+        self.status["profile"] = cfg["alerts"]["profile"]
+        self._own_status()
+        self._save()
+        self.update_focus()
+
+    def _own_status(self) -> None:
+        self.status["own_ssids"] = list(self.own.ssids)
+        self.status["trusted_radios"] = len(self.own.trusted())
+        self.status["learning"] = self.own.learning()
+
+    def update_focus(self) -> None:
+        """With focus_own_channels on, keep the node listening on your networks'
+        channels; turned off, restore the plan it had before."""
+        if self.send is None or self._node_channels is None:
+            return
+        if self.cfg.get("focus_own_channels"):
+            chans = self.own.channels(self.aps.all())
+            if not chans or chans == self._node_channels:
+                return
+            if self.own.restore_channels is None:
+                self.own.restore_channels = list(self._node_channels)
+                self.own.mark_dirty()
+            log.info("focusing the node on your channels: %s", chans)
+            self.send({"cmd": "set", "channels": chans})
+        elif self.own.restore_channels:
+            if self._node_channels != self.own.restore_channels:
+                log.info("restoring the node's channel plan: %s", self.own.restore_channels)
+                self.send({"cmd": "set", "channels": self.own.restore_channels})
+            self.own.restore_channels = None
+            self.own.mark_dirty()
+        self.own.save()
+        self.status["focus_channels"] = self.own.channels(self.aps.all()) if self.cfg.get("focus_own_channels") else None
+
+    def _own_finding(self, rec: dict, result: dict) -> dict:
+        kind = result["kind"]
+        own_sec = None
+        for b, t in self.own.trusted().items():
+            ap = self.aps.get(b)
+            if ap and ap.get("ssid") == rec.get("ssid") and ap.get("sec"):
+                own_sec = ap["sec"]
+                break
+        f = {
+            "ts": round(self._wall(), 3),
+            "severity": "high" if kind == "evil_twin" else "low",
+            "detector": "evil_twin" if kind == "evil_twin" else "own_ap_new_radio",
+            "summary": own_finding_text(kind, rec, own_sec, result.get("like", "")),
+            "src": rec.get("bssid"),
+            "target": rec.get("ssid"),
+            "bssid": rec.get("bssid"),
+            "module": "heimdallr:%s" % self.rules.node,
+            "ch": rec.get("ch"),
+            "rssi": rec.get("rssi"),
+            "sec": rec.get("sec"),
+        }
+        if own_sec:
+            f["own_sec"] = own_sec
+        return f
 
     # -- connection events ---------------------------------------------------
 
@@ -169,7 +256,10 @@ class Bridge:
             self._save()
         elif t == "cfg":
             self.status["node_config"] = {k: v for k, v in rec.items() if k != "t"}
+            if isinstance(rec.get("channels"), list):
+                self._node_channels = [c for c in rec["channels"] if isinstance(c, int)]
             self._save()
+            self.update_focus()
         elif t == "focus":
             self.frames.write(dict(rec, rx_ts=round(self._wall(), 3), node=self.rules.node))
             self.status["focus"] = {k: v for k, v in rec.items() if k != "t"}
@@ -180,6 +270,19 @@ class Bridge:
                 log.debug("AP %s: %s", rec.get("bssid"), rec)
             self.aps.save()
             self.status["aps_known"] = len(self.aps)
+            before = len(self.own.trusted())
+            result = self.own.check(rec)
+            out = []
+            if result is not None:
+                out.append(self._own_finding(rec, result))
+                for finding in out:
+                    self.findings.write(finding)
+                self.status["findings_written"] += len(out)
+            if len(self.own.trusted()) != before:
+                self.own.save()
+                self._own_status()
+                self.update_focus()
+            return out
         elif t == "sta":
             who = None
             if self.directory is not None and rec.get("mac"):
@@ -214,6 +317,7 @@ class Bridge:
     def close(self) -> None:
         self.aps.save(force=True)
         self.clients.save(force=True)
+        self.own.save()
         self.findings.close()
         self.frames.close()
 
@@ -223,9 +327,11 @@ class Bridge:
 def build(cfg: dict, to_stdout: bool = False, clock=time.monotonic) -> Bridge:
     aps = ApBook(cfg.get("aps_file")).load()
     clients = ClientBook(cfg.get("clients_file")).load()
+    own = OwnNetworks(cfg.get("trust_file")).load()
     if to_stdout:
         aps.path = None             # use what was learned before, but write nothing
         clients.path = None
+        own.path = None
     directory = DeviceDirectory(cfg["ragnar_dir"], known=cfg.get("known"), aps=aps)
     directory.refresh(force=True)
     for w in directory.warnings:
@@ -240,7 +346,7 @@ def build(cfg: dict, to_stdout: bool = False, clock=time.monotonic) -> Bridge:
             log.warning("cannot create %s: %s", cfg["watchtower_log"], exc)
         frames = JsonlWriter(cfg["frames_log"], max_bytes=int(float(cfg["frames_log_max_mb"]) * 1024 * 1024))
         status = StatusFile(cfg["status_file"])
-    return Bridge(cfg, findings, frames, status, directory, clock=clock, aps=aps, clients=clients)
+    return Bridge(cfg, findings, frames, status, directory, clock=clock, aps=aps, clients=clients, own=own)
 
 
 def _version(text: object) -> tuple:
@@ -250,10 +356,49 @@ def _version(text: object) -> tuple:
         return (0,)
 
 
-def run(cfg: dict, bridge: Bridge, stop: threading.Event) -> None:
+class ConfigWatcher:
+    """Reloads the config when its file changes (settings saved from Ragnar)."""
+
+    def __init__(self, path: Optional[str], every_s: float = 5.0) -> None:
+        self.path = path
+        self.every_s = every_s
+        self._next = 0.0
+        self._mtime = self._stat()
+
+    def _stat(self) -> Optional[float]:
+        try:
+            return os.stat(self.path).st_mtime if self.path else None
+        except OSError:
+            return None
+
+    def poll(self, bridge: "Bridge") -> None:
+        now = time.monotonic()
+        if self.path is None or now < self._next:
+            return
+        self._next = now + self.every_s
+        mtime = self._stat()
+        if mtime == self._mtime:
+            return
+        self._mtime = mtime
+        try:
+            cfg = load_config(self.path)
+        except (OSError, ValueError) as exc:
+            log.warning("config changed but can't be read, keeping the old one: %s", exc)
+            return
+        try:
+            bridge.apply_config(cfg)
+            log.info("config reloaded: profile %s, %d own networks", cfg["alerts"]["profile"],
+                     len(cfg.get("own_ssids") or []))
+        except ValueError as exc:
+            log.warning("config changed but is invalid, keeping the old one: %s", exc)
+
+
+def run(cfg: dict, bridge: Bridge, stop: threading.Event, config_path: Optional[str] = None) -> None:
     rescan = float(cfg["rescan_s"])
     silence = float(cfg["silence_s"])
+    watcher = ConfigWatcher(config_path)
     while not stop.is_set():
+        watcher.poll(bridge)
         link = serial_link.connect(cfg.get("port"))
         if link is None:
             bridge.searching()
@@ -261,12 +406,15 @@ def run(cfg: dict, bridge: Bridge, stop: threading.Event) -> None:
             continue
         log.info("connected to node %s on %s (fw %s)", link.hello.get("node"), link.device, link.hello.get("ver"))
         bridge.connected(link.device, link.hello)
+        bridge.send = link.send
+        link.send({"cmd": "get"})          # the node's channel plan, for channel focus
         if _version(link.hello.get("ver")) >= (0, 2, 0):
             link.send({"cmd": "aps"})       # learn every AP the node already knows
         why = "stopped"
         last = time.monotonic()
         try:
             while not stop.is_set():
+                watcher.poll(bridge)
                 got = False
                 for rec in link.records(1.0):
                     got = True
@@ -281,6 +429,7 @@ def run(cfg: dict, bridge: Bridge, stop: threading.Event) -> None:
             why = "device lost: %s" % exc
             log.warning("%s", why)
         finally:
+            bridge.send = None
             link.close()
             bridge.disconnected(why)
 
@@ -421,7 +570,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         signal.signal(sig, lambda *_: stop.set())
     log.info("Heimdallr bridge %s starting, profile %s", __version__, cfg["alerts"]["profile"])
     try:
-        run(cfg, bridge, stop)
+        run(cfg, bridge, stop, args.config)
     finally:
         bridge.close()
     log.info("stopped")

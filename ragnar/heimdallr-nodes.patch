@@ -1,9 +1,9 @@
 diff --git a/heimdallr_view.py b/heimdallr_view.py
 new file mode 100644
-index 0000000..ddd69cd
+index 0000000..1eb363c
 --- /dev/null
 +++ b/heimdallr_view.py
-@@ -0,0 +1,192 @@
+@@ -0,0 +1,338 @@
 +#!/usr/bin/env python3
 +"""heimdallr_view.py — read-only view of Heimdallr sensor nodes for the Mesh tab.
 +
@@ -17,13 +17,17 @@ index 0000000..ddd69cd
 +  /var/log/ragnar/heimdallr.jsonl  findings (Watchtower already tails this)
 +  /etc/ragnar/heimdallr.json       bridge config (optional)
 +
-+This module only reads those files; it never talks to the sensor, never writes,
-+and costs nothing when Heimdallr isn't installed. A Pi has at most one bridge
++This module reads those files, plus /var/lib/heimdallr/trusted.json (your AP
++radios the bridge has learned). The only thing it writes is the bridge config,
++through update_settings() (the Settings section); the bridge notices the change
++and applies it within a few seconds. It never talks to the sensor, and costs
++nothing when Heimdallr isn't installed. A Pi has at most one bridge
 +today, but the shape is a list so several nodes can be shown later.
 +"""
 +
 +import json
 +import os
++import re
 +import time
 +
 +STATUS_PATH = '/var/lib/heimdallr/status.json'
@@ -31,6 +35,12 @@ index 0000000..ddd69cd
 +CLIENTS_PATH = '/var/lib/heimdallr/clients.json'
 +FINDINGS_PATH = '/var/log/ragnar/heimdallr.jsonl'
 +CONFIG_PATH = '/etc/ragnar/heimdallr.json'
++TRUST_PATH = '/var/lib/heimdallr/trusted.json'
++
++PROFILES = ('alert', 'troubleshoot', 'off')
++_MAC_RE = re.compile(r'^[0-9a-f]{2}(:[0-9a-f]{2}){5}$')
++_PREFIX_RE = re.compile(r'^[0-9a-f]{2}(:[0-9a-f]{2}){0,5}$')
++MAX_LIST = 64
 +
 +STALE_AFTER = 90          # node heartbeats every 30 s
 +MAX_APS = 300
@@ -152,12 +162,131 @@ index 0000000..ddd69cd
 +    return clients[:MAX_CLIENTS], networks
 +
 +
++def _settings(cfg):
++    cfg = cfg if isinstance(cfg, dict) else {}
++    alerts = cfg.get('alerts') if isinstance(cfg.get('alerts'), dict) else {}
++    lst = lambda v: [x for x in v if isinstance(x, str)] if isinstance(v, list) else []
++    return {
++        'own_ssids': lst(cfg.get('own_ssids')),
++        'trusted_bssids': lst(cfg.get('trusted_bssids')),
++        'distrusted_bssids': lst(cfg.get('distrusted_bssids')),
++        'focus_own_channels': bool(cfg.get('focus_own_channels')),
++        'profile': alerts.get('profile') if alerts.get('profile') in PROFILES else 'alert',
++        'watch': lst(alerts.get('watch')),
++        'ignore': lst(alerts.get('ignore')),
++    }
++
++
++def _trust_state(bssid, ssid, settings, learned):
++    """How one radio relates to your networks: None (not yours), or
++    manual | learned | same_ap | untrusted | distrusted."""
++    if ssid not in settings['own_ssids']:
++        return None
++    if bssid in settings['distrusted_bssids']:
++        return 'distrusted'
++    if bssid in settings['trusted_bssids']:
++        return 'manual'
++    how = (learned.get(bssid) or {}).get('how')
++    return how if how in ('learned', 'same_ap') else 'untrusted'
++
++
++def _clean_macs(values, prefixes=False):
++    out = []
++    for v in values or []:
++        if not isinstance(v, str):
++            raise ValueError('addresses must be strings')
++        m = v.strip().lower().replace('-', ':').rstrip(':')
++        if not m:
++            continue
++        if not (_PREFIX_RE if prefixes else _MAC_RE).match(m):
++            raise ValueError('not a MAC address%s: %s' % (' or prefix' if prefixes else '', v.strip()[:40]))
++        if m not in out:
++            out.append(m)
++    if len(out) > MAX_LIST:
++        raise ValueError('at most %d entries' % MAX_LIST)
++    return out
++
++
++def update_settings(payload, path=None):
++    """Validate and merge settings into the bridge config; returns the new settings.
++    Keys (all optional): own_ssids, profile, focus_own_channels, watch, ignore,
++    and the single actions trust / untrust (one BSSID). Other config keys are
++    kept as they are. Raises ValueError for invalid input."""
++    path = path or CONFIG_PATH
++    if not isinstance(payload, dict):
++        raise ValueError('expected a JSON object')
++    cfg = _read_json(path)
++    if not isinstance(cfg, dict):
++        if os.path.exists(path):
++            raise ValueError('%s is not valid JSON; fix or remove it first' % path)
++        cfg = {}
++    alerts = cfg.get('alerts') if isinstance(cfg.get('alerts'), dict) else {}
++
++    if 'own_ssids' in payload:
++        ssids = payload['own_ssids']
++        if not isinstance(ssids, list) or not all(isinstance(s, str) for s in ssids):
++            raise ValueError('own_ssids must be a list of network names')
++        clean = []
++        for s in ssids:
++            if len(s.encode('utf-8')) > 32:
++                raise ValueError('network names are at most 32 bytes: %s' % s[:40])
++            if s and s not in clean:
++                clean.append(s)
++        if len(clean) > 32:
++            raise ValueError('at most 32 networks')
++        cfg['own_ssids'] = clean
++    if 'profile' in payload:
++        if payload['profile'] not in PROFILES:
++            raise ValueError('profile must be one of: %s' % ', '.join(PROFILES))
++        alerts['profile'] = payload['profile']
++    if 'focus_own_channels' in payload:
++        cfg['focus_own_channels'] = bool(payload['focus_own_channels'])
++    if 'watch' in payload:
++        alerts['watch'] = _clean_macs(payload['watch'], prefixes=True)
++    if 'ignore' in payload:
++        alerts['ignore'] = _clean_macs(payload['ignore'], prefixes=True)
++    trusted = _clean_macs(cfg.get('trusted_bssids') or [])
++    distrusted = _clean_macs(cfg.get('distrusted_bssids') or [])
++    for key in ('trust', 'untrust'):
++        if key in payload:
++            mac = _clean_macs([payload[key]])
++            if not mac:
++                raise ValueError('%s needs a BSSID' % key)
++            mac = mac[0]
++            if key == 'trust':
++                distrusted = [m for m in distrusted if m != mac]
++                if mac not in trusted:
++                    trusted.append(mac)
++            else:
++                trusted = [m for m in trusted if m != mac]
++                if mac not in distrusted:
++                    distrusted.append(mac)
++    cfg['trusted_bssids'] = trusted
++    cfg['distrusted_bssids'] = distrusted
++    if alerts:
++        cfg['alerts'] = alerts
++
++    directory = os.path.dirname(path) or '.'
++    os.makedirs(directory, exist_ok=True)
++    tmp = path + '.tmp'
++    with open(tmp, 'w', encoding='utf-8') as fh:
++        json.dump(cfg, fh, indent=2, ensure_ascii=False)
++        fh.write('\n')
++    os.chmod(tmp, 0o644)
++    os.replace(tmp, path)
++    return _settings(cfg)
++
++
 +def snapshot(now=None):
 +    """Everything the Heimdallr Nodes view shows, from the bridge's files."""
 +    now = time.time() if now is None else now
 +    status = _read_json(STATUS_PATH)
 +    installed = isinstance(status, dict) or os.path.exists(CONFIG_PATH)
 +    nodes = [_node(status, now)] if isinstance(status, dict) else []
++
++    settings = _settings(_read_json(CONFIG_PATH))
++    trust = _read_json(TRUST_PATH)
++    learned = trust.get('learned') if isinstance(trust, dict) and isinstance(trust.get('learned'), dict) else {}
 +
 +    aps = []
 +    raw = _read_json(APS_PATH)
@@ -175,6 +304,7 @@ index 0000000..ddd69cd
 +                'pmf': a.get('pmf'),
 +                'rssi': a.get('rssi'),
 +                'last_seen': a.get('last_seen'),
++                'trust': _trust_state(bssid, a.get('ssid') or '', settings, learned),
 +            })
 +        aps.sort(key=lambda a: ((a['ssid'] or '~').lower(), a['ch'] or 0, a['bssid']))
 +
@@ -186,8 +316,24 @@ index 0000000..ddd69cd
 +    clients, networks = _pmf_report(raw_clients if isinstance(raw_clients, dict) else {},
 +                                    raw if isinstance(raw, dict) else {})
 +
++    ssids = {}
++    for a in aps:
++        if a['ssid']:
++            ssids[a['ssid']] = ssids.get(a['ssid'], 0) + 1
++    networks_heard = sorted(({'ssid': s, 'radios': n} for s, n in ssids.items()),
++                            key=lambda x: x['ssid'].lower())
++    own = {
++        'learning': (status or {}).get('learning') or {} if isinstance(status, dict) else {},
++        'focus_channels': (status or {}).get('focus_channels') if isinstance(status, dict) else None,
++        'untrusted': sum(1 for a in aps if a['trust'] in ('untrusted', 'distrusted')),
++    }
++
 +    return {
 +        'installed': installed,
++        'settings': settings,
++        'settings_writable': os.access(os.path.dirname(CONFIG_PATH) or '.', os.W_OK),
++        'networks_heard': networks_heard,
++        'own': own,
 +        'clients': clients,
 +        'clients_total': len(raw_clients) if isinstance(raw_clients, dict) else 0,
 +        'pmf_networks': networks,
@@ -213,7 +359,7 @@ index 7b1553c..9c83376 100755
  
  # Directories globbed for `*.jsonl`; the basename becomes the source name. This is
 diff --git a/web/index_modern.html b/web/index_modern.html
-index 84fcb81..44703a4 100644
+index 84fcb81..1531e5d 100644
 --- a/web/index_modern.html
 +++ b/web/index_modern.html
 @@ -4441,6 +4441,7 @@
@@ -224,7 +370,7 @@ index 84fcb81..44703a4 100644
                  </div>
              </div>
  
-@@ -4819,6 +4820,68 @@
+@@ -4819,6 +4820,121 @@
                  </div>
              </div><!-- /mesh-view-cyd -->
  
@@ -242,6 +388,7 @@ index 84fcb81..44703a4 100644
 +                        <button id="heimdallr-nav-findings" onclick="showHeimdallrPane('findings')" class="px-3 py-1.5 rounded-lg text-sm bg-slate-700 text-gray-300 hover:text-white transition-colors">Findings<span id="heimdallr-badge-findings" class="hidden ml-1.5 text-xs bg-slate-600 text-white px-1.5 rounded-full">0</span></button>
 +                        <button id="heimdallr-nav-aps" onclick="showHeimdallrPane('aps')" class="px-3 py-1.5 rounded-lg text-sm bg-slate-700 text-gray-300 hover:text-white transition-colors">Access Points<span id="heimdallr-badge-aps" class="hidden ml-1.5 text-xs bg-slate-600 text-white px-1.5 rounded-full">0</span></button>
 +                        <button id="heimdallr-nav-pmf" onclick="showHeimdallrPane('pmf')" class="px-3 py-1.5 rounded-lg text-sm bg-slate-700 text-gray-300 hover:text-white transition-colors">PMF Readiness<span id="heimdallr-badge-pmf" class="hidden ml-1.5 text-xs bg-red-500 text-white font-bold px-1.5 rounded-full">0</span></button>
++                        <button id="heimdallr-nav-settings" onclick="showHeimdallrPane('settings')" class="px-3 py-1.5 rounded-lg text-sm bg-slate-700 text-gray-300 hover:text-white transition-colors">Settings<span id="heimdallr-badge-settings" class="hidden ml-1.5 text-xs bg-red-500 text-white font-bold px-1.5 rounded-full">0</span></button>
 +                    </div>
 +                    <p class="text-sm text-gray-400 mb-4">Passive deauth/disassoc sensors (Seeed XIAO ESP32-C5, 2.4 and 5&nbsp;GHz) cabled to this Pi over USB. Each reports every deauth with its sender, target, reason and signal, learns nearby APs from their beacons, and records which devices support PMF as they join. The Heimdallr bridge service names devices from Ragnar's own data and sends findings to Watchtower. Read-only here; it never transmits.</p>
 +                    <div id="heimdallr-nodes-list" class="bg-slate-800/40 border border-slate-700 rounded-lg divide-y divide-slate-700/50"><p class="text-gray-500 text-sm p-4">Loading…</p></div>
@@ -256,14 +403,17 @@ index 84fcb81..44703a4 100644
 +                    <div id="heimdallr-pane-aps" class="hidden">
 +                        <div class="flex items-center justify-between gap-2 mb-2 flex-wrap">
 +                            <h4 class="font-semibold">Learned APs <span id="heimdallr-aps-count" class="text-xs text-gray-500 font-normal"></span></h4>
++                            <div class="flex items-center gap-3 flex-wrap">
++                            <label id="heimdallr-aps-own-label" class="hidden flex items-center gap-1.5 text-sm text-gray-300 cursor-pointer"><input id="heimdallr-aps-own" type="checkbox" onchange="heimdallrOwnOnlyChanged()" class="rounded bg-slate-900 border-slate-700">Your networks only</label>
 +                            <input id="heimdallr-aps-filter" type="text" oninput="renderHeimdallrAps()" placeholder="Filter by name, BSSID, channel…" class="bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-sm w-64 max-w-full">
++                            </div>
 +                        </div>
 +                        <div class="overflow-x-auto">
 +                            <table class="w-full text-sm">
 +                                <thead class="text-xs text-gray-500 uppercase text-left">
-+                                    <tr><th class="py-2 pr-3">Network</th><th class="py-2 pr-3">Band</th><th class="py-2 pr-3">Ch</th><th class="py-2 pr-3">Security</th><th class="py-2 pr-3">PMF</th><th class="py-2 pr-3">Signal</th><th class="py-2">BSSID</th></tr>
++                                    <tr><th class="py-2 pr-3">Network</th><th class="py-2 pr-3">Yours?</th><th class="py-2 pr-3">Band</th><th class="py-2 pr-3">Ch</th><th class="py-2 pr-3">Security</th><th class="py-2 pr-3">PMF</th><th class="py-2 pr-3">Signal</th><th class="py-2">BSSID</th></tr>
 +                                </thead>
-+                                <tbody id="heimdallr-aps-body" class="divide-y divide-slate-700/50"><tr><td colspan="7" class="py-3 text-gray-500">No APs learned yet.</td></tr></tbody>
++                                <tbody id="heimdallr-aps-body" class="divide-y divide-slate-700/50"><tr><td colspan="8" class="py-3 text-gray-500">No APs learned yet.</td></tr></tbody>
 +                            </table>
 +                        </div>
 +                    </div>
@@ -287,23 +437,72 @@ index 84fcb81..44703a4 100644
 +                            </table>
 +                        </div>
 +                    </div>
++
++                    <div id="heimdallr-pane-settings" class="hidden">
++                        <h4 class="font-semibold mb-1">Settings <span class="text-xs text-gray-500 font-normal">— saved to the Heimdallr bridge; applied within a few seconds, no restart</span></h4>
++                        <p id="heimdallr-settings-readonly" class="hidden text-sm text-amber-400 mb-3">Ragnar can't write the Heimdallr config on this unit, so these settings are read-only here.</p>
++
++                        <div class="mt-4">
++                            <div class="font-semibold text-sm mb-1">Your networks</div>
++                            <p class="text-xs text-gray-500 mb-2">Tick the networks that are yours. Radios already broadcasting them are trusted, and so is any heard in the next 15 minutes. After that, any other radio broadcasting one of your network names raises a <span class="text-red-400">high "evil twin"</span> finding. A new radio on one of your existing APs is trusted automatically. Review trust in <a href="#" onclick="showHeimdallrPane('aps'); return false;" class="text-sky-400 hover:underline">Access Points</a>.</p>
++                            <div id="heimdallr-set-networks" class="grid grid-cols-1 md:grid-cols-2 gap-1 bg-slate-800/40 border border-slate-700 rounded-lg p-3 max-h-64 overflow-y-auto"></div>
++                            <p id="heimdallr-set-learning" class="text-xs text-sky-400 mt-1"></p>
++                        </div>
++
++                        <div class="mt-4">
++                            <div class="font-semibold text-sm mb-1">Alert profile</div>
++                            <div class="flex flex-col gap-1 text-sm">
++                                <label class="flex items-start gap-2 cursor-pointer"><input type="radio" name="heimdallr-set-profile" value="alert" class="mt-1">
++                                    <span><span class="text-gray-200">Alert</span> <span class="text-gray-500">— broadcast deauths and floods only. Normal disconnects and roaming stay out of Watchtower.</span></span></label>
++                                <label class="flex items-start gap-2 cursor-pointer"><input type="radio" name="heimdallr-set-profile" value="troubleshoot" class="mt-1">
++                                    <span><span class="text-gray-200">Troubleshoot</span> <span class="text-gray-500">— also every disconnect, with names and the reason in plain English. For chasing drop-outs and roaming problems.</span></span></label>
++                                <label class="flex items-start gap-2 cursor-pointer"><input type="radio" name="heimdallr-set-profile" value="off" class="mt-1">
++                                    <span><span class="text-gray-200">Off</span> <span class="text-gray-500">— nothing to Watchtower; frames are still logged.</span></span></label>
++                            </div>
++                        </div>
++
++                        <div class="mt-4">
++                            <label class="flex items-start gap-2 text-sm cursor-pointer"><input id="heimdallr-set-focus" type="checkbox" class="mt-1 rounded bg-slate-900 border-slate-700">
++                                <span><span class="text-gray-200">Listen only on your networks' channels</span> <span class="text-gray-500">— deauth attacks on your network happen on your APs' channels, so the sensor catches far more of them. It stops hearing other channels; turning this off restores its previous channel list.</span></span></label>
++                            <p id="heimdallr-set-focus-now" class="text-xs text-gray-500 mt-1 ml-6"></p>
++                        </div>
++
++                        <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mt-4">
++                            <div>
++                                <div class="font-semibold text-sm mb-1">Watch list</div>
++                                <p class="text-xs text-gray-500 mb-1">Devices whose every disconnect is reported (as low), in any profile but Off. One MAC address or prefix per line.</p>
++                                <textarea id="heimdallr-set-watch" rows="4" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-sm font-mono" placeholder="aa:bb:cc:dd:ee:ff"></textarea>
++                            </div>
++                            <div>
++                                <div class="font-semibold text-sm mb-1">Ignore list</div>
++                                <p class="text-xs text-gray-500 mb-1">Devices never reported (frames are still logged). One MAC address or prefix per line.</p>
++                                <textarea id="heimdallr-set-ignore" rows="4" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-sm font-mono" placeholder="aa:bb:cc"></textarea>
++                            </div>
++                        </div>
++
++                        <div class="flex items-center gap-3 mt-4 flex-wrap">
++                            <button id="heimdallr-set-save" onclick="saveHeimdallrSettings()" class="bg-Ragnar-600 hover:bg-Ragnar-700 text-white px-4 py-2 rounded-lg text-sm transition-colors">Save settings</button>
++                            <button onclick="renderHeimdallrSettings(true)" class="bg-slate-700 hover:bg-slate-600 text-white px-4 py-2 rounded-lg text-sm transition-colors">Undo changes</button>
++                            <span id="heimdallr-set-msg" class="text-sm"></span>
++                        </div>
++                    </div>
 +                </div>
 +            </div><!-- /mesh-view-heimdallr -->
 +
              <!-- File Transfer view -->
              <div id="mesh-view-transfer" class="hidden">
                  <div class="glass rounded-xl p-6">
-@@ -10218,7 +10281,7 @@
+@@ -10218,7 +10334,7 @@
      <!-- JavaScript -->
      <script src="/web/scripts/skyview.js?v=20260822-mobile-opacity"></script>
      <script src="/web/scripts/skyview_vr.js?v=20260822-rich-info-panel"></script>
 -    <script src="/web/scripts/ragnar_modern.js?v=20261125-http-watch-v7"></script>
-+    <script src="/web/scripts/ragnar_modern.js?v=20261125-heimdallr-nodes-3"></script>
++    <script src="/web/scripts/ragnar_modern.js?v=20261125-heimdallr-nodes-5"></script>
  
  
  
 diff --git a/web/scripts/ragnar_modern.js b/web/scripts/ragnar_modern.js
-index 192c4e8..d4f27aa 100644
+index 192c4e8..684b560 100644
 --- a/web/scripts/ragnar_modern.js
 +++ b/web/scripts/ragnar_modern.js
 @@ -28977,8 +28977,8 @@ let _xferPollTimer = null;
@@ -317,7 +516,7 @@ index 192c4e8..d4f27aa 100644
      Object.entries(views).forEach(([k, id]) => document.getElementById(id)?.classList.toggle('hidden', k !== view));
      Object.entries(navs).forEach(([k, id]) => {
          const el = document.getElementById(id);
-@@ -28993,6 +28993,202 @@ function showMeshView(view) {
+@@ -28993,6 +28993,322 @@ function showMeshView(view) {
      else _xferStopPolling();
      if (view === 'share') loadMeshShare();
      if (view === 'cyd') { loadCydNodes(); loadCydTokens(); }
@@ -347,7 +546,7 @@ index 192c4e8..d4f27aa 100644
 +}
 +
 +function showHeimdallrPane(pane, quiet) {
-+    const panes = ['findings', 'aps', 'pmf'];
++    const panes = ['findings', 'aps', 'pmf', 'settings'];
 +    if (!panes.includes(pane)) pane = 'findings';
 +    _heimdallrPane = pane;
 +    try { localStorage.setItem('heimdallrPane', pane); } catch (e) { /* storage off */ }
@@ -418,17 +617,18 @@ index 192c4e8..d4f27aa 100644
 +        _heimdallrBadge('heimdallr-badge-findings', (_heimdallrData.findings || []).length);
 +        _heimdallrBadge('heimdallr-badge-aps', _heimdallrData.aps_total || 0);
 +        _heimdallrBadge('heimdallr-badge-pmf', atRisk);
++        _heimdallrBadge('heimdallr-badge-settings', (_heimdallrData.own || {}).untrusted || 0);
 +        _renderHeimdallrPane();
 +    }).catch(() => { box.innerHTML = '<p class="text-red-400 text-sm p-4">Failed to load Heimdallr nodes.</p>'; });
 +}
 +
 +function _renderHeimdallrPane() {
 +    if (_heimdallrPane === 'aps') {
-+        const count = document.getElementById('heimdallr-aps-count');
-+        if (count) count.textContent = _heimdallrData.aps_total ? `— ${_heimdallrData.aps_total} radios` : '';
 +        renderHeimdallrAps();
 +    } else if (_heimdallrPane === 'pmf') {
 +        renderHeimdallrPmf();
++    } else if (_heimdallrPane === 'settings') {
++        renderHeimdallrSettings(false);
 +    } else {
 +        _renderHeimdallrFindings(_heimdallrData.findings || []);
 +    }
@@ -452,18 +652,71 @@ index 192c4e8..d4f27aa 100644
 +    }).join('');
 +}
 +
++function heimdallrOwnOnlyChanged() {
++    const cb = document.getElementById('heimdallr-aps-own');
++    try { localStorage.setItem('heimdallrOwnOnly', cb && cb.checked ? '1' : '0'); } catch (e) { /* storage off */ }
++    renderHeimdallrAps();
++}
++
++function heimdallrTrust(bssid, action) {
++    const body = {};
++    body[action] = bssid;
++    postAPI('/api/heimdallr/settings', body).then(() => {
++        if (typeof showNotification === 'function') {
++            showNotification(action === 'trust' ? 'Trusted ' + bssid : 'Marked ' + bssid + ' as not yours', 'success');
++        }
++        setTimeout(loadHeimdallrNodes, 6000);   // the bridge applies it within a few seconds
++        loadHeimdallrNodes();
++    }).catch(err => alert('Could not save: ' + (err && err.message ? err.message : err)));
++}
++
++function _heimdallrTrustCell(a) {
++    const btn = (label, action, cls) =>
++        `<button onclick="heimdallrTrust('${escapeAttr(a.bssid)}', '${action}')" class="ml-1.5 text-xs px-1.5 py-0.5 rounded ${cls}">${label}</button>`;
++    switch (a.trust) {
++        case 'manual':   return `<span class="text-green-400">yours</span> <span class="text-xs text-gray-500">trusted by you</span>${btn('Untrust', 'untrust', 'bg-slate-700 hover:bg-red-700 text-white')}`;
++        case 'learned':  return `<span class="text-green-400">yours</span>${btn('Untrust', 'untrust', 'bg-slate-700 hover:bg-red-700 text-white')}`;
++        case 'same_ap':  return `<span class="text-green-400">yours</span> <span class="text-xs text-gray-500">same AP</span>${btn('Untrust', 'untrust', 'bg-slate-700 hover:bg-red-700 text-white')}`;
++        case 'untrusted':  return `<span class="text-red-400 font-semibold">not trusted</span>${btn('Trust', 'trust', 'bg-Ragnar-600 hover:bg-Ragnar-700 text-white')}`;
++        case 'distrusted': return `<span class="text-red-400">marked not yours</span>${btn('Trust', 'trust', 'bg-slate-700 hover:bg-slate-600 text-white')}`;
++        default: return '';
++    }
++}
++
 +function renderHeimdallrAps() {
 +    const body = document.getElementById('heimdallr-aps-body');
 +    if (!body) return;
 +    const q = ((document.getElementById('heimdallr-aps-filter') || {}).value || '').trim().toLowerCase();
 +    const pmfText = { 0: 'off', 1: 'optional', 2: 'required' };
-+    const rows = _heimdallrAps.filter(a => !q || [a.ssid, a.bssid, String(a.ch), a.sec, a.band].some(v => String(v || '').toLowerCase().includes(q)));
++    const hasOwn = (((_heimdallrData || {}).settings || {}).own_ssids || []).length > 0;
++    const ownLabel = document.getElementById('heimdallr-aps-own-label');
++    const ownCb = document.getElementById('heimdallr-aps-own');
++    if (ownLabel) ownLabel.classList.toggle('hidden', !hasOwn);
++    if (ownCb && !ownCb.dataset.init) {
++        let saved = '1';
++        try { saved = localStorage.getItem('heimdallrOwnOnly') || '1'; } catch (e) { /* storage off */ }
++        ownCb.checked = saved === '1';
++        ownCb.dataset.init = '1';
++    }
++    const ownOnly = hasOwn && ownCb && ownCb.checked;
++    const order = { untrusted: 0, distrusted: 1 };
++    const rows = _heimdallrAps
++        .filter(a => !ownOnly || a.trust)
++        .filter(a => !q || [a.ssid, a.bssid, String(a.ch), a.sec, a.band].some(v => String(v || '').toLowerCase().includes(q)))
++        .sort((x, y) => (order[x.trust] ?? 2) - (order[y.trust] ?? 2));
++    const count = document.getElementById('heimdallr-aps-count');
++    if (count) {
++        // "19 of 80 radios" while a filter hides some, so the hidden neighbours are obvious.
++        const total = (_heimdallrData || {}).aps_total || _heimdallrAps.length;
++        count.textContent = !total ? '' : (rows.length < total ? `— ${rows.length} of ${total} radios` : `— ${total} radios`);
++    }
 +    if (!rows.length) {
-+        body.innerHTML = `<tr><td colspan="7" class="py-3 text-gray-500">${_heimdallrAps.length ? 'No matches.' : 'No APs learned yet.'}</td></tr>`;
++        body.innerHTML = `<tr><td colspan="8" class="py-3 text-gray-500">${_heimdallrAps.length ? 'No matches.' : 'No APs learned yet.'}</td></tr>`;
 +        return;
 +    }
 +    body.innerHTML = rows.map(a => `<tr>
 +        <td class="py-1.5 pr-3">${a.ssid ? escapeHtml(a.ssid) : '<span class="text-gray-500 italic">hidden</span>'}</td>
++        <td class="py-1.5 pr-3 whitespace-nowrap">${_heimdallrTrustCell(a)}</td>
 +        <td class="py-1.5 pr-3 text-gray-400 whitespace-nowrap">${escapeHtml(a.band || '')}</td>
 +        <td class="py-1.5 pr-3">${escapeHtml(String(a.ch ?? ''))}</td>
 +        <td class="py-1.5 pr-3">${escapeHtml(a.sec || '')}</td>
@@ -517,11 +770,77 @@ index 192c4e8..d4f27aa 100644
 +            <td class="py-1.5 font-mono text-xs text-gray-400">${escapeHtml(c.mac)}</td>
 +        </tr>`;
 +    }).join('');
++}
++
++let _heimdallrSettingsShown = false;
++
++function renderHeimdallrSettings(force) {
++    const d = _heimdallrData || {};
++    const s = d.settings || {};
++    const own = d.own || {};
++    const learning = Object.entries(own.learning || {});
++    const lp = document.getElementById('heimdallr-set-learning');
++    if (lp) lp.textContent = learning.length
++        ? 'Learning: ' + learning.map(([n, sec]) => `${n} (${Math.max(1, Math.round(sec / 60))} min left)`).join(', ')
++        : '';
++    const fp = document.getElementById('heimdallr-set-focus-now');
++    if (fp) fp.textContent = s.focus_own_channels && own.focus_channels && own.focus_channels.length
++        ? 'Listening on channels ' + own.focus_channels.join(', ') : '';
++    const ro = d.settings_writable === false;
++    document.getElementById('heimdallr-settings-readonly')?.classList.toggle('hidden', !ro);
++    const save = document.getElementById('heimdallr-set-save');
++    if (save) save.disabled = ro;
++    // Fill the form once (or on Undo), so a refresh never wipes unsaved edits.
++    if (_heimdallrSettingsShown && !force) return;
++    _heimdallrSettingsShown = true;
++    const box = document.getElementById('heimdallr-set-networks');
++    if (box) {
++        const heard = {};
++        (d.networks_heard || []).forEach(n => { heard[n.ssid] = n.radios; });
++        const names = Array.from(new Set((s.own_ssids || []).concat(Object.keys(heard))));
++        names.sort((a, b) => ((s.own_ssids || []).includes(b) - (s.own_ssids || []).includes(a)) || a.toLowerCase().localeCompare(b.toLowerCase()));
++        box.innerHTML = names.length ? names.map(n => `<label class="flex items-center gap-2 text-sm cursor-pointer min-w-0">
++                <input type="checkbox" class="heimdallr-set-net rounded bg-slate-900 border-slate-700" value="${escapeAttr(n)}" ${(s.own_ssids || []).includes(n) ? 'checked' : ''}>
++                <span class="truncate">${escapeHtml(n)}</span><span class="text-xs text-gray-500 flex-shrink-0">${heard[n] ? heard[n] + ' radio' + (heard[n] === 1 ? '' : 's') : 'not heard yet'}</span>
++            </label>`).join('')
++            : '<p class="text-gray-500 text-sm">No networks heard yet.</p>';
++    }
++    document.querySelectorAll('input[name="heimdallr-set-profile"]').forEach(r => { r.checked = r.value === (s.profile || 'alert'); });
++    const focus = document.getElementById('heimdallr-set-focus');
++    if (focus) focus.checked = !!s.focus_own_channels;
++    const w = document.getElementById('heimdallr-set-watch');
++    if (w) w.value = (s.watch || []).join('\n');
++    const ig = document.getElementById('heimdallr-set-ignore');
++    if (ig) ig.value = (s.ignore || []).join('\n');
++    const msg = document.getElementById('heimdallr-set-msg');
++    if (msg) msg.textContent = '';
++}
++
++function saveHeimdallrSettings() {
++    const lines = id => ((document.getElementById(id) || {}).value || '').split(/[\s,]+/).map(x => x.trim()).filter(Boolean);
++    const profile = (document.querySelector('input[name="heimdallr-set-profile"]:checked') || {}).value || 'alert';
++    const body = {
++        own_ssids: Array.from(document.querySelectorAll('.heimdallr-set-net:checked')).map(cb => cb.value),
++        profile,
++        focus_own_channels: !!(document.getElementById('heimdallr-set-focus') || {}).checked,
++        watch: lines('heimdallr-set-watch'),
++        ignore: lines('heimdallr-set-ignore'),
++    };
++    const msg = document.getElementById('heimdallr-set-msg');
++    if (msg) { msg.className = 'text-sm text-gray-400'; msg.textContent = 'Saving…'; }
++    postAPI('/api/heimdallr/settings', body).then(r => {
++        if (r && r.success === false) throw new Error(r.error || 'not saved');
++        if (msg) { msg.className = 'text-sm text-green-400'; msg.textContent = 'Saved. The bridge applies it within a few seconds.'; }
++        if (_heimdallrData && r && r.settings) _heimdallrData.settings = r.settings;
++        setTimeout(loadHeimdallrNodes, 6000);
++    }).catch(err => {
++        if (msg) { msg.className = 'text-sm text-red-400'; msg.textContent = 'Not saved: ' + (err && err.message ? err.message : err); }
++    });
  }
  
  // ── CYD hybrid nodes ─────────────────────────────────────────────────────────
 diff --git a/webapp_modern.py b/webapp_modern.py
-index 1d8aa1c..784883b 100755
+index 1d8aa1c..da47333 100755
 --- a/webapp_modern.py
 +++ b/webapp_modern.py
 @@ -64,6 +64,7 @@ import cyd_node
@@ -532,7 +851,7 @@ index 1d8aa1c..784883b 100755
  import meshtastic_node
  from safe_vault import SafeVault, SafeError, SafeLockedError
  from wifi_interfaces import gather_wifi_interfaces, gather_ethernet_interfaces, is_ethernet_available, get_active_ethernet_interface
-@@ -3708,6 +3709,14 @@ def cyd_nodes():
+@@ -3708,6 +3709,28 @@ def cyd_nodes():
                      'serial': _cyd_bridge.status()})
  
  
@@ -542,6 +861,20 @@ index 1d8aa1c..784883b 100755
 +    learned AP radios and recent findings, read from the files the bridge
 +    service writes. Empty when Heimdallr isn't installed."""
 +    return jsonify({'success': True, **heimdallr_view.snapshot()})
++
++
++@app.route('/api/heimdallr/settings', methods=['POST'])
++def heimdallr_settings():
++    """Save Heimdallr settings (session-gated): your networks, alert profile,
++    channel focus, watch/ignore lists, or trust/untrust one AP radio. Writes the
++    bridge config; the bridge applies it within a few seconds."""
++    try:
++        settings = heimdallr_view.update_settings(request.get_json(silent=True))
++    except ValueError as exc:
++        return jsonify({'success': False, 'error': str(exc)}), 400
++    except OSError as exc:
++        return jsonify({'success': False, 'error': f'Could not write the Heimdallr config: {exc}'}), 500
++    return jsonify({'success': True, 'settings': settings})
 +
 +
  @app.route('/api/cyd/serial/toggle', methods=['POST'])

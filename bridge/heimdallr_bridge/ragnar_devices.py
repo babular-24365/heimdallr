@@ -243,6 +243,15 @@ class DeviceDirectory:
                 self._known.append((prefix, name.strip()))
         self._known.sort(key=lambda kv: len(kv[0]), reverse=True)
 
+    def set_known(self, known: Optional[Dict[str, str]]) -> None:
+        """Replace the configured MAC/prefix names (after a config reload)."""
+        self._known = []
+        for key, name in (known or {}).items():
+            prefix = norm_prefix(key)
+            if prefix and isinstance(name, str) and name.strip():
+                self._known.append((prefix, name.strip()))
+        self._known.sort(key=lambda kv: len(kv[0]), reverse=True)
+
     # -- loading -----------------------------------------------------------
 
     def refresh(self, force: bool = False) -> None:
