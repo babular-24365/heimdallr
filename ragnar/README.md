@@ -105,6 +105,22 @@ git apply -R ~/heimdallr-nodes.patch
 sudo systemctl restart ragnar
 ```
 
+## Automatic checks
+
+`tests/test_patch.py` checks the patch's own code against a Ragnar checkout with
+the patch applied: the tab's data, settings, the AI evidence (key facts, no
+full MACs or IPs), the AI prompts with a stand-in model, and the chat tools.
+
+```bash
+RAGNAR_DIR=/path/to/Ragnar python -m unittest discover -s ragnar/tests
+```
+
+On GitHub, the **Ragnar compatibility** workflow runs daily (and whenever the
+patch changes): it applies the patch to the newest Ragnar, then runs Ragnar's
+chat tests and these. A red run means the patch no longer applies or something
+broke; the run's summary names the Ragnar commit and, for a failed apply, the
+files that clash. GitHub emails you when it fails.
+
 ## Before updating Ragnar
 
 Undo the patch first, update with Ragnar's own updater, then put the patch back. Ragnar's updater expects its files unmodified, and it also takes care of anything an update needs beyond the code.

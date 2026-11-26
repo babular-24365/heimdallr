@@ -1,0 +1,71 @@
+name: Ragnar compatibility
+
+# Does the Ragnar patch still apply to, and work on, the newest Ragnar?
+# Daily, on changes to the patch, and by hand. GitHub emails a failed run.
+on:
+  schedule:
+    - cron: "17 6 * * *"   # daily, 06:17 UTC
+  push:
+    branches: [main]
+    paths:
+      - "ragnar/**"
+      - ".github/workflows/ragnar-compat.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  newest-ragnar:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: heimdallr
+
+      - name: Get the newest Ragnar
+        run: |
+          git clone --depth 1 https://github.com/PierreGode/Ragnar.git ragnar-upstream
+          echo "RAGNAR_COMMIT=$(git -C ragnar-upstream log -1 --format='%h %cs %s')" >> "$GITHUB_ENV"
+
+      - name: Check the patch applies
+        working-directory: ragnar-upstream
+        run: |
+          if ! git apply --check -v ../heimdallr/ragnar/heimdallr-nodes.patch 2> ../apply.log; then
+            cat ../apply.log
+            {
+              echo "### The Heimdallr patch no longer applies to the newest Ragnar"
+              echo "Ragnar: \`$RAGNAR_COMMIT\`"
+              echo '```'
+              grep -E "error|patch failed|does not apply" ../apply.log | head -20
+              echo '```'
+              echo "Regenerate the patch against this Ragnar (see ragnar/README.md)."
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          git apply ../heimdallr/ragnar/heimdallr-nodes.patch
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install test tools
+        run: python -m pip install --quiet pytest
+
+      - name: Ragnar's chat tests, with the patch
+        working-directory: ragnar-upstream
+        run: python -m pytest -q -p no:cacheprovider tests/test_ai_chat.py
+
+      - name: Heimdallr patch tests
+        env:
+          RAGNAR_DIR: ${{ github.workspace }}/ragnar-upstream
+        run: python -m unittest discover -s heimdallr/ragnar/tests -v
+
+      - name: Summary
+        if: success()
+        run: |
+          {
+            echo "### Heimdallr patch works on the newest Ragnar"
+            echo "Ragnar: \`$RAGNAR_COMMIT\`"
+            echo "Patch applies; Ragnar's chat tests and the Heimdallr patch tests pass."
+          } >> "$GITHUB_STEP_SUMMARY"

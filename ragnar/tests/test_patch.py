@@ -1,0 +1,231 @@
+"""Checks for the Ragnar patch, run against a Ragnar checkout with the patch applied.
+
+    RAGNAR_DIR=/path/to/Ragnar python -m unittest discover -s ragnar/tests
+
+The CI's Ragnar-compatibility job applies the patch to the newest Ragnar and
+runs this. Made-up MACs, names and 192.0.2.x addresses only. The AI service is
+exercised with a stand-in client: no model is called.
+"""
+
+import json
+import logging
+import os
+import sys
+import tempfile
+import time
+import types
+import unittest
+from pathlib import Path
+
+RAGNAR_DIR = os.environ.get("RAGNAR_DIR")
+REPO = Path(__file__).resolve().parents[2]
+if RAGNAR_DIR:
+    sys.path.insert(0, RAGNAR_DIR)
+sys.path.insert(0, str(REPO / "bridge"))
+
+if RAGNAR_DIR:
+    import ai_chat  # noqa: E402
+    import ai_service  # noqa: E402
+    import heimdallr_view as v  # noqa: E402
+    from heimdallr_bridge.timeline import Timeline  # noqa: E402
+
+# An AP of yours, a hidden extra network on the same AP (the locally
+# administered bit set and the fourth byte changed), a neighbour, two devices.
+MINE, HIDDEN, NEIGHBOUR = "0c:11:22:30:44:55", "0e:11:22:10:44:55", "5c:99:88:77:66:55"
+LAPTOP, GATE = "3c:aa:bb:cc:dd:02", "6c:aa:bb:cc:dd:03"
+REAL_LOOKING = (MINE, HIDDEN, NEIGHBOUR, LAPTOP, GATE, "192.0.2.7")
+
+
+class Client:
+    """Stand-in for the OpenAI client: records each call's timeout and prompt."""
+
+    def __init__(self, timeout=20.0, retries=1, sent=None):
+        self.timeout, self.retries = timeout, retries
+        self.sent = sent if sent is not None else []
+        self.chat = types.SimpleNamespace(completions=types.SimpleNamespace(create=self._create))
+
+    def with_options(self, timeout=None, max_retries=None):
+        return Client(timeout, max_retries, self.sent)
+
+    def _create(self, **payload):
+        msgs = payload["messages"]
+        self.sent.append({"timeout": self.timeout, "retries": self.retries,
+                          "system": msgs[0]["content"], "user": msgs[1]["content"]})
+        msg = types.SimpleNamespace(content="**Verdict** - stand-in answer.")
+        return types.SimpleNamespace(usage=None, choices=[types.SimpleNamespace(message=msg)])
+
+
+def fake_ai():
+    svc = ai_service.AIService.__new__(ai_service.AIService)
+    svc.client, svc.use_chat_api, svc.model = Client(), True, "stand-in"
+    svc.temperature_supported, svc.temperature, svc.fallback_active = False, None, False
+    svc.cache, svc.cache_ttl, svc.logger = {}, 600, logging.getLogger("stand-in")
+    svc.is_enabled = lambda: True
+    svc.language_directive = lambda: ""
+    svc.response_language = lambda: "en"
+    return svc
+
+
+@unittest.skipUnless(RAGNAR_DIR, "set RAGNAR_DIR to a Ragnar checkout with the patch applied")
+class PatchTest(unittest.TestCase):
+    def setUp(self):
+        self.now = time.time()
+        self.tmp = tempfile.TemporaryDirectory()
+        p = lambda n: os.path.join(self.tmp.name, n)
+        for name in ("STATUS_PATH", "APS_PATH", "CLIENTS_PATH", "FINDINGS_PATH", "CONFIG_PATH",
+                     "TRUST_PATH", "TIMELINE_PATH"):
+            setattr(v, name, p(name.lower().replace("_path", ".json")))
+        now = self.now
+        self.write(v.STATUS_PATH, {"state": "connected", "node": "test-node", "last_heard": now - 5,
+                                   "fw_version": "0.3.0", "chip": "esp32c5",
+                                   "heartbeat": {"up_ms": 3600000, "mgmt": 9000, "frames": 89, "ch": 11}})
+        self.write(v.CONFIG_PATH, {"own_ssids": ["Office WiFi"], "alerts": {"profile": "alert"}})
+        self.write(v.APS_PATH, {
+            MINE: {"ssid": "Office WiFi", "ch": 11, "sec": "wpa2", "pmf": 1, "rssi": -60},
+            HIDDEN: {"ssid": "", "hidden": True, "ch": 11, "sec": "wpa2", "pmf": 0, "rssi": -77},
+            NEIGHBOUR: {"ssid": "Office WiFi", "ch": 6, "sec": "open", "pmf": 0, "rssi": -80},
+        })
+        self.write(v.TRUST_PATH, {"learned": {MINE: {"ssid": "Office WiFi", "how": "learned"}}})
+        self.write(v.CLIENTS_PATH, {
+            LAPTOP: {"ssid": "Office WiFi", "bssid": MINE, "rsn": True, "pmf": 0, "sec": "wpa2", "joins": 3,
+                     "name": "Acme laptop (192.0.2.7) (from the office scan, last seen 2026-11-20)",
+                     "match": "near", "first_seen": now - 3 * 86400, "last_seen": now - 100},
+            GATE: {"ssid": "Office WiFi", "bssid": MINE, "rsn": True, "pmf": 1, "sec": "wpa2",
+                   "name": "Gate controller", "first_seen": now - 86400, "last_seen": now},
+        })
+        tl = Timeline(v.TIMELINE_PATH, clock=lambda: now)
+        is_ap = lambda m: m in (MINE, HIDDEN, NEIGHBOUR)
+        tl.on_sta({"mac": LAPTOP, "bssid": MINE, "sub": "assoc", "ssid": "Office WiFi", "rssi": -66, "ch": 11},
+                  {"match": "exact", "label": "Acme laptop"}, ts=now - 900)
+        tl.on_frame({"src": HIDDEN, "dst": LAPTOP, "bssid": HIDDEN, "reason": 6, "count": 46,
+                     "sub": "deauth", "ch": 11, "rssi": -74}, is_ap, ts=now - 600)
+        tl.on_sta({"mac": LAPTOP, "bssid": MINE, "sub": "assoc", "ssid": "Office WiFi", "rssi": -64, "ch": 11},
+                  None, ts=now - 500)
+        tl.save(force=True)
+        self.flood = {"ts": round(now - 600, 3), "severity": "high", "detector": "deauth_flood",
+                      "summary": "Deauth flood from hidden network AP [%s] to 1 device on ch 11" % HIDDEN,
+                      "src": HIDDEN, "bssid": HIDDEN, "target": "multiple", "ch": 11, "rssi": -74,
+                      "frames": 46, "window_s": 10, "reasons": {"6": 46}, "targets": 1}
+        self.twin = {"ts": round(now - 300, 3), "severity": "high", "detector": "evil_twin",
+                     "summary": "Unknown AP broadcasting your network 'Office WiFi': %s" % NEIGHBOUR,
+                     "src": NEIGHBOUR, "target": "Office WiFi", "sec": "open", "pmf": 0}
+        with open(v.FINDINGS_PATH, "w", encoding="utf-8") as fh:
+            for f in (self.flood, self.twin):
+                fh.write(json.dumps(f) + "\n")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    @staticmethod
+    def write(path, data):
+        Path(path).write_text(json.dumps(data), encoding="utf-8")
+
+    def assertNoIdentifiers(self, blob):
+        text = json.dumps(blob) if not isinstance(blob, str) else blob
+        for s in REAL_LOOKING:
+            self.assertNotIn(s, text)
+
+    # -- the tab's data --------------------------------------------------------------
+
+    def test_version_and_snapshot(self):
+        self.assertRegex(v.VERSION, r"^\d+\.\d+\.\d+$")
+        s = v.snapshot(self.now)
+        self.assertEqual(s["patch_version"], v.VERSION)
+        self.assertTrue(s["installed"])
+        self.assertEqual(s["nodes"][0]["counts"]["findings_24h"], 2)
+        trust = {a["bssid"]: a["trust"] for a in s["aps"]}
+        self.assertEqual(trust[MINE], "learned")
+        self.assertEqual(trust[NEIGHBOUR], "untrusted")
+        self.assertEqual(s["own"]["untrusted"], 1)
+
+    def test_timeline(self):
+        t = v.timeline(LAPTOP)
+        self.assertEqual([e["kind"] for e in t["events"]], ["join", "kicked", "join"])
+        self.assertIn("frame from a station that isn't authenticated", t["events"][1]["why"])
+
+    def test_update_settings(self):
+        out = v.update_settings({"own_ssids": ["Office WiFi", "Lab"], "profile": "troubleshoot",
+                                 "trust": NEIGHBOUR.upper()})
+        self.assertEqual(out["profile"], "troubleshoot")
+        self.assertIn(NEIGHBOUR, out["trusted_bssids"])
+        with self.assertRaises(ValueError):
+            v.update_settings({"profile": "loud"})
+
+    # -- evidence for the AI ---------------------------------------------------------
+
+    def test_finding_facts(self):
+        ctx = v.ai_context("finding", ts=self.flood["ts"], detector="deauth_flood", now=self.now)
+        facts = " | ".join(ctx["key_facts"])
+        self.assertIn("SAME physical access point", facts)
+        self.assertIn("reason 6 (frame from a station that isn't authenticated) x46", facts)
+        self.assertIn("consistent with the AP itself", facts)
+        self.assertIn("rejoined within 10 minutes", facts)
+        self.assertNoIdentifiers(ctx)
+        twin = v.ai_context("finding", ts=self.twin["ts"], detector="evil_twin", now=self.now)
+        self.assertIn("NOT one of your trusted radios", " ".join(twin["key_facts"]))
+
+    def test_device_and_pmf_plan(self):
+        dev = v.ai_context("device", mac=LAPTOP, now=self.now)
+        self.assertEqual(dev["subject"]["name"], "Acme laptop")
+        self.assertNoIdentifiers(dev)
+        plan = v.pmf_plan_context("Office WiFi", now=self.now)
+        self.assertEqual(plan["counts"]["at_risk"], 1)
+        self.assertEqual(plan["would_lose_wifi"][0]["name"], "Acme laptop")
+        self.assertNoIdentifiers(plan)
+        self.assertIsNone(v.pmf_plan_context("Nobody", now=self.now))
+
+    def test_posture_summary(self):
+        h = v.posture_summary(self.now)
+        self.assertEqual(h["findings_last_24h"], 2)
+        senders = [f["sent_by"] for f in h["top_findings"]]
+        self.assertIn("hidden network on 2.4 GHz ch 11 (same AP as your 'Office WiFi')", senders)
+        self.assertTrue(h["untrusted_radios_using_your_names"])
+        self.assertNoIdentifiers(h)
+
+    # -- the AI service ---------------------------------------------------------------
+
+    def test_explain_and_plan_prompts(self):
+        ai = fake_ai()
+        ctx = v.ai_context("finding", ts=self.flood["ts"], detector="deauth_flood", now=self.now)
+        self.assertTrue(ai.analyze_heimdallr(ctx).startswith("**Verdict**"))
+        call = ai.client.sent[-1]
+        self.assertEqual((call["timeout"], call["retries"]), (90.0, 0))
+        self.assertIn("key_facts", call["system"])
+        self.assertNoIdentifiers(call["user"])
+        ai.analyze_heimdallr(ctx)
+        self.assertEqual(len(ai.client.sent), 1, "a repeat comes from the cache")
+        ai.analyze_pmf_plan(v.pmf_plan_context("Office WiFi", now=self.now))
+        self.assertIn("Rollout steps", ai.client.sent[-1]["user"])
+
+    def test_posture_and_wifi_defense_unchanged_without_heimdallr(self):
+        ai = fake_ai()
+        base = {"total_alerts": 0, "worst": None, "by_severity": {}, "recent": []}
+        ai.analyze_security_posture(dict(base))
+        plain = ai.client.sent[-1]
+        self.assertEqual(plain["timeout"], 20.0)
+        self.assertNotIn("Heimdallr", plain["system"] + plain["user"])
+        ai.analyze_security_posture(dict(base, heimdallr=v.posture_summary(self.now)))
+        rich = ai.client.sent[-1]
+        self.assertEqual(rich["timeout"], 90.0)
+        self.assertIn("**Wi-Fi sensor**", rich["user"])
+        self.assertIn('"Heimdallr Wi-Fi sensor"', rich["user"])
+        wids = {"wids": {"threat": "low", "frames": 10, "counts": {}, "airspace": {}, "detections": []}}
+        ai.analyze_wifi_defense(dict(wids))
+        self.assertNotIn("Heimdallr", ai.client.sent[-1]["user"])
+        ai.analyze_wifi_defense(dict(wids, heimdallr=v.posture_summary(self.now)))
+        self.assertIn("**Heimdallr sensor**", ai.client.sent[-1]["user"])
+
+    def test_chat_tools(self):
+        self.assertIn("get_heimdallr", ai_chat.TOOLS)
+        self.assertIn("get_heimdallr_device", ai_chat.TOOLS)
+        c = ai_chat.compact_result("get_heimdallr", v.snapshot(self.now), {"network": "Office WiFi"})
+        self.assertEqual(c["your_networks"], ["Office WiFi"])
+        self.assertTrue(c["pmf_devices"])
+        self.assertNoIdentifiers(c)
+        d = ai_chat.compact_result("get_heimdallr_device", v.timeline(LAPTOP), {"device": "acme"})
+        self.assertTrue(d["matched"])
+        self.assertEqual(len(d["events_newest_first"]), 3)
+
+
+if __name__ == "__main__":
+    unittest.main()
