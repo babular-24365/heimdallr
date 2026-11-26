@@ -20,9 +20,9 @@ MINE_B = "0a:11:22:33:44:02"     # another radio of the same AP (same first five
 TWIN = "0e:99:88:77:66:55"       # stranger broadcasting my network name
 
 
-def ap(bssid, ssid="Office WiFi", ch=36, sec="wpa2"):
+def ap(bssid, ssid="Office WiFi", ch=36, sec="wpa2", pmf=1):
     return {"t": "ap", "bssid": bssid, "ssid": ssid, "hidden": False, "ch": ch, "rssi": -60,
-            "sec": sec, "pmf": 1, "why": "new"}
+            "sec": sec, "pmf": pmf, "why": "new"}
 
 
 class Clock:
@@ -134,10 +134,54 @@ class BridgeOwnNetworksTest(unittest.TestCase):
         b.handle(ap(TWIN, sec="open"))
         f = self.findings.items[-1]
         self.assertEqual((f["severity"], f["detector"], f["src"], f["target"]), ("high", "evil_twin", TWIN, "Office WiFi"))
-        self.assertIn("security open (yours uses wpa2)", f["summary"])
+        self.assertIn("open, PMF optional (yours: wpa2, PMF optional)", f["summary"])
+        b.handle(ap("0e:99:88:77:66:56", pmf=0))
+        self.assertIn("wpa2, no PMF (yours: wpa2, PMF optional)", self.findings.items[-1]["summary"])
         b.handle(ap(MINE_B))
         self.assertEqual(self.findings.items[-1]["detector"], "own_ap_new_radio")
         self.assertEqual(self.findings.items[-1]["severity"], "low")
+
+    def test_downgrade_then_clone(self):
+        b = self.bridge(own_ssids=["Office WiFi"])
+        self.clock.t += 901
+        b.handle(dict(ap(MINE_A, pmf=0), why="changed"))
+        f = self.findings.items[-1]
+        self.assertEqual((f["detector"], f["severity"], f["src"]), ("own_ap_downgrade", "high", MINE_A))
+        self.assertIn("wpa2, no PMF (was wpa2, PMF optional)", f["summary"])
+        self.assertEqual(f["was"], {"sec": "wpa2", "pmf": 1, "ch": 36})
+        self.clock.t += 5
+        b.handle(dict(ap(MINE_A), why="changed"))                 # back again: two transmitters
+        f = self.findings.items[-1]
+        self.assertEqual((f["detector"], f["severity"]), ("own_ap_clone", "high"))
+        self.assertIn("keeps switching between wpa2, no PMF on ch 36 and wpa2, PMF optional on ch 36", f["summary"])
+        n = len(self.findings.items)
+        for _ in range(4):                                          # keeps flipping: no repeat within the hour
+            self.clock.t += 5
+            b.handle(dict(ap(MINE_A, pmf=0), why="changed"))
+            self.clock.t += 5
+            b.handle(dict(ap(MINE_A), why="changed"))
+        self.assertEqual(len(self.findings.items), n)
+
+    def test_channel_clone_and_normal_channel_change(self):
+        b = self.bridge(own_ssids=["Office WiFi"])
+        b.handle(dict(ap(MINE_A, ch=40), why="changed"))           # auto channel: nothing
+        self.assertEqual(self.findings.items, [])
+        self.clock.t += 601
+        b.handle(dict(ap(MINE_A, ch=36), why="changed"))           # back after 10 min: still normal
+        self.assertEqual(self.findings.items, [])
+        self.clock.t += 5
+        b.handle(dict(ap(MINE_A, ch=40), why="changed"))           # back within seconds: clone
+        self.assertEqual(self.findings.items[-1]["detector"], "own_ap_clone")
+
+    def test_upgrade_is_low_and_neighbours_ignored(self):
+        b = self.bridge(own_ssids=["Office WiFi"])
+        b.handle(dict(ap(MINE_A, sec="wpa3", pmf=2), why="changed"))
+        f = self.findings.items[-1]
+        self.assertEqual((f["detector"], f["severity"]), ("own_ap_settings", "low"))
+        n = len(self.findings.items)
+        b.aps.learn(ap(TWIN, ssid="Neighbour"))
+        b.handle(dict(ap(TWIN, ssid="Neighbour", sec="open", pmf=0), why="changed"))
+        self.assertEqual(len(self.findings.items), n)
 
     def test_apply_config_live(self):
         b = self.bridge()

@@ -18,6 +18,18 @@ sorted into trusted and not:
 
 Learned trust is kept in ``/var/lib/heimdallr/trusted.json``; manual trust
 lives in the config. Removing a network forgets its learned radios.
+
+Trusted radios are also watched for **setting changes** (the sensor reports
+an AP again when its channel, security or PMF changes):
+
+* **Clone.** A radio that flips back to settings it had within the last
+  ``flip_s`` (10 minutes) is almost certainly two transmitters sharing one
+  address: your AP and something copying it. ``high``.
+* **Downgrade.** Weaker security or PMF than before (PMF required -> optional,
+  WPA3 -> WPA2, anything -> open). Either the AP was reconfigured or something
+  is impersonating it. ``high``.
+* **Upgrade or other change** of security/PMF: ``low``. A channel change on
+  its own is normal (auto channel, DFS) and isn't reported.
 """
 
 from __future__ import annotations
@@ -26,12 +38,31 @@ import json
 import os
 import time
 from pathlib import Path
-from typing import Callable, Dict, Iterable, List, Optional
+from typing import Callable, Dict, Iterable, List, Optional, Tuple
 
-from .aps import band
+from .aps import PMF_TEXT, band
 
 LEARN_S = 15 * 60
 REALERT_S = 60 * 60
+FLIP_S = 10 * 60
+
+# How strong each security type is; unlisted ("other") is never compared.
+SEC_RANK = {"open": 0, "wep": 1, "wpa": 2, "owe": 2, "wpa2": 3, "wpa2/wpa3": 4, "wpa3": 5, "enterprise": 5}
+
+Profile = Tuple[Optional[str], Optional[int], Optional[int]]     # (sec, pmf, ch)
+
+
+def profile_text(sec: Optional[str], pmf: Optional[int], ch: Optional[int] = None) -> str:
+    text = "%s, %s" % (sec or "?", PMF_TEXT.get(pmf, "PMF ?"))
+    return text + (" on ch %s" % ch if ch is not None else "")
+
+
+def weaker(old: Profile, new: Profile) -> bool:
+    """True when ``new`` offers less protection than ``old`` (security or PMF)."""
+    o, n = SEC_RANK.get(old[0] or ""), SEC_RANK.get(new[0] or "")
+    if o is not None and n is not None and n < o:
+        return True
+    return isinstance(old[1], int) and isinstance(new[1], int) and new[1] < old[1]
 
 
 def family(mac: str) -> str:
@@ -49,11 +80,13 @@ def _macs(values: Iterable[object]) -> List[str]:
 
 class OwnNetworks:
     def __init__(self, path: Optional[str] = None, clock: Callable[[], float] = time.time,
-                 learn_s: float = LEARN_S, realert_s: float = REALERT_S) -> None:
+                 learn_s: float = LEARN_S, realert_s: float = REALERT_S, flip_s: float = FLIP_S) -> None:
         self.path = Path(path) if path else None
         self._clock = clock
         self.learn_s = learn_s
         self.realert_s = realert_s
+        self.flip_s = flip_s
+        self._history: Dict[str, List[Tuple[float, Profile]]] = {}   # bssid -> recent settings
         self.ssids: List[str] = []
         self.manual: List[str] = []
         self.distrusted: List[str] = []           # radios you marked as not yours
@@ -142,6 +175,48 @@ class OwnNetworks:
         self._alerted[bssid] = now
         return {"kind": "evil_twin"}
 
+    def check_change(self, rec: dict, old: Optional[dict]) -> Optional[dict]:
+        """Compare an ``ap`` record from one of your trusted radios with what was
+        known before. Returns None, or ``{"kind": "clone" | "downgrade" |
+        "settings", "was": Profile, "now": Profile}``."""
+        bssid = (rec.get("bssid") or "").lower()
+        if not old or not self.is_own(rec) or not self.is_trusted(bssid):
+            return None
+        was: Profile = (old.get("sec"), old.get("pmf"), old.get("ch"))
+        now_p: Profile = (rec.get("sec", was[0]), rec.get("pmf", was[1]), rec.get("ch", was[2]))
+        if now_p == was:
+            return None
+        now = self._clock()
+        hist = [(t, p) for t, p in self._history.get(bssid, []) if now - t < self.flip_s]
+        flipped_back = any(p == now_p for _, p in hist)
+        hist = [(t, p) for t, p in hist if p not in (was, now_p)] + [(now, was), (now, now_p)]
+        self._history[bssid] = hist[-8:]
+        if flipped_back:
+            kind = "clone"
+        elif weaker(was, now_p):
+            kind = "downgrade"
+        elif was[:2] != now_p[:2]:
+            kind = "settings"
+        else:
+            return None                              # channel change only: normal
+        if kind != "settings":
+            key = kind + ":" + bssid
+            last = self._alerted.get(key)
+            if last is not None and now - last < self.realert_s:
+                return None
+            self._alerted[key] = now
+        return {"kind": kind, "was": was, "now": now_p}
+
+    def profile(self, ssid: str, aps: Dict[str, dict]) -> Optional[Tuple[Optional[str], Optional[int]]]:
+        """The (security, PMF) most of your trusted radios use for ``ssid``."""
+        seen: Dict[tuple, int] = {}
+        for b in self.trusted():
+            ap = aps.get(b) or {}
+            if ap.get("ssid") == ssid and ap.get("sec"):
+                key = (ap.get("sec"), ap.get("pmf"))
+                seen[key] = seen.get(key, 0) + 1
+        return max(seen, key=lambda k: seen[k]) if seen else None
+
     def channels(self, aps: Dict[str, dict]) -> List[int]:
         """Channels your trusted radios use, for focusing the sensor."""
         chans = set()
@@ -181,14 +256,28 @@ class OwnNetworks:
         self._dirty = False
 
 
-def finding_text(kind: str, rec: dict, own_sec: Optional[str] = None, like: str = "") -> str:
+def finding_text(kind: str, rec: dict, own: Optional[tuple] = None, like: str = "",
+                 was: Optional[Profile] = None, now: Optional[Profile] = None) -> str:
+    """``own`` is your network's usual (security, PMF); ``was``/``now`` are the
+    radio's settings before and after, for clone/downgrade/settings."""
     ssid, bssid = rec.get("ssid"), rec.get("bssid")
     where = "ch %s (%s), %s dBm" % (rec.get("ch"), band(rec.get("ch")), rec.get("rssi"))
     if kind == "same_ap":
         return ("New radio %s broadcasting your network '%s' on %s, trusted automatically "
                 "as another radio of the AP at %s" % (bssid, ssid, where, like))
-    sec = rec.get("sec") or "?"
-    text = "Unknown AP broadcasting your network '%s': %s on %s, security %s" % (ssid, bssid, where, sec)
-    if own_sec and sec != own_sec:
-        text += " (yours uses %s)" % own_sec
+    if kind == "clone":
+        return ("Your AP radio %s ('%s') keeps switching between %s and %s: two transmitters "
+                "are probably using its address, yours and an impersonator (or its settings "
+                "were changed back and forth)" % (bssid, ssid, profile_text(*was), profile_text(*now)))
+    if kind == "downgrade":
+        return ("Your AP radio %s ('%s') now advertises weaker protection: %s (was %s). If nobody "
+                "changed the AP's settings, something may be impersonating it"
+                % (bssid, ssid, profile_text(*now[:2]), profile_text(*was[:2])))
+    if kind == "settings":
+        return ("Your AP radio %s ('%s') changed its security settings: %s (was %s)"
+                % (bssid, ssid, profile_text(*now[:2]), profile_text(*was[:2])))
+    sec, pmf = rec.get("sec") or "?", rec.get("pmf")
+    text = "Unknown AP broadcasting your network '%s': %s on %s, %s" % (ssid, bssid, where, profile_text(sec, pmf))
+    if own and (own[0] != sec or (pmf is not None and own[1] is not None and own[1] != pmf)):
+        text += " (yours: %s)" % profile_text(*own)
     return text + ". If it's a new AP of yours, trust it in Heimdallr settings."

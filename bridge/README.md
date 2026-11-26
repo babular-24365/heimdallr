@@ -15,6 +15,8 @@ What it does:
    - a new radio on one of your existing APs (same first five address bytes) is trusted automatically, with a `low` finding
    - any other radio broadcasting your network name raises a `high` **evil twin** finding (`detector: "evil_twin"`), repeated hourly while it's heard and not trusted
    - `trusted_bssids` and `distrusted_bssids` (the Trust and Untrust buttons) override the learning
+   - the evil-twin finding names any security or PMF difference from your network, e.g. `wpa2, no PMF (yours: wpa2, PMF optional)`
+   - your trusted radios are watched for setting changes: a radio that switches back to settings it had within 10 minutes is two transmitters sharing its address (`own_ap_clone`, `high`); weaker security or PMF than before is `own_ap_downgrade` (`high`); any other security/PMF change is `own_ap_settings` (`low`). A channel change on its own is normal and not reported. Clone and downgrade repeat at most hourly per radio.
    Learned trust is kept in `/var/lib/heimdallr/trusted.json`.
 8. **Can focus the sensor on your channels** (`focus_own_channels`). Deauth attacks on your network happen on your APs' channels, so listening only there catches far more. Turning it off restores the sensor's previous channel list.
 9. **Applies config changes live.** The bridge checks its config file every few seconds and applies changes to the alert profile, thresholds, AP names, your networks, trust and channel focus without a restart. The port, Ragnar's folder and file paths still need `sudo systemctl restart heimdallr-bridge`.
@@ -207,7 +209,7 @@ python -m unittest discover -s tests -v
 They use made-up MAC addresses, fake serial ports and a fake Ragnar data folder with the same layout. Two tests need Linux and are skipped elsewhere.
 
 The bridge service tests cover:
-- your networks: learning, same-AP radios, evil twins and repeats, Trust and Untrust, removal, persistence, live config reload, channel focus and restore
+- your networks: learning, same-AP radios, evil twins and repeats, PMF mismatches, clones and downgrades, Trust and Untrust, removal, persistence, live config reload, channel focus and restore
 - PMF readiness: the four states, joins and roams, naming, saving and forgetting, and the report
 - learned APs: new and changed radios, hidden networks, saving, forgetting, naming, and `known` taking priority
 - the alert profiles, thresholds, windows, repeats and escalation, `watch` and `ignore`

@@ -169,17 +169,20 @@ class Bridge:
 
     def _own_finding(self, rec: dict, result: dict) -> dict:
         kind = result["kind"]
-        own_sec = None
-        for b, t in self.own.trusted().items():
-            ap = self.aps.get(b)
-            if ap and ap.get("ssid") == rec.get("ssid") and ap.get("sec"):
-                own_sec = ap["sec"]
-                break
+        own = self.own.profile(rec.get("ssid"), self.aps.all()) if kind == "evil_twin" else None
+        detector, severity = {
+            "evil_twin": ("evil_twin", "high"),
+            "same_ap": ("own_ap_new_radio", "low"),
+            "clone": ("own_ap_clone", "high"),
+            "downgrade": ("own_ap_downgrade", "high"),
+            "settings": ("own_ap_settings", "low"),
+        }[kind]
         f = {
             "ts": round(self._wall(), 3),
-            "severity": "high" if kind == "evil_twin" else "low",
-            "detector": "evil_twin" if kind == "evil_twin" else "own_ap_new_radio",
-            "summary": own_finding_text(kind, rec, own_sec, result.get("like", "")),
+            "severity": severity,
+            "detector": detector,
+            "summary": own_finding_text(kind, rec, own, result.get("like", ""),
+                                        result.get("was"), result.get("now")),
             "src": rec.get("bssid"),
             "target": rec.get("ssid"),
             "bssid": rec.get("bssid"),
@@ -187,9 +190,12 @@ class Bridge:
             "ch": rec.get("ch"),
             "rssi": rec.get("rssi"),
             "sec": rec.get("sec"),
+            "pmf": rec.get("pmf"),
         }
-        if own_sec:
-            f["own_sec"] = own_sec
+        if own:
+            f["own_sec"], f["own_pmf"] = own
+        if result.get("was"):
+            f["was"] = {"sec": result["was"][0], "pmf": result["was"][1], "ch": result["was"][2]}
         return f
 
     # -- connection events ---------------------------------------------------
@@ -266,15 +272,18 @@ class Bridge:
             self._save()
             log.info("node focus: %s", rec)
         elif t == "ap":
+            old = self.aps.get(rec.get("bssid") or "")
+            old = dict(old) if old else None
             if self.aps.learn(rec, self.rules.node):
                 log.debug("AP %s: %s", rec.get("bssid"), rec)
             self.aps.save()
             self.status["aps_known"] = len(self.aps)
             before = len(self.own.trusted())
-            result = self.own.check(rec)
             out = []
-            if result is not None:
-                out.append(self._own_finding(rec, result))
+            for result in (self.own.check_change(rec, old), self.own.check(rec)):
+                if result is not None:
+                    out.append(self._own_finding(rec, result))
+            if out:
                 for finding in out:
                     self.findings.write(finding)
                 self.status["findings_written"] += len(out)
