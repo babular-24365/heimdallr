@@ -4,11 +4,15 @@ A passive Wi-Fi deauthentication and disassociation sensor for [Ragnar](https://
 
 | Part | Status |
 |---|---|
-| [firmware/](firmware/) | Phase 1: sniffer firmware, JSON lines over USB |
-| [bridge/](bridge/) | Phase 2: Pi service that finds the sensor, names devices from Ragnar and writes Watchtower findings; installer and systemd unit. Running on the Ragnar Pi. |
-| [ragnar/](ragnar/) | Prototype patch for Ragnar: a Heimdallr Nodes tab under Ragnar Mesh (status, findings, learned APs with trust, PMF readiness, settings). Earlier version applied and working on the Ragnar Pi. |
+| [firmware/](firmware/) | Sniffer firmware (0.3.0): deauth/disassoc frames, AP beacons, device joins; JSON lines over USB |
+| [bridge/](bridge/) | Pi service that finds the sensor, names devices from Ragnar, writes Watchtower findings, learns your APs (evil-twin, clone and downgrade alerts), records PMF readiness and a per-device timeline; installer and systemd unit. |
+| [ragnar/](ragnar/) | Prototype patch for Ragnar: a Heimdallr Nodes tab under Ragnar Mesh (findings, access points with trust, PMF readiness, device timeline, settings) and Ragnar AI integration (Explain, PMF rollout plan, chat tools, Dashboard and Wi-Fi Defense analyses). Under Ragnar's licence; see [ragnar/NOTICE.md](ragnar/NOTICE.md). |
 | [docs/DESIGN.md](docs/DESIGN.md) | Design and Ragnar integration notes |
 
 To set up the build environment on Windows, install ESP-IDF v5.5.6 with Espressif's EIM, then dot-source `tools\idf-env.ps1` (see [firmware/README.md](firmware/README.md)).
 
 Heimdallr only listens. Use it on networks you own or are authorized to monitor.
+
+## Licence
+
+Heimdallr's firmware, bridge and docs are under the [MIT licence](LICENSE). The Ragnar patch in [ragnar/](ragnar/) modifies Ragnar's own source, so it stays under [Ragnar's licence](https://github.com/PierreGode/Ragnar/blob/main/LICENSE) (non-commercial use, attribution kept); see [ragnar/NOTICE.md](ragnar/NOTICE.md). Ragnar is by Pierre Gode.

@@ -2,6 +2,8 @@
 
 `heimdallr-nodes.patch` adds a **Heimdallr Nodes** tab under **Ragnar Mesh**, next to CYD Nodes. It's a prototype of what we'd propose upstream to PierreGode/Ragnar.
 
+It modifies Ragnar's own source, so it is under **Ragnar's licence**, not this repository's MIT licence, and it is an unofficial proposal, not official Ragnar. See [NOTICE.md](NOTICE.md).
+
 **Made against:** Ragnar `08b5c7d2` (main, "Merge pull request #1113 … http-watch-v7"). Hold Ragnar updates while this is applied.
 
 ## What it changes

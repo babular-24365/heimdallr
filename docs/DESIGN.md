@@ -140,7 +140,7 @@ Example finding:
 - Does `serial_claims` work across processes?
 - Does the ESP-IDF version we pick support promiscuous mode on 5 GHz on the C5?
 - How does `ragnar.life/forge` source its listings?
-- Which licence for this repository (MIT suggested)?
+- ~~Which licence for this repository?~~ MIT, copyright babular-24365 (2026-11-25). The Ragnar patch stays under Ragnar's licence; `ragnar/NOTICE.md` says so.
 - Does Ragnar's wardriving monitor leave a port alone when another process holds it? Untested. Our deployment never runs wardriving and Heimdallr at the same time, so it's deferred; it matters for other users before a Forge release.
 
 ## 8. Phase 2 decisions (2026-11-25)
