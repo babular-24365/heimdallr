@@ -1,9 +1,362 @@
+diff --git a/ai_chat.py b/ai_chat.py
+index 9f8996a..f8d6e23 100755
+--- a/ai_chat.py
++++ b/ai_chat.py
+@@ -99,6 +99,21 @@ TOOLS: Dict[str, Dict[str, Any]] = {
+         "args": {},
+         "action": False,
+     },
++    "get_heimdallr": {
++        "desc": "Heimdallr Wi-Fi sensor (2.4/5 GHz deauth sensor): whether it is "
++                "connected, recent deauth/evil-twin findings, the owner's networks "
++                "and any untrusted radios using their names, and PMF readiness per "
++                "network (which devices would lose Wi-Fi if PMF were required).",
++        "args": {"network": "optional network name to list PMF readiness for"},
++        "action": False,
++    },
++    "get_heimdallr_device": {
++        "desc": "One device's Heimdallr history: when it joined, roamed between APs "
++                "and was disconnected, with the reasons. Also lists recently active "
++                "devices when no device matches.",
++        "args": {"device": "device name or MAC address"},
++        "action": False,
++    },
+     # ---- actions -----------------------------------------------------------
+     "run_network_scan": {
+         "desc": "Sweep the local network with ARP + nmap and return the hosts found.",
+@@ -310,6 +325,65 @@ def _compact_scan(data: Dict) -> Dict:
+             "all_rows_shown": len(rows) == len(items), "hosts": rows}
+ 
+ 
++def _short_mac(mac: Any) -> str:
++    mac = str(mac or "")
++    return "xx:xx:xx:" + mac[-8:].lower() if len(mac) == 17 else _clean(mac, 20)
++
++
++def _compact_heimdallr(data: Dict, args: Dict) -> Dict:
++    nodes = data.get("nodes") or []
++    node_rows = [f"{_clean(n.get('name'), 24)}: {'connected' if n.get('connected') else _clean(n.get('state'), 20)}, "
++                 f"fw {_clean(n.get('fw_version'), 10)}, profile {_clean(n.get('profile'), 12)}, "
++                 f"findings last 24 h {(n.get('counts') or {}).get('findings_24h', 0)}" for n in nodes]
++    findings = sorted(data.get("findings") or [], key=_severity_rank)
++    rows = _fit_rows([f"{_clean(f.get('severity'), 8)} {_clean(f.get('detector'), 24)}: "
++                      f"{_clean(re.sub(r'([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}', lambda m: _short_mac(m.group(0)), str(f.get('summary') or '')), 150)}"
++                      for f in findings], budget=1400)
++    settings = data.get("settings") or {}
++    untrusted = [f"{_clean(a.get('ssid'), 32)} {_short_mac(a.get('bssid'))} ch {a.get('ch')} {_clean(a.get('sec'), 10)}"
++                 for a in data.get("aps") or [] if a.get("trust") in ("untrusted", "distrusted")]
++    nets = data.get("pmf_networks") or []
++    pmf = [f"{_clean(n.get('ssid') or '(hidden)', 32)}: {n.get('total', 0)} devices, {n.get('at_risk', 0)} would lose Wi-Fi"
++           for n in nets]
++    out = {"installed": data.get("installed"), "nodes": node_rows,
++           "findings_total": len(findings), "all_findings_shown": len(rows) == len(findings), "findings": rows,
++           "your_networks": settings.get("own_ssids") or [], "untrusted_radios": untrusted[:10],
++           "pmf_by_network": pmf[:12]}
++    wanted = str(args.get("network") or "").strip().lower()
++    if wanted:
++        devs = [c for c in data.get("clients") or [] if str(c.get("ssid") or "").lower() == wanted]
++        order = {"at_risk": 0, "unknown": 1, "ready": 2, "not_applicable": 3}
++        devs.sort(key=lambda c: order.get(c.get("state"), 4))
++        out["pmf_devices"] = _fit_rows([f"{_clean(c.get('name') or 'unnamed', 30)} {_short_mac(c.get('mac'))}: "
++                                        f"{_clean(c.get('state'), 16)}" for c in devs], budget=1200)
++        out["pmf_devices_total"] = len(devs)
++    return out
++
++
++def _compact_heimdallr_device(data: Dict) -> Dict:
++    if not data.get("mac"):
++        devices = data.get("devices") or []
++        return {"matched": False, "note": "no device matched; recently active devices follow",
++                "devices": _fit_rows([f"{_clean(d.get('name') or 'unnamed', 30)} {_short_mac(d.get('mac'))} "
++                                      f"last {_clean(d.get('last_kind'), 8)} on {_clean(d.get('ssid'), 32) or '-'}"
++                                      for d in devices], budget=1400)}
++    rows = []
++    for e in data.get("events") or []:
++        when = time.strftime("%m-%d %H:%M", time.localtime(e.get("ts") or 0))
++        kind = e.get("kind")
++        if kind in ("join", "roam"):
++            where = _clean(e.get("ssid") or "(hidden)", 32) + " " + _clean(e.get("radio") or e.get("ap"), 40)
++            text = f"{kind} {where}" + (f" from {_clean(e.get('from_radio'), 40)}" if e.get("from_radio") else "")
++        else:
++            text = f"{'disconnected by AP' if kind == 'kicked' else 'left'} {_clean(e.get('ap'), 48)}: {_clean(e.get('why'), 60)}"
++            if (e.get("count") or 1) > 1:
++                text += f" x{e.get('count')}"
++        rows.append(f"{when} {text}" + (f" {e.get('rssi')} dBm" if e.get("rssi") is not None else ""))
++    rows = _fit_rows(rows, budget=2000)
++    return {"matched": True, "device": _clean(data.get("name") or "unnamed", 40), "mac": _short_mac(data.get("mac")),
++            "events_newest_first": rows, "note": "the sensor hops channels, so it sees part of the device's history"}
++
++
+ def compact_result(tool: str, data: Any, args: Optional[Dict] = None) -> Any:
+     """Reduce an endpoint response to what the model needs for ``tool``."""
+     args = args or {}
+@@ -326,6 +400,10 @@ def compact_result(tool: str, data: Any, args: Optional[Dict] = None) -> Any:
+             return _compact_insights(data)
+         if tool == "run_network_scan" and isinstance(data, dict):
+             return _compact_scan(data)
++        if tool == "get_heimdallr" and isinstance(data, dict):
++            return _compact_heimdallr(data, args)
++        if tool == "get_heimdallr_device" and isinstance(data, dict):
++            return _compact_heimdallr_device(data)
+         if tool == "get_scan_status" and isinstance(data, dict):
+             return {**data, "note": "current state only; past scans are not recorded here"}
+     except Exception:  # pragma: no cover - shaping is best-effort
+diff --git a/ai_service.py b/ai_service.py
+index a285e73..e05aa9a 100755
+--- a/ai_service.py
++++ b/ai_service.py
+@@ -99,6 +99,11 @@ load_env()
+ #   AI SERVICE
+ # ===================================================================
+ 
++# Heimdallr explanations ask for a longer answer than the dashboard cards, and a
++# self-hosted model may be queued behind other requests: allow more than 20 s.
++HEIMDALLR_AI_TIMEOUT_S = 90.0
++
++
+ class AIService:
+     """AI-powered network analysis, vulnerability interpretation, and insights."""
+ 
+@@ -343,9 +348,12 @@ class AIService:
+     #   CORE GPT-5 CALL — NEW RESPONSES API
+     # ===================================================================
+ 
+-    def _ask(self, system_msg: str, user_msg: str, localize: bool = True) -> Optional[str]:
++    def _ask(self, system_msg: str, user_msg: str, localize: bool = True,
++             timeout: Optional[float] = None) -> Optional[str]:
+         """
+         Unified GPT-5 call with temperature fallback (required for tests).
++        ``timeout`` (seconds) overrides the client's 20 s for this one call, with
++        no automatic retry: for long answers from a self-hosted model.
+         """
+ 
+         if not self.is_enabled():
+@@ -358,12 +366,19 @@ class AIService:
+         if localize:
+             system_msg = (system_msg or "") + self.language_directive()
+ 
++        client = self.client
++        if timeout:
++            try:
++                client = self.client.with_options(timeout=timeout, max_retries=0)
++            except Exception:  # older SDK without with_options: keep the default
++                client = self.client
++
+         # Self-hosted / OpenAI-compatible servers speak Chat Completions, not
+         # the proprietary Responses API — route them separately.
+         if self.use_chat_api:
+-            return self._ask_chat(system_msg, user_msg)
++            return self._ask_chat(system_msg, user_msg, client=client)
+ 
+-        return self._ask_responses(system_msg, user_msg)
++        return self._ask_responses(system_msg, user_msg, client=client)
+ 
+     # ===================================================================
+     #   MULTI-TURN CHAT — used by the interactive assistant (ai_chat.py)
+@@ -511,7 +526,7 @@ class AIService:
+ 
+ 
+ 
+-    def _ask_chat(self, system_msg: str, user_msg: str) -> Optional[str]:
++    def _ask_chat(self, system_msg: str, user_msg: str, client=None) -> Optional[str]:
+         """Chat Completions call for self-hosted OpenAI-compatible endpoints.
+ 
+         No reasoning/verbosity params (unsupported by local servers); reads the
+@@ -526,16 +541,17 @@ class AIService:
+         }
+         if self.temperature_supported and self.temperature is not None:
+             payload["temperature"] = self.temperature
++        client = client or self.client
+ 
+         try:
+-            result = self.client.chat.completions.create(**payload)
++            result = client.chat.completions.create(**payload)
+         except Exception as e:
+             error_text = str(e).lower()
+             if "temperature" in error_text and payload.pop("temperature", None) is not None:
+                 self.temperature_supported = False
+                 self.logger.warning("Endpoint rejected temperature — retrying without it.")
+                 try:
+-                    result = self.client.chat.completions.create(**payload)
++                    result = client.chat.completions.create(**payload)
+                 except Exception as e2:
+                     return self._maybe_fallback(system_msg, user_msg, e2)
+             else:
+@@ -1192,6 +1208,101 @@ Keep it tight and practical."""
+             self._cache_set(key, resp)
+         return resp
+ 
++    def analyze_heimdallr(self, context: Dict):
++        """Explain one Heimdallr finding, or one device's join / roam /
++        disconnect history, from the evidence the Heimdallr bridge recorded.
++        `context` is assembled by /api/ai/heimdallr-explain (heimdallr_view.
++        ai_context): the subject, the APs involved with their security and PMF,
++        the device timelines, PMF readiness and related findings. Advisory only:
++        Heimdallr's own rules decide severity and alerts."""
++        if not self.is_enabled():
++            return None
++
++        subject = (context or {}).get('subject') or {}
++        key = self._cache_key("heimdallr", {
++            "kind": (context or {}).get('kind'),
++            "subject": subject,
++            "events": len((context or {}).get('timelines') or []),
++            "related": len((context or {}).get('related_findings') or []),
++        })
++        cached = self._cache_get(key)
++        if cached:
++            return cached
++
++        kind = (context or {}).get('kind')
++        data_json = json.dumps(context, indent=2, default=str, ensure_ascii=False)[:6000]
++        system = (
++            "You are a professional wireless network analyst reading evidence from "
++            "Heimdallr, a passive 2.4/5 GHz sensor that records 802.11 deauthentication "
++            "and disassociation frames (sender, target, reason code, signal), learns "
++            "access points from their beacons (network name, channel, security, PMF), "
++            "and records each device's joins, roams and disconnects. Key facts: the "
++            "sensor hops channels unless focused, so it sees only part of the traffic; "
++            "deauth frames are unauthenticated unless PMF (802.11w) is in use, so a "
++            "deauth 'from' an AP can be spoofed; the reason code is chosen by the "
++            "sender. Most disconnects are benign: roaming, band steering, idle "
++            "timeouts, weak signal, wrong password, or an AP restarting. Treat a "
++            "finding as an attack only when the evidence points there (broadcast "
++            "floods, many devices at once from an address that isn't a trusted AP, "
++            "evil twins, settings flipping on your own AP). 'Your networks' and "
++            "'trusted' radios are the owner's. Start from `key_facts`: they are "
++            "verified and outrank your own reading of the raw data. When the sender "
++            "is the owner's own access point disconnecting its own clients, the "
++            "likely causes are the AP managing them (band steering, load balancing, "
++            "removing idle or weak clients, a configuration change or restart), not "
++            "an attacker, unless the facts say otherwise; devices rejoining quickly "
++            "supports that. A 'Signal check' fact is the strongest evidence of who "
++            "really sent the frames: follow it. Without PMF a forger can use the "
++            "AP's address, so when no fact settles it, say the verdict is open and "
++            "name the one piece of evidence that would settle it, instead of "
++            "calling it an attack. Use reason codes exactly as worded in the data. MAC "
++            "addresses appear as xx:xx:xx: plus their last three bytes; write them "
++            "that way. Base every statement strictly on the data; do not invent "
++            "devices, APs or counts, and say when the evidence is too thin. "
++            "Neutral professional tone, no personas. Short markdown sections and "
++            "bullet points."
++        )
++        if kind == 'device':
++            ask = """**What happened** — the device's story in a few bullets, oldest to newest
++(joins, roams, disconnects with their reasons and signal).
++
++**Likely cause** — the most likely explanation for any disconnects or
++roaming problems, and how sure you are.
++
++**PMF readiness** — whether this device would keep working if its network
++required PMF, only if that data is present.
++
++**Recommended actions** — concrete next steps, most useful first."""
++        else:
++            ask = """**Verdict** — one or two sentences: attack, misbehaving or misconfigured AP,
++or normal client behaviour, and how sure you are.
++
++**Evidence** — the facts that support it, quoting the reason codes, counts,
++channels and APs from the data.
++
++**Likely cause** — the most likely explanation, and what would rule it in or out.
++
++**Recommended actions** — concrete next steps, most useful first. If the
++evidence is thin, name the one thing that would confirm it (for example
++focusing the sensor on that channel)."""
++        user = f"""Explain this Heimdallr {'device history' if kind == 'device' else 'finding'}.
++
++Data (JSON):
++{data_json}
++
++Provide:
++
++{ask}
++
++Keep it tight and practical: about 200 words in total."""
++
++        # A self-hosted model may be busy with Ragnar's other AI requests and
++        # writes slowly, so this call gets longer than the client's 20 s.
++        resp = self._ask(system, user, timeout=HEIMDALLR_AI_TIMEOUT_S)
++        if resp:
++            self._cache_set(key, resp)
++        return resp
++
+     # ===================================================================
+     #   PARALLEL BATCH PREP (FUTURE SUPPORT)
+     # ===================================================================
+diff --git a/docs/heimdallr.md b/docs/heimdallr.md
+new file mode 100644
+index 0000000..85ffa15
+--- /dev/null
++++ b/docs/heimdallr.md
+@@ -0,0 +1,61 @@
++# Heimdallr — passive 2.4/5 GHz deauth sensor
++
++Heimdallr is a **passive Wi-Fi sensor**: a Seeed XIAO ESP32-C5 cabled to the Pi
++over USB, plus the Heimdallr bridge service (`heimdallr-bridge.service`), which
++starts and stops with Ragnar. It **never transmits**. It records every
++deauthentication and disassociation frame it hears on 2.4 and 5 GHz (sender,
++target, reason code, signal), learns nearby access points from their beacons
++(network name, channel, security, PMF), and records which devices support PMF
++as they join. Findings go to Watchtower and the Dashboard like the CYD's.
++
++It appears under **Mesh → Heimdallr Nodes**, with these sections:
++
++- **Findings** — the latest findings, also in Watchtower. Each has an
++  **Explain** button when Ragnar's AI is on.
++- **Access Points** — every AP radio heard. "Your networks only" hides the
++  neighbours; the **Yours?** column shows which radios are trusted, with
++  Trust / Untrust buttons.
++- **PMF Readiness** — which devices would lose Wi-Fi if a network required
++  PMF (Protected Management Frames, 802.11w), per network.
++- **Timeline** — each device's joins, roams between APs and disconnects, with
++  the reason in plain English. **Explain with AI** reads one device's history.
++- **Settings** — your networks, the alert profile, channel focus, and the
++  watch / ignore lists. Saved to `/etc/ragnar/heimdallr.json`; the bridge
++  applies changes within a few seconds.
++
++## What the findings mean
++
++| Detector | Severity | Meaning |
++|---|---|---|
++| `deauth_broadcast` | high | Deauth sent to every device at once: the classic attack pattern |
++| `deauth_flood` | high | Many deauths from one sender in seconds |
++| `deauth_ap_handshake` | medium | An AP repeatedly dropping devices for handshake or timeout reasons: usually the AP or a wrong password, not an attack |
++| `evil_twin` | high | A radio that isn't yours broadcasting one of your network names |
++| `own_ap_clone` | high | One of your AP radios switching back and forth between two sets of settings: two transmitters share its address |
++| `own_ap_downgrade` | high | One of your AP radios now offers weaker security or PMF |
++| `own_ap_new_radio`, `own_ap_settings` | low | A new radio on one of your APs, or an upgrade of its settings |
++| `heimdallr_disconnect`, `heimdallr_watch` | low–medium | Single disconnects, in the Troubleshoot profile or for watched devices |
++
++## Alert profiles
++
++- **Alert** (default) — broadcast deauths and floods only.
++- **Troubleshoot** — also every disconnect, with names and reasons, for
++  chasing drop-outs and roaming problems.
++- **Off** — nothing to Watchtower; frames are still logged.
++
++## Why most disconnects are not attacks
++
++Deauths are normal: roaming, band steering, idle timeouts, weak signal, a wrong
++password, or an AP restarting all send them. The reason code says which, and
++Heimdallr shows it in plain English. Deauth frames are unauthenticated unless
++PMF is in use, so anyone can forge one "from" an AP; requiring PMF on a network
++stops that, which is what PMF Readiness helps plan. The sensor hops channels
++unless "Listen only on your networks' channels" is on, so it sees part of the
++traffic.
++
++## Asking the assistant
++
++The chat assistant can read Heimdallr directly: ask "what has Heimdallr seen?",
++"which devices would lose Wi-Fi if PMF were required on <network>?", or
++"why does <device> keep dropping?". MAC addresses are shortened to their last
++three bytes before they reach the AI.
 diff --git a/heimdallr_view.py b/heimdallr_view.py
 new file mode 100644
-index 0000000..bf4f55b
+index 0000000..24069b1
 --- /dev/null
 +++ b/heimdallr_view.py
-@@ -0,0 +1,416 @@
+@@ -0,0 +1,736 @@
 +#!/usr/bin/env python3
 +"""heimdallr_view.py — read-only view of Heimdallr sensor nodes for the Mesh tab.
 +
@@ -348,6 +701,326 @@ index 0000000..bf4f55b
 +    }
 +
 +
++_ANY_MAC_RE = re.compile(r'\b([0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2}\b')
++PMF_WORD = {0: 'off', 1: 'optional', 2: 'required'}
++
++
++# Plain-English 802.11 deauth/disassoc reason codes (IEEE 802.11-2020 table
++# 9-49), the same wording the Heimdallr bridge uses. Small models guess
++# codes wrongly, so the AI is always given the meaning, never a bare number.
++REASON_TEXT = {
++    1: "unspecified", 2: "previous authentication no longer valid", 3: "station is leaving",
++    4: "inactive too long", 5: "AP is too busy", 6: "frame from a station that isn't authenticated",
++    7: "frame from a station that isn't associated", 8: "station left the network",
++    9: "station isn't authenticated yet", 10: "power capability not acceptable",
++    11: "supported channels not acceptable", 12: "BSS transition (steered to another AP)",
++    13: "invalid element", 14: "message integrity check failure", 15: "4-way handshake timeout",
++    16: "group key handshake timeout", 17: "handshake element mismatch", 18: "invalid group cipher",
++    19: "invalid pairwise cipher", 20: "invalid AKMP", 21: "unsupported RSNE version",
++    22: "invalid RSNE capabilities", 23: "802.1X authentication failed", 24: "cipher suite rejected",
++    25: "TDLS teardown: peer unreachable", 26: "TDLS teardown: unspecified", 32: "unspecified QoS reason",
++    33: "not enough bandwidth", 34: "too many lost frames (poor signal)", 35: "transmitting outside TXOP limits",
++    36: "peer is leaving", 37: "peer refused the mechanism", 38: "peer needs setup first", 39: "timeout",
++    45: "peer key mismatch", 46: "authorized access limit reached", 47: "external service requirements",
++    48: "invalid FT action frame count", 49: "invalid PMKID", 50: "invalid MDE", 51: "invalid FTE",
++    66: "AP is switching channels",
++}
++
++
++def _reason(code):
++    try:
++        code = int(code)
++    except (TypeError, ValueError):
++        return 'no reason code'
++    return 'reason %d (%s)' % (code, REASON_TEXT.get(code, 'not a standard code'))
++
++
++def _short(mac):
++    """Last three bytes only: enough to tell devices and radios apart in an AI
++    prompt without sending whole addresses to a cloud model. Plain ASCII, so a
++    small model can't mangle it."""
++    return 'xx:xx:xx:' + mac.lower()[-8:] if isinstance(mac, str) and len(mac) == 17 else mac
++
++
++def _family(mac):
++    """An AP's radios share their first five bytes (ignoring the locally
++    administered bit)."""
++    try:
++        return '%02x%s' % (int(mac[:2], 16) & ~0x02, mac[2:14].lower())
++    except (TypeError, ValueError):
++        return None
++
++
++def _likely_sibling(a, b):
++    """Looser test for an extra network (often hidden) on the same AP: many APs
++    make its address by setting the locally administered bit and changing the
++    fourth byte, e.g. 0c:11:22:30:44:55 -> 0e:11:22:10:44:55. Same bytes 2, 3, 5
++    and 6, first byte equal apart from that bit, and one of them has it set.
++    Only used to word the AI's facts ("very likely"); never to trust a radio."""
++    try:
++        x, y = a.lower().split(':'), b.lower().split(':')
++        if len(x) != 6 or len(y) != 6 or a.lower() == b.lower():
++            return False
++        f0, g0 = int(x[0], 16), int(y[0], 16)
++        return ((f0 & ~0x02) == (g0 & ~0x02) and bool((f0 | g0) & 0x02)
++                and x[1:3] == y[1:3] and x[4:] == y[4:])
++    except (AttributeError, ValueError):
++        return False
++
++
++def _mask(text):
++    return _ANY_MAC_RE.sub(lambda m: _short(m.group(0).replace('-', ':')), str(text or ''))
++
++
++def ai_context(kind, ts=None, detector=None, mac=None, now=None):
++    """Evidence for an AI explanation of one finding (kind='finding', matched by
++    its ts and detector) or one device (kind='device', by MAC). MAC addresses
++    are shortened. Returns None when the subject can't be found."""
++    now = time.time() if now is None else now
++    aps = _read_json(APS_PATH)
++    aps = aps if isinstance(aps, dict) else {}
++    clients = _read_json(CLIENTS_PATH)
++    clients = clients if isinstance(clients, dict) else {}
++    tl = _read_json(TIMELINE_PATH)
++    tl = tl if isinstance(tl, dict) else {}
++    settings = _settings(_read_json(CONFIG_PATH))
++    trust = _read_json(TRUST_PATH)
++    learned = trust.get('learned') if isinstance(trust, dict) and isinstance(trust.get('learned'), dict) else {}
++    status = _read_json(STATUS_PATH)
++    status = status if isinstance(status, dict) else {}
++    findings = _tail_jsonl(FINDINGS_PATH, 2000, 1024 * 1024)
++
++    def ap_info(b):
++        a = aps.get(b) if isinstance(b, str) else None
++        if not isinstance(a, dict):
++            return None
++        trust_state = _trust_state(b, a.get('ssid') or '', settings, learned)
++        out = {'radio': _short(b), 'network': a.get('ssid') or '(hidden)', 'band': _band(a.get('ch')),
++               'channel': a.get('ch'), 'security': a.get('sec'), 'pmf': PMF_WORD.get(a.get('pmf')),
++               'yours': trust_state is not None}
++        if trust_state:
++            # Spelled out: a small model read the bare label "learned" as the AP
++            # learning something.
++            out['trust'] = {
++                'manual': 'trusted by the owner',
++                'learned': 'trusted automatically when the owner added this network',
++                'same_ap': 'trusted automatically as another radio of a trusted AP',
++                'untrusted': 'NOT trusted: broadcasts the owner\'s network name from an unknown radio',
++                'distrusted': 'marked by the owner as not theirs',
++            }.get(trust_state, trust_state)
++        return out
++
++    def device_info(m):
++        c = clients.get(m) or {}
++        d = tl.get(m) or {}
++        name = d.get('name') or c.get('name') or ''
++        out = {'device': _short(m), 'name': name or 'unnamed'}
++        if c:
++            ap_pmf = (aps.get(c.get('bssid')) or {}).get('pmf')
++            out['pmf_readiness'] = _readiness(c, ap_pmf)
++            out['networks'] = c.get('networks') or []
++        return out
++
++    def events(m, around=None, limit=12):
++        ev = [e for e in (tl.get(m) or {}).get('events') or [] if isinstance(e, dict)]
++        if around is not None:
++            ev = [e for e in ev if abs((e.get('ts') or 0) - around) <= 1800]
++        rows = []
++        for e in ev[-limit:]:
++            row = {'time': time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(e.get('ts') or 0)),
++                   'event': e.get('kind'), 'ap': _short(e.get('bssid')), 'rssi': e.get('rssi')}
++            if e.get('kind') in ('join', 'roam'):
++                row['network'] = e.get('ssid') or '(hidden)'
++                if e.get('from'):
++                    row['from_ap'] = _short(e.get('from'))
++            else:
++                row['reason'] = e.get('why')
++                if (e.get('count') or 1) > 1:
++                    row['count'] = e.get('count')
++            rows.append(row)
++        return rows
++
++    def finding_row(f):
++        return {'time': time.strftime('%Y-%m-%d %H:%M', time.localtime(f.get('ts') or 0)),
++                'severity': f.get('severity'), 'detector': f.get('detector'),
++                'summary': _mask(f.get('summary'))[:220]}
++
++    sensor = {
++        'profile': settings.get('profile'),
++        'listening': ('focused on your channels %s' % status.get('focus_channels'))
++                     if status.get('focus_channels') else 'hopping across all channels',
++        'your_networks': settings.get('own_ssids'),
++    }
++
++    if kind == 'device':
++        m = (mac or '').strip().lower()
++        if m not in tl and m not in clients:
++            return None
++        ev = events(m, limit=25)
++        bssids = {e.get('bssid') for e in (tl.get(m) or {}).get('events') or []} | \
++                 {e.get('from') for e in (tl.get(m) or {}).get('events') or []}
++        related = [finding_row(f) for f in findings
++                   if m in (f.get('src'), f.get('target')) and (f.get('ts') or 0) >= now - 7 * 86400][:10]
++        info = device_info(m)
++        allev = [e for e in (tl.get(m) or {}).get('events') or [] if isinstance(e, dict)]
++        kinds = {k: sum(int(e.get('count') or 1) for e in allev if e.get('kind') == k)
++                 for k in ('join', 'roam', 'kicked', 'left')}
++        facts = ['Recorded: %d join(s), %d roam(s), %d disconnect(s) by an AP, %d time(s) it left on its own.'
++                 % (kinds['join'], kinds['roam'], kinds['kicked'], kinds['left'])]
++        why = {}
++        for e in allev:
++            if e.get('kind') in ('kicked', 'left') and e.get('why'):
++                why[e['why']] = why.get(e['why'], 0) + int(e.get('count') or 1)
++        if why:
++            facts.append('Disconnect reasons: %s.' % '; '.join('%s x%d' % (k, n) for k, n in why.items()))
++        rssi = [e.get('rssi') for e in allev if isinstance(e.get('rssi'), (int, float))]
++        if rssi:
++            facts.append('Signal seen between %d and %d dBm (below -75 is weak).' % (min(rssi), max(rssi)))
++        pr = info.get('pmf_readiness')
++        if pr:
++            facts.append({'ready': 'It supports PMF.', 'at_risk': 'It does NOT support PMF: it would lose Wi-Fi if its network required PMF.',
++                          'unknown': 'Its PMF support is unknown (it joined an AP with PMF off).',
++                          'not_applicable': 'It joined an open or old-WPA network, where PMF does not apply.'}.get(pr, ''))
++        if not status.get('focus_channels'):
++            facts.append('The sensor was hopping channels, so the history is partial.')
++        return {'kind': 'device', 'key_facts': [x for x in facts if x], 'subject': info,
++                'timelines': [{**info, 'events': ev}],
++                'aps': [a for a in (ap_info(b) for b in sorted(x for x in bssids if x)) if a],
++                'related_findings': related, 'sensor': sensor}
++
++    want = None
++    for f in findings:
++        if f.get('detector') == detector and isinstance(f.get('ts'), (int, float)) \
++                and ts is not None and abs(f['ts'] - float(ts)) < 0.01:
++            want = f
++            break
++    if want is None:
++        return None
++    subject = {k: want.get(k) for k in ('severity', 'detector', 'sub', 'ch', 'rssi', 'prot', 'frames',
++                                         'window_s', 'reasons', 'reason', 'targets', 'senders', 'sec', 'pmf',
++                                         'own_sec', 'own_pmf', 'was') if want.get(k) is not None}
++    subject['time'] = time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(want['ts']))
++    subject['summary'] = _mask(want.get('summary'))
++    if isinstance(want.get('reasons'), dict):
++        subject['reasons'] = {_reason(k): n for k, n in want['reasons'].items()}
++    if want.get('reason') is not None:
++        subject['reason'] = _reason(want['reason'])
++    for key in ('src', 'target', 'bssid'):
++        v = want.get(key)
++        if isinstance(v, str) and len(v) == 17:
++            subject[key] = _short(v)
++            who = want.get(key + '_who') or {}
++            if who.get('label') and who.get('match') in ('exact', 'config', 'near', 'ap'):
++                subject[key + '_name'] = _mask(who['label'])
++        elif v:
++            subject[key] = v
++    radios = [b for b in (want.get('src'), want.get('bssid')) if isinstance(b, str) and len(b) == 17]
++    hit = []
++    for m, d in tl.items():
++        evs = d.get('events') if isinstance(d, dict) else None
++        if not isinstance(evs, list) or m in radios:
++            continue
++        if m in (want.get('src'), want.get('target')) or any(
++                isinstance(e, dict) and e.get('bssid') in radios and abs((e.get('ts') or 0) - want['ts']) <= 120
++                for e in evs):
++            hit.append(m)
++    timelines = [{**device_info(m), 'events': events(m, around=want['ts'])} for m in hit[:8]]
++    keys = {want.get('src'), want.get('bssid')} - {None}
++    related = [finding_row(f) for f in findings
++               if f is not want and (f.get('src') in keys or f.get('bssid') in keys)
++               and abs((f.get('ts') or 0) - want['ts']) <= 86400][:10]
++    return {'kind': 'finding', 'key_facts': _finding_facts(want, aps, settings, learned, tl, hit, related, status),
++            'subject': subject,
++            'aps': [a for a in (ap_info(b) for b in sorted(set(radios))) if a],
++            'devices_affected_seen': len(hit), 'timelines': timelines,
++            'related_findings': related, 'sensor': sensor}
++
++
++def _finding_facts(f, aps, settings, learned, tl, hit, related, status):
++    """Plain sentences stating what the data shows, worked out here rather than
++    left to the model: who sent the frames, whether that radio is yours, what
++    the reasons mean, PMF on that network, and whether devices came back."""
++    facts = []
++    src, bssid, ts = f.get('src'), f.get('bssid'), f.get('ts') or 0
++    det = f.get('detector') or ''
++    a = aps.get(src) if isinstance(src, str) else None
++    if isinstance(a, dict):
++        net = a.get('ssid') or 'a hidden network'
++        state = _trust_state(src, a.get('ssid') or '', settings, learned)
++        if state in ('manual', 'learned', 'same_ap'):
++            facts.append('The sender %s is one of YOUR OWN access point radios (%s, trusted).' % (_short(src), net))
++        elif state in ('untrusted', 'distrusted'):
++            facts.append('The sender %s broadcasts your network name %s but is NOT one of your trusted radios.' % (_short(src), net))
++        else:
++            fam = _family(src)
++            mine = [b for b, x in aps.items() if b != src and isinstance(x, dict)
++                    and _trust_state(b, x.get('ssid') or '', settings, learned) in ('manual', 'learned', 'same_ap')]
++            sibling = next((b for b in mine if _family(b) == fam), None)
++            likely = None if sibling else next((b for b in mine if _likely_sibling(b, src)), None)
++            if sibling:
++                facts.append('The sender %s (%s) is another radio of the SAME physical access point as your trusted '
++                             'radio %s (%s), so it is your own AP hardware.' % (_short(src), net, _short(sibling),
++                                                                                aps[sibling].get('ssid') or 'hidden'))
++            elif likely:
++                facts.append('The sender %s (%s) is very likely an extra network on the SAME physical access point as '
++                             'your trusted radio %s (%s): its address differs only in the way access points vary it '
++                             'for additional networks. Treat it as your own AP hardware.'
++                             % (_short(src), net, _short(likely), aps[likely].get('ssid') or 'hidden'))
++            else:
++                facts.append('The sender %s is a nearby access point radio (%s) that is not one of yours.' % (_short(src), net))
++    elif isinstance(src, str) and len(src) == 17:
++        facts.append('The sender %s is not a known access point (it could be a device, or something spoofing an address).' % _short(src))
++    if src and src == bssid:
++        facts.append('The frames were sent as the access point itself to devices connected to it.')
++    if det == 'deauth_broadcast':
++        facts.append('The frames were broadcast to every device at once, the classic attack pattern.')
++    elif det == 'deauth_flood':
++        facts.append('The frames were addressed to individual devices (%s of them), not broadcast.' % (f.get('targets') or 'several'))
++    if isinstance(f.get('reasons'), dict):
++        facts.append('Reason codes: %s.' % '; '.join('%s x%s' % (_reason(k), n) for k, n in f['reasons'].items()))
++    elif f.get('reason') is not None:
++        facts.append('Reason code: %s.' % _reason(f['reason']))
++    ap = aps.get(bssid) or aps.get(src) or {}
++    # Signal check: deauths "from" an AP that arrive about as strongly as that
++    # AP's own beacons most likely came from it; a forger elsewhere usually
++    # differs a lot. One beacon sample is noisy, hence the wide margins.
++    beacon = (aps.get(src) or {}).get('rssi') if isinstance(aps.get(src), dict) else None
++    frame = f.get('rssi')
++    if isinstance(beacon, (int, float)) and isinstance(frame, (int, float)):
++        diff = abs(frame - beacon)
++        if diff <= 6:
++            facts.append('Signal check: the deauths arrived at %d dBm and this AP\'s own beacons at %d dBm. '
++                         'That close a match is consistent with the AP itself sending them, not a forger elsewhere.'
++                         % (frame, beacon))
++        elif diff >= 12:
++            facts.append('Signal check: the deauths arrived at %d dBm but this AP\'s own beacons at %d dBm, '
++                         '%d dB apart. That suggests a DIFFERENT transmitter using the AP\'s address (possible forgery).'
++                         % (frame, beacon, diff))
++        else:
++            facts.append('Signal check: the deauths arrived at %d dBm and this AP\'s beacons at %d dBm; '
++                         'a %d dB gap is inconclusive.' % (frame, beacon, diff))
++    pmf = ap.get('pmf') if isinstance(ap, dict) else None
++    if pmf == 2:
++        facts.append('PMF is REQUIRED on this network, so forged deauths are ignored by its devices.')
++    elif pmf == 1:
++        facts.append('PMF is optional on this network: devices using PMF ignore forged deauths, others do not.')
++    elif pmf == 0:
++        facts.append('PMF is off on this network, so any device can be disconnected by forged deauths.')
++    back = 0
++    for m in hit:
++        evs = (tl.get(m) or {}).get('events') or []
++        if any(isinstance(e, dict) and e.get('kind') in ('join', 'roam') and ts < (e.get('ts') or 0) <= ts + 600
++               for e in evs):
++            back += 1
++    if hit:
++        facts.append('%d affected device(s) appear in the timeline; %d of them rejoined within 10 minutes.' % (len(hit), back))
++    if related:
++        facts.append('%d other finding(s) involved the same radio within a day.' % len(related))
++    if not status.get('focus_channels'):
++        facts.append('The sensor was hopping channels, so it saw only part of the traffic.')
++    return facts
++
++
 +def snapshot(now=None):
 +    """Everything the Heimdallr Nodes view shows, from the bridge's files."""
 +    now = time.time() if now is None else now
@@ -437,7 +1110,7 @@ index 7b1553c..9c83376 100755
  
  # Directories globbed for `*.jsonl`; the basename becomes the source name. This is
 diff --git a/web/index_modern.html b/web/index_modern.html
-index 84fcb81..5515d3c 100644
+index 84fcb81..981e9d8 100644
 --- a/web/index_modern.html
 +++ b/web/index_modern.html
 @@ -4441,6 +4441,7 @@
@@ -448,7 +1121,7 @@ index 84fcb81..5515d3c 100644
                  </div>
              </div>
  
-@@ -4819,6 +4820,137 @@
+@@ -4819,6 +4820,150 @@
                  </div>
              </div><!-- /mesh-view-cyd -->
  
@@ -469,11 +1142,24 @@ index 84fcb81..5515d3c 100644
 +                        <button id="heimdallr-nav-timeline" onclick="showHeimdallrPane('timeline')" class="px-3 py-1.5 rounded-lg text-sm bg-slate-700 text-gray-300 hover:text-white transition-colors">Timeline</button>
 +                        <button id="heimdallr-nav-settings" onclick="showHeimdallrPane('settings')" class="px-3 py-1.5 rounded-lg text-sm bg-slate-700 text-gray-300 hover:text-white transition-colors">Settings<span id="heimdallr-badge-settings" class="hidden ml-1.5 text-xs bg-red-500 text-white font-bold px-1.5 rounded-full">0</span></button>
 +                    </div>
-+                    <p class="text-sm text-gray-400 mb-4">Passive deauth/disassoc sensors (Seeed XIAO ESP32-C5, 2.4 and 5&nbsp;GHz) cabled to this Pi over USB. Each reports every deauth with its sender, target, reason and signal, learns nearby APs from their beacons, and records which devices support PMF as they join. The Heimdallr bridge service names devices from Ragnar's own data and sends findings to Watchtower. Read-only here; it never transmits.</p>
++                    <p class="text-sm text-gray-400 mb-4">Passive deauth/disassoc sensors (Seeed XIAO ESP32-C5, 2.4 and 5&nbsp;GHz) cabled to this Pi over USB. Each reports every deauth with its sender, target, reason and signal, learns nearby APs from their beacons, and records which devices support PMF as they join. The Heimdallr bridge service names devices from Ragnar's own data and sends findings to Watchtower. Passive: it never transmits.</p>
 +                    <div id="heimdallr-nodes-list" class="bg-slate-800/40 border border-slate-700 rounded-lg divide-y divide-slate-700/50"><p class="text-gray-500 text-sm p-4">Loading…</p></div>
 +                </div>
 +
 +                <div class="glass rounded-xl p-6">
++                    <!-- AI explanation of a finding or a device (shown on demand) -->
++                    <div id="heimdallr-ai-panel" class="hidden rounded-xl p-4 mb-4 border border-purple-500/30 bg-slate-900/40">
++                        <div class="flex items-center justify-between gap-2 mb-2">
++                            <h4 class="text-sm font-semibold text-purple-300 flex items-center gap-2 min-w-0">
++                                <svg class="w-4 h-4 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9.663 17h4.673M12 3v1m6.364 1.636l-.707.707M21 12h-1M4 12H3m3.343-5.657l-.707-.707m2.828 9.9a5 5 0 117.072 0l-.548.547A3.374 3.374 0 0014 18.469V19a2 2 0 11-4 0v-.531c0-.895-.356-1.754-.988-2.386l-.548-.547z"/></svg>
++                                <span id="heimdallr-ai-title" class="truncate">AI explanation</span>
++                            </h4>
++                            <button onclick="document.getElementById('heimdallr-ai-panel').classList.add('hidden')" class="text-gray-500 hover:text-white text-sm px-2" title="Close">✕</button>
++                        </div>
++                        <div id="heimdallr-ai-content" class="text-sm text-gray-300 leading-relaxed"></div>
++                        <p id="heimdallr-ai-note" class="text-[10px] text-gray-600 mt-2">From the evidence Heimdallr recorded; MAC addresses are shortened before they reach the AI. Advisory only: Heimdallr's own rules decide what alerts.</p>
++                    </div>
++
 +                    <div id="heimdallr-pane-findings">
 +                        <h4 class="font-semibold mb-2">Recent findings <span class="text-xs text-gray-500 font-normal">— also in Watchtower</span></h4>
 +                        <div id="heimdallr-findings" class="bg-slate-800/40 border border-slate-700 rounded-lg divide-y divide-slate-700/50"><p class="text-gray-500 text-sm p-4">None yet.</p></div>
@@ -586,17 +1272,17 @@ index 84fcb81..5515d3c 100644
              <!-- File Transfer view -->
              <div id="mesh-view-transfer" class="hidden">
                  <div class="glass rounded-xl p-6">
-@@ -10218,7 +10350,7 @@
+@@ -10218,7 +10363,7 @@
      <!-- JavaScript -->
      <script src="/web/scripts/skyview.js?v=20260822-mobile-opacity"></script>
      <script src="/web/scripts/skyview_vr.js?v=20260822-rich-info-panel"></script>
 -    <script src="/web/scripts/ragnar_modern.js?v=20261125-http-watch-v7"></script>
-+    <script src="/web/scripts/ragnar_modern.js?v=20261125-heimdallr-nodes-7"></script>
++    <script src="/web/scripts/ragnar_modern.js?v=20261125-heimdallr-nodes-9"></script>
  
  
  
 diff --git a/web/scripts/ragnar_modern.js b/web/scripts/ragnar_modern.js
-index 192c4e8..791def4 100644
+index 192c4e8..d6039fc 100644
 --- a/web/scripts/ragnar_modern.js
 +++ b/web/scripts/ragnar_modern.js
 @@ -28977,8 +28977,8 @@ let _xferPollTimer = null;
@@ -610,7 +1296,7 @@ index 192c4e8..791def4 100644
      Object.entries(views).forEach(([k, id]) => document.getElementById(id)?.classList.toggle('hidden', k !== view));
      Object.entries(navs).forEach(([k, id]) => {
          const el = document.getElementById(id);
-@@ -28993,6 +28993,426 @@ function showMeshView(view) {
+@@ -28993,6 +28993,470 @@ function showMeshView(view) {
      else _xferStopPolling();
      if (view === 'share') loadMeshShare();
      if (view === 'cyd') { loadCydNodes(); loadCydTokens(); }
@@ -642,6 +1328,11 @@ index 192c4e8..791def4 100644
 +function showHeimdallrPane(pane, quiet) {
 +    const panes = ['findings', 'aps', 'pmf', 'timeline', 'settings'];
 +    if (!panes.includes(pane)) pane = 'findings';
++    if (pane !== _heimdallrPane) {
++        // An explanation belongs to the section it was asked from.
++        document.getElementById('heimdallr-ai-panel')?.classList.add('hidden');
++        _heimdallrAiSeq++;
++    }
 +    _heimdallrPane = pane;
 +    try { localStorage.setItem('heimdallrPane', pane); } catch (e) { /* storage off */ }
 +    panes.forEach(p => {
@@ -750,12 +1441,16 @@ index 192c4e8..791def4 100644
 +    box.innerHTML = list.map(f => {
 +        const when = f.ts ? new Date(f.ts * 1000).toLocaleString() : '';
 +        const sev = String(f.severity || 'info');
++        const explain = (_heimdallrData || {}).ai_enabled && f.ts && f.detector
++            ? `<button data-ts="${escapeAttr(f.ts)}" data-detector="${escapeAttr(f.detector)}" onclick="heimdallrExplain({kind:'finding', ts:Number(this.dataset.ts), detector:this.dataset.detector}, this)" class="ml-auto flex-shrink-0 text-xs text-purple-300 hover:text-white border border-purple-500/40 hover:bg-purple-600 rounded px-2 py-0.5" title="Ask Ragnar's AI what this finding means">Explain</button>`
++            : '';
 +        return `<div class="flex items-start gap-3 p-3">
 +            <span class="text-xs px-1.5 py-0.5 rounded ${sevCls[sev] || 'bg-slate-600'} text-white uppercase flex-shrink-0">${escapeHtml(sev)}</span>
 +            <div class="min-w-0">
 +                <div class="text-sm break-words">${escapeHtml(f.summary || '')}</div>
 +                <div class="text-xs text-gray-500">${escapeHtml(when)}${f.detector ? ' · ' + escapeHtml(f.detector) : ''}</div>
 +            </div>
++            ${explain}
 +        </div>`;
 +    }).join('');
 +}
@@ -780,7 +1475,7 @@ index 192c4e8..791def4 100644
 +
 +function _heimdallrTrustCell(a) {
 +    const btn = (label, action, cls) =>
-+        `<button onclick="heimdallrTrust('${escapeAttr(a.bssid)}', '${action}')" class="ml-1.5 text-xs px-1.5 py-0.5 rounded ${cls}">${label}</button>`;
++        `<button data-bssid="${escapeAttr(a.bssid)}" data-action="${action}" onclick="heimdallrTrust(this.dataset.bssid, this.dataset.action)" class="ml-1.5 text-xs px-1.5 py-0.5 rounded ${cls}">${label}</button>`;
 +    switch (a.trust) {
 +        case 'manual':   return `<span class="text-green-400">yours</span> <span class="text-xs text-gray-500">trusted by you</span>${btn('Untrust', 'untrust', 'bg-slate-700 hover:bg-red-700 text-white')}`;
 +        case 'learned':  return `<span class="text-green-400">yours</span>${btn('Untrust', 'untrust', 'bg-slate-700 hover:bg-red-700 text-white')}`;
@@ -834,6 +1529,38 @@ index 192c4e8..791def4 100644
 +    </tr>`).join('');
 +}
 +
++// -- AI explanation (Ragnar's own AI service: OpenAI or a self-hosted model) ------
++
++let _heimdallrAiSeq = 0;   // bumped on section change, so a late answer isn't shown elsewhere
++
++async function heimdallrExplain(req, btn) {
++    const seq = ++_heimdallrAiSeq;
++    const panel = document.getElementById('heimdallr-ai-panel');
++    const content = document.getElementById('heimdallr-ai-content');
++    const title = document.getElementById('heimdallr-ai-title');
++    if (!panel || !content) return;
++    panel.classList.remove('hidden');
++    if (title) title.textContent = req.kind === 'device' ? 'AI explanation: this device' : 'AI explanation: this finding';
++    content.innerHTML = '<span class="text-gray-400">Reading the evidence… a local model can take a minute.</span>';
++    panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
++    if (btn) btn.disabled = true;
++    try {
++        const resp = await fetch('/api/ai/heimdallr-explain', {
++            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(req)
++        });
++        const d = await resp.json();
++        if (seq !== _heimdallrAiSeq) return;      // user moved on to another section or question
++        if (d.enabled === false) { content.innerHTML = '<span class="text-amber-400">' + escapeHtml(d.message || 'AI is not enabled.') + '</span>'; return; }
++        if (d.error) { content.innerHTML = '<span class="text-red-400">⚠ ' + escapeHtml(d.error) + '</span>'; return; }
++        if (!d.analysis) { content.innerHTML = '<span class="text-amber-400">' + escapeHtml(d.message || 'No analysis returned.') + '</span>'; return; }
++        content.innerHTML = (typeof formatAIText === 'function') ? formatAIText(d.analysis) : escapeHtml(d.analysis);
++    } catch (e) {
++        content.innerHTML = '<span class="text-red-400">AI explanation failed.</span>';
++    } finally {
++        if (btn) btn.disabled = false;
++    }
++}
++
 +// -- Timeline: per-device join / roam / disconnect history -----------------------
 +
 +let _heimdallrTl = { devices: [], total: 0 };
@@ -885,7 +1612,7 @@ index 192c4e8..791def4 100644
 +        const sel = d.mac === _heimdallrTlMac ? 'bg-slate-700/60' : 'hover:bg-slate-700/30';
 +        const ago = d.last_ts ? _cydAgo(Math.max(0, Math.round(now - d.last_ts))) : '';
 +        const kicks = d.kicks ? ` · <span class="text-red-400">${escapeHtml(String(d.kicks))} kicked</span>` : '';
-+        return `<button type="button" onclick="heimdallrPickDevice('${escapeAttr(d.mac)}')" class="block w-full text-left px-3 py-2 ${sel}">
++        return `<button type="button" data-mac="${escapeAttr(d.mac)}" onclick="heimdallrPickDevice(this.dataset.mac)" class="block w-full text-left px-3 py-2 ${sel}">
 +            <div class="text-sm truncate">${d.name ? escapeHtml(d.name) : '<span class="text-gray-500 italic">unnamed</span>'} <span class="font-mono text-xs text-gray-500">${escapeHtml(d.mac)}</span></div>
 +            <div class="text-xs text-gray-500"><span class="${cls}">${escapeHtml(txt)}</span> ${escapeHtml(ago)}${d.ssid ? ' · ' + escapeHtml(d.ssid) : ''}${kicks}</div>
 +        </button>`;
@@ -901,7 +1628,10 @@ index 192c4e8..791def4 100644
 +        box.innerHTML = '';
 +        return;
 +    }
-+    head.innerHTML = `${d.name ? escapeHtml(d.name) : '<span class="italic">unnamed device</span>'} <span class="font-mono text-xs text-gray-500">${escapeHtml(d.mac)}</span>`;
++    const explain = (_heimdallrData || {}).ai_enabled
++        ? `<button data-mac="${escapeAttr(d.mac)}" onclick="heimdallrExplain({kind:'device', mac:this.dataset.mac}, this)" class="ml-2 text-xs text-purple-300 hover:text-white border border-purple-500/40 hover:bg-purple-600 rounded px-2 py-0.5" title="Ask Ragnar's AI what happened to this device">Explain with AI</button>`
++        : '';
++    head.innerHTML = `${d.name ? escapeHtml(d.name) : '<span class="italic">unnamed device</span>'} <span class="font-mono text-xs text-gray-500">${escapeHtml(d.mac)}</span>${explain}`;
 +    const ev = d.events || [];
 +    if (!ev.length) { box.innerHTML = '<p class="text-gray-500 text-sm p-3">No events.</p>'; return; }
 +    box.innerHTML = ev.map(e => {
@@ -1038,7 +1768,7 @@ index 192c4e8..791def4 100644
  
  // ── CYD hybrid nodes ─────────────────────────────────────────────────────────
 diff --git a/webapp_modern.py b/webapp_modern.py
-index 1d8aa1c..3f8b7be 100755
+index 1d8aa1c..44f6e74 100755
 --- a/webapp_modern.py
 +++ b/webapp_modern.py
 @@ -64,6 +64,7 @@ import cyd_node
@@ -1049,7 +1779,7 @@ index 1d8aa1c..3f8b7be 100755
  import meshtastic_node
  from safe_vault import SafeVault, SafeError, SafeLockedError
  from wifi_interfaces import gather_wifi_interfaces, gather_ethernet_interfaces, is_ethernet_available, get_active_ethernet_interface
-@@ -3708,6 +3709,35 @@ def cyd_nodes():
+@@ -3708,6 +3709,37 @@ def cyd_nodes():
                      'serial': _cyd_bridge.status()})
  
  
@@ -1058,7 +1788,9 @@ index 1d8aa1c..3f8b7be 100755
 +    """Heimdallr sensor nodes (session-gated, read-only): the bridge's status,
 +    learned AP radios and recent findings, read from the files the bridge
 +    service writes. Empty when Heimdallr isn't installed."""
-+    return jsonify({'success': True, **heimdallr_view.snapshot()})
++    ai_service = getattr(shared_data, 'ai_service', None)
++    ai_enabled = bool(ai_service and ai_service.is_enabled())
++    return jsonify({'success': True, 'ai_enabled': ai_enabled, **heimdallr_view.snapshot()})
 +
 +
 +@app.route('/api/heimdallr/timeline', methods=['GET'])
@@ -1085,3 +1817,84 @@ index 1d8aa1c..3f8b7be 100755
  @app.route('/api/cyd/serial/toggle', methods=['POST'])
  def cyd_serial_toggle():
      """Enable/disable the USB-serial bridge (persisted in config)."""
+@@ -31788,6 +31820,38 @@ def ai_wifidef_analyze():
+         return jsonify({'error': str(e)}), 500
+ 
+ 
++@app.route('/api/ai/heimdallr-explain', methods=['POST'])
++def ai_heimdallr_explain():
++    """AI explanation of one Heimdallr finding or one device's history, from the
++    evidence the Heimdallr bridge recorded. Body: `{"kind": "finding", "ts": ...,
++    "detector": "..."}` or `{"kind": "device", "mac": "..."}`. MAC addresses are
++    shortened before they reach the model. Advisory only."""
++    try:
++        ai_service = getattr(shared_data, 'ai_service', None)
++        if not ai_service or not ai_service.is_enabled():
++            return jsonify({'enabled': False,
++                            'message': 'AI service is not enabled. Configure an OpenAI API token or a self-hosted model in the Config tab.'})
++        body = request.get_json(silent=True) or {}
++        kind = 'device' if body.get('kind') == 'device' else 'finding'
++        context = heimdallr_view.ai_context(kind, ts=body.get('ts'), detector=body.get('detector'),
++                                            mac=body.get('mac'))
++        if not context:
++            return jsonify({'enabled': True, 'analysis': None,
++                            'message': 'That finding or device is no longer in Heimdallr\'s records.'})
++        analysis = ai_service.analyze_heimdallr(context)
++        if not analysis:
++            return jsonify({'enabled': True, 'analysis': None,
++                            'message': "The AI didn't answer in time or sent back nothing. A busy or slow "
++                                       "self-hosted model is the usual cause: try again in a minute. "
++                                       "Details: journalctl -u ragnar | grep 'AI call failed'"})
++        return jsonify({'enabled': True, 'analysis': analysis,
++                        'devices': len(context.get('timelines') or []),
++                        'related': len(context.get('related_findings') or [])})
++    except Exception as e:
++        logger.error(f"Error in AI Heimdallr explanation: {e}")
++        return jsonify({'error': str(e)}), 500
++
++
+ @app.route('/api/ai/network-summary')
+ def get_ai_network_summary():
+     """Get AI-generated network security summary"""
+@@ -32010,6 +32074,8 @@ _CHAT_TOOL_ROUTES = {
+     'get_incidents':            ('GET',  '/api/net/incidents'),
+     'get_scan_status':          ('GET',  '/api/scan/status'),
+     'get_wifi_status':          ('GET',  '/api/wifi/scan-control'),
++    'get_heimdallr':            ('GET',  '/api/heimdallr/nodes'),
++    'get_heimdallr_device':     ('GET',  '/api/heimdallr/timeline'),
+     'run_network_scan':         ('GET',  '/api/scan/combined-network'),
+     'start_vulnerability_scan': ('POST', '/api/manual/scan/vulnerability'),
+     'deep_scan_host':           ('POST', '/api/scan/deep'),
+@@ -32093,6 +32159,32 @@ def _chat_dispatch(tool, args, cookie):
+             return {'ok': False, 'error': str(exc)}
+     method, path = route
+     body = {}
++    if tool == 'get_heimdallr_device':
++        # The model names a device ("the gate controller", a MAC); resolve it
++        # against the timeline's device list, then fetch that one device.
++        try:
++            wanted = str((args or {}).get('device', '')).strip().lower()
++            status, listing = _chat_self_call('GET', path, cookie)
++            devices = (listing or {}).get('devices') or [] if isinstance(listing, dict) else []
++            match = None
++            if wanted:
++                for d in devices:
++                    if wanted in (d.get('mac') or '') or wanted.replace('-', ':') in (d.get('mac') or ''):
++                        match = d
++                        break
++                if match is None:
++                    for d in devices:
++                        if wanted in str(d.get('name') or '').lower():
++                            match = d
++                            break
++            if match is not None:
++                from urllib.parse import quote
++                status, listing = _chat_self_call('GET', path + '?mac=' + quote(str(match['mac'])), cookie)
++            return {'ok': 200 <= status < 300, 'status': status,
++                    'data': _chat_compact(tool, listing if match is not None else {'devices': devices}, args)}
++        except Exception as exc:
++            logger.error(f"[ai-chat] dispatch {tool} failed: {exc}")
++            return {'ok': False, 'error': str(exc)}
+     if tool == 'deep_scan_host':
+         ip = str((args or {}).get('ip', '')).strip()
+         if not ip:
