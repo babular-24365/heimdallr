@@ -4,7 +4,7 @@
 
 It modifies Ragnar's own source, so it is under **Ragnar's licence**, not this repository's MIT licence, and it is an unofficial proposal, not official Ragnar. See [NOTICE.md](NOTICE.md).
 
-**Made against:** Ragnar `08b5c7d2` (main, "Merge pull request #1113 … http-watch-v7"). Hold Ragnar updates while this is applied.
+**Made against:** Ragnar `b983b12` (main, 2026-11-25, "Merge pull request #1098 … zap-remote-offload"). It also applies unchanged to the earlier `08b5c7d2`: the commits in between don't touch any file the patch changes. On a newer Ragnar, `git apply --check` tells you whether it still fits.
 
 ## What it changes
 
@@ -107,13 +107,29 @@ sudo systemctl restart ragnar
 
 ## Before updating Ragnar
 
-Undo the patch first, then update. Afterwards, `git apply --check ~/heimdallr-nodes.patch` shows whether it still applies; if not, it needs regenerating against the new version.
+Undo the patch first, update with Ragnar's own updater, then put the patch back. Ragnar's updater expects its files unmodified, and it also takes care of anything an update needs beyond the code.
+
+```bash
+cd /home/ragnar/Ragnar
+git apply -R ~/heimdallr-nodes.patch            # 1. undo
+```
+
+2. In Ragnar's web UI, run the update and let the service restart.
+
+```bash
+git log --oneline -1                            # 3. the version you're now on
+git apply --check ~/heimdallr-nodes.patch       # 4. must print nothing
+git apply ~/heimdallr-nodes.patch
+sudo systemctl restart ragnar
+```
+
+Then reload the web UI with Ctrl+F5. If `git apply --check` complains, the update changed a file the patch touches: leave the patch off (Ragnar runs fine without it; the bridge keeps working) until the patch is regenerated against the new version.
 
 ## Regenerating the patch
 
-The working copy is `D:\ClaudeProjects\Ragnar`, branch `feat/heimdallr-nodes` from `08b5c7d2`:
+The working copy is `D:\ClaudeProjects\Ragnar`, branch `feat/heimdallr-nodes`, now at `b983b12` with the changes uncommitted on top:
 
 ```bash
-git add -N heimdallr_view.py
-git diff 08b5c7d2 > ../ragnar-heimdall/ragnar/heimdallr-nodes.patch
+git add -N heimdallr_view.py docs/heimdallr.md
+git diff b983b12 > ../ragnar-heimdall/ragnar/heimdallr-nodes.patch
 ```

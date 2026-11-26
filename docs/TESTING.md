@@ -25,7 +25,7 @@ alerts are right, and where the instructions are unclear.
 |---|---|
 | **Seeed XIAO ESP32-C5** | The only supported sensor for now. |
 | **USB-C data cable** | Charge-only cables are a common cause of "not found". |
-| **Raspberry Pi running Ragnar** | Ragnar at commit **`08b5c7d2`**, the version the patch is made against (see 3). |
+| **Raspberry Pi running Ragnar** | Ragnar at commit **`b983b12`** (or `08b5c7d2`), the versions the patch is checked against (see 3). |
 | A Windows, macOS or Linux computer with Chrome or Edge | For flashing the firmware from the browser. |
 | **Optional:** an Android phone | For the evil-twin test (5). iPhones can't rename their hotspot freely. |
 | **Optional:** Ragnar's AI turned on | OpenAI or a self-hosted model, for section 9. |
@@ -65,9 +65,9 @@ cd ~/bridge && sudo bash install.sh
 
 ## 3. Apply the Ragnar patch (10 min)
 
-The patch only applies to Ragnar **`08b5c7d2`**. If your Ragnar is newer, test
-on a copy checked out at that commit, or tell us your version and skip to 4
-with what works.
+The patch is checked against Ragnar **`b983b12`** (and the earlier `08b5c7d2`).
+If your Ragnar is newer and `git apply --check` complains, tell us your
+version and skip to 4 with what works.
 
 ```bash
 cd /home/ragnar/Ragnar
@@ -182,7 +182,7 @@ address, network name, IP address and hostname with a placeholder first.**
 ```text
 Setup
   Pi model / OS:            e.g. Pi 4B, Raspberry Pi OS Bookworm 64-bit
-  Ragnar version:           08b5c7d2 (or yours)
+  Ragnar version:           b983b12 (or yours)
   Other USB devices:        e.g. CYD, GPS dongle, none
   AI provider / model:      e.g. Ollama qwen2.5:3b on a GPU box, none
   Network:                  e.g. 3 APs, mesh, WPA2, PMF optional
