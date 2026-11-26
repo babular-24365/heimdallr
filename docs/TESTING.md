@@ -176,32 +176,34 @@ cd ~/bridge && sudo bash install.sh uninstall
 
 ## Reporting
 
-Please send one report per setup, using this template. **Replace every MAC
-address, network name, IP address and hostname with a placeholder first.**
+One report per setup, filed in the repository as an issue: **New issue → Test
+report**. The form asks for:
 
-```text
-Setup
-  Pi model / OS:            e.g. Pi 4B, Raspberry Pi OS Bookworm 64-bit
-  Ragnar version:           b983b12 (or yours)
-  Other USB devices:        e.g. CYD, GPS dongle, none
-  AI provider / model:      e.g. Ollama qwen2.5:3b on a GPU box, none
-  Network:                  e.g. 3 APs, mesh, WPA2, PMF optional
+1. **The setup report.** On the Pi, run this and paste the whole output:
 
-Results
-  1.1 pass   1.2 pass
-  2.1 pass   2.2 pass ...      (fail / skipped + one line why)
+   ```bash
+   cd ~/bridge && python3 -m heimdallr_bridge --report
+   ```
 
-High findings in 24 h (section 8)
-  - deauth_flood at 14:02, sender "my AP-2": I think it was band steering
+   It lists versions, settings and counts only (firmware, Ragnar version,
+   USB devices, how many APs, devices and findings), never a MAC address,
+   network name, IP address or device name, so it's safe to paste as it is.
+2. **The checks that failed or were skipped**, one line each, e.g.
+   `2.5 fail: took about 40 s to reconnect`. Anything you don't list counts as
+   passed.
+3. **Your judgement of each high finding** from the 24-hour run (section 8),
+   using placeholders like "my AP-2".
+4. **The AI provider and model**, if you tried section 9, and anything in
+   this plan that was confusing.
 
-AI answers (section 9)
-  - 9.1 right, 25 s
-  - 9.3 partly right: suggested requiring PMF despite 1 device at risk
+For something broken, use **New issue → Bug report** instead. It asks for the
+same report with the bridge log added:
 
-Anything confusing in this plan or the READMEs
-  - ...
+```bash
+cd ~/bridge && sudo python3 -m heimdallr_bridge --report --with-log
 ```
 
-If something fails, add the last 50 lines of
-`journalctl -u heimdallr-bridge --no-pager` (sanitized). Please don't send
-the files in `/var/lib/heimdallr/`: they list the devices on your network.
+The log part replaces MAC addresses, IPs and every network and device name
+Heimdallr or Ragnar knows with `MAC-1`, `IP-1`, `NAME-1` and so on. That
+masking is best-effort, so **read it before posting**. Please never send the
+files in `/var/lib/heimdallr/`: they list the devices on your network.

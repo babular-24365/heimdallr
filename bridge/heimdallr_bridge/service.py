@@ -562,6 +562,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--self-test", action="store_true", help="check the alert rules and exit")
     ap.add_argument("--test-finding", action="store_true",
                     help="write one medium test finding to the Watchtower log and exit (not paged by default)")
+    ap.add_argument("--report", action="store_true",
+                    help="print a privacy-safe setup report (versions, settings, counts) and exit")
+    ap.add_argument("--with-log", action="store_true",
+                    help="with --report: add the bridge log with MACs, IPs and known names masked")
     ap.add_argument("-v", "--verbose", action="store_true")
     args = ap.parse_args(argv)
 
@@ -571,6 +575,13 @@ def main(argv: Optional[List[str]] = None) -> int:
         return self_test()
 
     cfg = load_config(args.config, required=args.config != DEFAULT_CONFIG_PATH)
+    if args.report:
+        from . import report
+        directory = None
+        if args.with_log:
+            directory = DeviceDirectory(cfg["ragnar_dir"], known=cfg.get("known"))
+            directory.refresh(force=True)
+        return report.main(cfg, with_log=args.with_log, directory=directory)
     if args.test_finding:
         return write_test_finding(cfg)
     if args.port:

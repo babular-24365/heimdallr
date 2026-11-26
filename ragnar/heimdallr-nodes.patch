@@ -561,10 +561,10 @@ index 0000000..c3ec5ed
 +three bytes before they reach the AI.
 diff --git a/heimdallr_view.py b/heimdallr_view.py
 new file mode 100644
-index 0000000..bd140ce
+index 0000000..2d2d440
 --- /dev/null
 +++ b/heimdallr_view.py
-@@ -0,0 +1,920 @@
+@@ -0,0 +1,924 @@
 +#!/usr/bin/env python3
 +"""heimdallr_view.py — read-only view of Heimdallr sensor nodes for the Mesh tab.
 +
@@ -591,6 +591,9 @@ index 0000000..bd140ce
 +import os
 +import re
 +import time
++
++# Version of this Heimdallr patch to Ragnar (heimdallr_bridge --report reads it).
++VERSION = '0.5.0'
 +
 +STATUS_PATH = '/var/lib/heimdallr/status.json'
 +APS_PATH = '/var/lib/heimdallr/aps.json'
@@ -1473,6 +1476,7 @@ index 0000000..bd140ce
 +
 +    return {
 +        'installed': installed,
++        'patch_version': VERSION,
 +        'settings': settings,
 +        'settings_writable': os.access(os.path.dirname(CONFIG_PATH) or '.', os.W_OK),
 +        'networks_heard': networks_heard,

@@ -59,7 +59,11 @@ python3 -m heimdallr_bridge --stdout                       # live: print finding
 python3 -m heimdallr_bridge --stdout --profile troubleshoot
 python3 -m heimdallr_bridge --replay capture.log --stdout  # run a saved capture through it
 sudo python3 -m heimdallr_bridge --test-finding            # check findings reach Watchtower
+python3 -m heimdallr_bridge --report                       # setup report: versions, settings, counts
+sudo python3 -m heimdallr_bridge --report --with-log       # plus the bridge log, addresses and names masked
 ```
+
+`--report` prints a setup report for testers and bug reports: versions (bridge, firmware, Ragnar, OS), USB serial devices (vendor/product IDs and names, never serial numbers), settings, and counts of APs, devices, timeline events and findings. It contains no MAC address, network name, IP address or device name, so it's safe to share as it is. `--with-log` adds the last 50 lines of the bridge's journal with MACs, IPs and every network and device name Heimdallr or Ragnar knows replaced by `MAC-n`, `IP-n`, `NAME-n`; that part is best-effort, so read it before sharing.
 
 `--test-finding` appends one `medium` finding ("Heimdallr test finding: …") to the Watchtower log. Within Watchtower's poll interval (30 s by default) it should appear under **Network → Watchtower** and on the **Dashboard**. It's below Watchtower's default paging level (`high`), so it won't page. Clear it from Watchtower afterwards if you like.
 
@@ -214,6 +218,7 @@ The bridge service tests cover:
 - your networks: learning, same-AP radios, evil twins and repeats, PMF mismatches, clones and downgrades, Trust and Untrust, removal, persistence, live config reload, channel focus and restore
 - PMF readiness: the four states, joins and roams, naming, saving and forgetting, and the report
 - device timeline: joins, roams, kicks and leaves, merging repeats, skipping broadcasts, naming, limits, persistence and expiry
+- the setup report: versions, settings and counts, no identifying data, USB devices without serial numbers, and log masking
 - learned APs: new and changed radios, hidden networks, saving, forgetting, naming, and `known` taking priority
 - the alert profiles, thresholds, windows, repeats and escalation, `watch` and `ignore`
 - the Watchtower finding format

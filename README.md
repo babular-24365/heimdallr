@@ -10,6 +10,7 @@ A passive 2.4/5 GHz Wi-Fi sensor kit for [Ragnar](https://github.com/PierreGode/
 | [docs/DESIGN.md](docs/DESIGN.md) | Design and Ragnar integration notes |
 | [flasher/](flasher/) | Web flasher: install the firmware from Chrome or Edge, no ESP-IDF needed |
 | [docs/TESTING.md](docs/TESTING.md) | Test plan for outside testers |
+| [CHANGELOG.md](CHANGELOG.md) | What each version of the firmware, bridge and Ragnar patch brought |
 
 To set up the build environment on Windows, install ESP-IDF v5.5.6 with Espressif's EIM, then dot-source `tools\idf-env.ps1` (see [firmware/README.md](firmware/README.md)).
 

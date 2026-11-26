@@ -1,0 +1,68 @@
+# Changelog
+
+Heimdallr has three parts with their own versions: the **firmware** (on the
+XIAO ESP32-C5), the **bridge** (the Pi service) and the **Ragnar patch** (the
+Heimdallr Nodes tab and AI features). `python3 -m heimdallr_bridge --report`
+shows all three.
+
+Bridge versions before 0.5.0 are reconstructed from the history: the bridge
+itself reported `0.1.0` until 0.5.0, so a report saying `0.1.0` means "older
+than 0.5.0". Ragnar patches before 0.5.0 show as "applied (before 0.5.0)".
+
+## Bridge 0.5.0, Ragnar patch 0.5.0 (2026-11-25)
+
+- `--report`: a privacy-safe setup report for testers (versions, settings,
+  counts; no MAC addresses, network names, IPs or device names), with
+  `--with-log` adding the bridge log with those masked.
+- GitHub issue forms for test reports and bugs, a test plan
+  ([docs/TESTING.md](docs/TESTING.md)) and a web flasher ([flasher/](flasher/)).
+- The Ragnar patch carries a version (`heimdallr_view.VERSION`) and is checked
+  against Ragnar `b983b12`.
+- MIT licence for Heimdallr's own code; the Ragnar patch stays under Ragnar's.
+
+## Ragnar patch: AI features (2026-11-25)
+
+Works with OpenAI or a self-hosted model, the way Ragnar's own AI features do.
+
+- **Explain** on findings and **Explain with AI** on a device's timeline, built
+  on key facts worked out in code: who sent the frames and whether that radio
+  is yours, reason codes with their meanings, PMF, devices that rejoined, and a
+  signal check of the deauths against the AP's own beacons.
+- **Plan with AI** in PMF Readiness: a rollout plan for requiring PMF on one
+  network.
+- Chat assistant tools `get_heimdallr` and `get_heimdallr_device`.
+- A **Wi-Fi sensor** section in the Dashboard's *Passive Monitoring & Wi-Fi
+  Defense* card, and a **Heimdallr sensor** section in Wi-Fi Defense's
+  Analyze with AI.
+- MAC addresses reach the model shortened, and device names without IPs.
+
+## Bridge 0.4.0 (2026-11-25)
+
+- **Your networks:** radios broadcasting them are learned as trusted; anything
+  else using their names raises a high **evil twin** finding; Trust/Untrust.
+- **Clones and downgrades** of your own AP radios (settings flipping back and
+  forth, weaker security or PMF).
+- **Device timeline:** joins, roams and disconnects per device, with reasons.
+- Optional **channel focus** on your networks' channels; live config reload.
+
+## Bridge 0.3.0, firmware 0.3.0 (2026-11-25)
+
+- **PMF readiness:** the firmware reports each device's join with its PMF
+  support; the bridge works out which devices would lose Wi-Fi if PMF were
+  required.
+- Ragnar patch: Findings, Access Points, PMF Readiness and Settings sections.
+
+## Bridge 0.2.0, firmware 0.2.0 (2026-11-25)
+
+- The firmware reports AP radios from beacons (network name, channel,
+  security, PMF); the bridge names deauth senders by their network.
+- Ragnar patch: the **Heimdallr Nodes** tab under Ragnar Mesh, and findings in
+  Watchtower and on the Dashboard.
+
+## Bridge 0.1.0, firmware 0.1.0 (2026-11-24 to 2026-11-25)
+
+- Firmware: passive capture of deauth/disassoc frames on 2.4 and 5 GHz with
+  sender, target, reason, PMF and signal; status LED; focus mode.
+- Bridge: finds the sensor on USB, names devices from Ragnar's data, writes
+  Watchtower findings by alert profile; installer and systemd service that
+  starts with Ragnar.
