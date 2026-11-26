@@ -1,9 +1,9 @@
 diff --git a/heimdallr_view.py b/heimdallr_view.py
 new file mode 100644
-index 0000000..c178c4c
+index 0000000..bf4f55b
 --- /dev/null
 +++ b/heimdallr_view.py
-@@ -0,0 +1,409 @@
+@@ -0,0 +1,416 @@
 +#!/usr/bin/env python3
 +"""heimdallr_view.py — read-only view of Heimdallr sensor nodes for the Mesh tab.
 +
@@ -60,18 +60,18 @@ index 0000000..c178c4c
 +        return None
 +
 +
-+def _tail_jsonl(path, limit):
++def _tail_jsonl(path, limit, max_bytes=TAIL_BYTES):
 +    """Last `limit` JSON objects of a JSON-lines file, newest first."""
 +    try:
 +        with open(path, 'rb') as fh:
 +            fh.seek(0, os.SEEK_END)
 +            size = fh.tell()
-+            fh.seek(max(0, size - TAIL_BYTES))
++            fh.seek(max(0, size - max_bytes))
 +            chunk = fh.read().decode('utf-8', errors='replace')
 +    except OSError:
 +        return []
 +    lines = chunk.splitlines()
-+    if size > TAIL_BYTES and lines:
++    if size > max_bytes and lines:
 +        lines = lines[1:]                       # first line may be cut
 +    out = []
 +    for line in reversed(lines):
@@ -380,6 +380,13 @@ index 0000000..c178c4c
 +        aps.sort(key=lambda a: ((a['ssid'] or '~').lower(), a['ch'] or 0, a['bssid']))
 +
 +    findings = []
++    # The node's own findings counter restarts with the bridge; count the saved
++    # findings of the last 24 hours instead, so the tile matches the list.
++    day_ago = now - 24 * 3600
++    findings_24h = sum(1 for f in _tail_jsonl(FINDINGS_PATH, 5000, 1024 * 1024)
++                       if isinstance(f.get('ts'), (int, float)) and f['ts'] >= day_ago)
++    for n in nodes:
++        n['counts']['findings_24h'] = findings_24h
 +    for f in _tail_jsonl(FINDINGS_PATH, MAX_FINDINGS):
 +        findings.append({k: f.get(k) for k in ('ts', 'severity', 'detector', 'summary', 'src', 'target', 'ch')})
 +
@@ -430,7 +437,7 @@ index 7b1553c..9c83376 100755
  
  # Directories globbed for `*.jsonl`; the basename becomes the source name. This is
 diff --git a/web/index_modern.html b/web/index_modern.html
-index 84fcb81..f0c71e7 100644
+index 84fcb81..5515d3c 100644
 --- a/web/index_modern.html
 +++ b/web/index_modern.html
 @@ -4441,6 +4441,7 @@
@@ -584,12 +591,12 @@ index 84fcb81..f0c71e7 100644
      <script src="/web/scripts/skyview.js?v=20260822-mobile-opacity"></script>
      <script src="/web/scripts/skyview_vr.js?v=20260822-rich-info-panel"></script>
 -    <script src="/web/scripts/ragnar_modern.js?v=20261125-http-watch-v7"></script>
-+    <script src="/web/scripts/ragnar_modern.js?v=20261125-heimdallr-nodes-6"></script>
++    <script src="/web/scripts/ragnar_modern.js?v=20261125-heimdallr-nodes-7"></script>
  
  
  
 diff --git a/web/scripts/ragnar_modern.js b/web/scripts/ragnar_modern.js
-index 192c4e8..3fda5a2 100644
+index 192c4e8..791def4 100644
 --- a/web/scripts/ragnar_modern.js
 +++ b/web/scripts/ragnar_modern.js
 @@ -28977,8 +28977,8 @@ let _xferPollTimer = null;
@@ -603,7 +610,7 @@ index 192c4e8..3fda5a2 100644
      Object.entries(views).forEach(([k, id]) => document.getElementById(id)?.classList.toggle('hidden', k !== view));
      Object.entries(navs).forEach(([k, id]) => {
          const el = document.getElementById(id);
-@@ -28993,6 +28993,414 @@ function showMeshView(view) {
+@@ -28993,6 +28993,426 @@ function showMeshView(view) {
      else _xferStopPolling();
      if (view === 'share') loadMeshShare();
      if (view === 'cyd') { loadCydNodes(); loadCydTokens(); }
@@ -649,8 +656,18 @@ index 192c4e8..3fda5a2 100644
 +    if (!quiet && _heimdallrData) _renderHeimdallrPane();
 +}
 +
-+function _heimdallrTile(value, label, cls) {
-+    return `<div class="bg-slate-900/40 rounded-lg py-1.5"><div class="text-base font-bold ${cls || ''}">${escapeHtml(String(value))}</div><div class="text-xs text-gray-500 uppercase">${escapeHtml(label)}</div></div>`;
++function _heimdallrTile(value, label, cls, sub) {
++    return `<div class="bg-slate-900/40 rounded-lg py-1.5"><div class="text-base font-bold ${cls || ''}">${escapeHtml(String(value))}</div><div class="text-xs text-gray-500 uppercase">${escapeHtml(label)}</div>${sub ? `<div class="text-xs text-gray-600">${escapeHtml(sub)}</div>` : ''}</div>`;
++}
++
++// "since 3:07 PM" (today) or "since Nov 24, 3:07 PM": when the sensor's counters
++// started, from its uptime in the last heartbeat. Empty when that isn't known.
++function _heimdallrSince(n) {
++    if (typeof n.uptime_sec !== 'number') return '';
++    const start = new Date((Date.now() / 1000 - (n.age_sec || 0) - n.uptime_sec) * 1000);
++    const time = start.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
++    const today = start.toDateString() === new Date().toDateString();
++    return 'since ' + (today ? time : start.toLocaleDateString([], { month: 'short', day: 'numeric' }) + ', ' + time);
 +}
 +
 +function _heimdallrBadge(id, n) {
@@ -678,6 +695,8 @@ index 192c4e8..3fda5a2 100644
 +                    : (n.state === 'searching' ? 'sensor unplugged · bridge searching' : 'no report ' + _cydAgo(n.age_sec));
 +                const ch = n.focus_ch ? `${n.focus_ch} · focus` : (n.channel || '–');
 +                const meta = [n.device, n.fw_version ? 'fw ' + n.fw_version : '', n.chip].filter(Boolean).join(' · ');
++                const since = _heimdallrSince(n);
++                const f24 = c.findings_24h ?? c.findings ?? 0;
 +                return `<div class="p-4">
 +                    <div class="flex items-center justify-between gap-2 flex-wrap mb-2">
 +                        <div class="flex items-center gap-2 min-w-0">
@@ -688,10 +707,10 @@ index 192c4e8..3fda5a2 100644
 +                        <span class="text-xs ${n.connected ? 'text-green-400' : 'text-amber-400'}">${escapeHtml(state)}</span>
 +                    </div>
 +                    <div class="grid grid-cols-3 gap-2 text-center">
-+                        ${_heimdallrTile(c.mgmt || 0, 'Mgmt frames')}
-+                        ${_heimdallrTile(c.deauths || 0, 'Deauth', (c.deauths || 0) > 0 ? 'text-red-400' : '')}
++                        ${_heimdallrTile(c.mgmt || 0, 'Mgmt frames', '', since)}
++                        ${_heimdallrTile(c.deauths || 0, 'Deauth', (c.deauths || 0) > 0 ? 'text-red-400' : '', since)}
 +                        ${_heimdallrTile(c.aps || 0, 'APs')}
-+                        ${_heimdallrTile(c.findings || 0, 'Findings', (c.findings || 0) > 0 ? 'text-amber-400' : '')}
++                        ${_heimdallrTile(f24, 'Findings', f24 > 0 ? 'text-amber-400' : '', 'last 24 h')}
 +                        ${_heimdallrTile(ch, 'Channel')}
 +                        ${_heimdallrTile(n.profile || '–', 'Profile')}
 +                    </div>

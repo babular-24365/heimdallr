@@ -56,7 +56,7 @@ To confirm the changed files hold only this patch:
 git diff --stat web/index_modern.html web/scripts/ragnar_modern.js webapp_modern.py watchtower.py
 ```
 
-Expect about 134, 412 and 30 changed lines (and 5 in `watchtower.py`). Much larger numbers mean the files had other local edits.
+Expect about 134, 424 and 30 changed lines (and 5 in `watchtower.py`). Much larger numbers mean the files had other local edits.
 
 If `git apply` says "Permission denied", put `sudo` in front of it.
 
