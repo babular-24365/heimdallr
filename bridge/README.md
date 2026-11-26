@@ -18,9 +18,10 @@ What it does:
    - the evil-twin finding names any security or PMF difference from your network, e.g. `wpa2, no PMF (yours: wpa2, PMF optional)`
    - your trusted radios are watched for setting changes: a radio that switches back to settings it had within 10 minutes is two transmitters sharing its address (`own_ap_clone`, `high`); weaker security or PMF than before is `own_ap_downgrade` (`high`); any other security/PMF change is `own_ap_settings` (`low`). A channel change on its own is normal and not reported. Clone and downgrade repeat at most hourly per radio.
    Learned trust is kept in `/var/lib/heimdallr/trusted.json`.
-8. **Can focus the sensor on your channels** (`focus_own_channels`). Deauth attacks on your network happen on your APs' channels, so listening only there catches far more. Turning it off restores the sensor's previous channel list.
-9. **Applies config changes live.** The bridge checks its config file every few seconds and applies changes to the alert profile, thresholds, AP names, your networks, trust and channel focus without a restart. The port, Ragnar's folder and file paths still need `sudo systemctl restart heimdallr-bridge`.
-10. **Keeps a status file,** `/var/lib/heimdallr/status.json`: connected or searching, the port, the node name, firmware version and its latest heartbeat.
+8. **Keeps a timeline per device** in `/var/lib/heimdallr/timeline.json`: when it joined which AP, roamed (and from where), was disconnected by the AP or left, with the reason in plain English. Repeats within a minute are merged with a count; 40 events per device, 300 devices, 7 days. Shown in the Timeline section of Ragnar's Heimdallr Nodes tab, or `python3 -m heimdallr_bridge.timeline [mac]`. The sensor hops channels, so it catches part of each device's story; channel focus catches far more.
+9. **Can focus the sensor on your channels** (`focus_own_channels`). Deauth attacks on your network happen on your APs' channels, so listening only there catches far more. Turning it off restores the sensor's previous channel list.
+10. **Applies config changes live.** The bridge checks its config file every few seconds and applies changes to the alert profile, thresholds, AP names, your networks, trust and channel focus without a restart. The port, Ragnar's folder and file paths still need `sudo systemctl restart heimdallr-bridge`.
+11. **Keeps a status file,** `/var/lib/heimdallr/status.json`: connected or searching, the port, the node name, firmware version and its latest heartbeat.
 
 It starts and stops with Ragnar (`ragnar.service`). It works with no config file at all.
 
@@ -114,6 +115,7 @@ Example findings (made-up addresses):
 | `trusted_bssids`, `distrusted_bssids` | `[]` | Radios you marked as yours or not yours |
 | `focus_own_channels` | `false` | Listen only on your networks' channels |
 | `trust_file` | `/var/lib/heimdallr/trusted.json` | Your radios, as learned by the bridge |
+| `timeline_file` | `/var/lib/heimdallr/timeline.json` | Per-device join / roam / disconnect history |
 | `aps_file` | `/var/lib/heimdallr/aps.json` | AP radios learned from beacons |
 | `clients_file` | `/var/lib/heimdallr/clients.json` | Devices seen joining, with PMF support |
 | `rescan_s`, `silence_s` | 5, 90 | How often to look for the sensor; reconnect after this long without hearing from it |
@@ -211,6 +213,7 @@ They use made-up MAC addresses, fake serial ports and a fake Ragnar data folder 
 The bridge service tests cover:
 - your networks: learning, same-AP radios, evil twins and repeats, PMF mismatches, clones and downgrades, Trust and Untrust, removal, persistence, live config reload, channel focus and restore
 - PMF readiness: the four states, joins and roams, naming, saving and forgetting, and the report
+- device timeline: joins, roams, kicks and leaves, merging repeats, skipping broadcasts, naming, limits, persistence and expiry
 - learned APs: new and changed radios, hidden networks, saving, forgetting, naming, and `known` taking priority
 - the alert profiles, thresholds, windows, repeats and escalation, `watch` and `ignore`
 - the Watchtower finding format

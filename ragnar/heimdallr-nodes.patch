@@ -1,9 +1,9 @@
 diff --git a/heimdallr_view.py b/heimdallr_view.py
 new file mode 100644
-index 0000000..1eb363c
+index 0000000..c178c4c
 --- /dev/null
 +++ b/heimdallr_view.py
-@@ -0,0 +1,338 @@
+@@ -0,0 +1,409 @@
 +#!/usr/bin/env python3
 +"""heimdallr_view.py — read-only view of Heimdallr sensor nodes for the Mesh tab.
 +
@@ -14,6 +14,7 @@ index 0000000..1eb363c
 +  /var/lib/heimdallr/status.json   bridge + node state, latest heartbeat
 +  /var/lib/heimdallr/aps.json      AP radios learned from beacons
 +  /var/lib/heimdallr/clients.json  devices seen joining, with their PMF support
++  /var/lib/heimdallr/timeline.json per-device join / roam / disconnect history
 +  /var/log/ragnar/heimdallr.jsonl  findings (Watchtower already tails this)
 +  /etc/ragnar/heimdallr.json       bridge config (optional)
 +
@@ -36,6 +37,8 @@ index 0000000..1eb363c
 +FINDINGS_PATH = '/var/log/ragnar/heimdallr.jsonl'
 +CONFIG_PATH = '/etc/ragnar/heimdallr.json'
 +TRUST_PATH = '/var/lib/heimdallr/trusted.json'
++TIMELINE_PATH = '/var/lib/heimdallr/timeline.json'
++MAX_TIMELINE_DEVICES = 300
 +
 +PROFILES = ('alert', 'troubleshoot', 'off')
 +_MAC_RE = re.compile(r'^[0-9a-f]{2}(:[0-9a-f]{2}){5}$')
@@ -277,6 +280,74 @@ index 0000000..1eb363c
 +    return _settings(cfg)
 +
 +
++def timeline(mac=None):
++    """The device list for the Timeline section and, when `mac` is given, that
++    device's join / roam / disconnect events (newest first) with AP names."""
++    raw = _read_json(TIMELINE_PATH)
++    raw = raw if isinstance(raw, dict) else {}
++    clients = _read_json(CLIENTS_PATH)
++    clients = clients if isinstance(clients, dict) else {}
++    aps = _read_json(APS_PATH)
++    aps = aps if isinstance(aps, dict) else {}
++
++    def name_of(m, d):
++        return d.get('name') or (clients.get(m) or {}).get('name') or ''
++
++    devices = []
++    for m, d in raw.items():
++        if not isinstance(d, dict) or not isinstance(d.get('events'), list):
++            continue
++        ev = [e for e in d['events'] if isinstance(e, dict)]
++        joined = [e for e in ev if e.get('kind') in ('join', 'roam')]
++        devices.append({
++            'mac': m,
++            'name': name_of(m, d),
++            'last_ts': d.get('last_ts'),
++            'last_kind': d.get('last_kind'),
++            'ssid': (joined[-1].get('ssid') if joined else '') or '',
++            'events': len(ev),
++            'kicks': sum(int(e.get('count') or 1) for e in ev if e.get('kind') == 'kicked'),
++        })
++    devices.sort(key=lambda x: -(x['last_ts'] or 0))
++
++    def ap_label(b):
++        a = aps.get(b) if isinstance(b, str) else None
++        if not isinstance(a, dict):
++            return b or ''
++        return '%s (%s, ch %s)' % (a.get('ssid') or 'hidden network', _band(a.get('ch')) or '?', a.get('ch'))
++
++    def radio(b):
++        """'5 GHz ch 149 · 33:44:02': which radio, without repeating the network name."""
++        if not isinstance(b, str):
++            return ''
++        a = aps.get(b)
++        tail = b[-8:]
++        if not isinstance(a, dict) or not a.get('ch'):
++            return b
++        return '%s ch %s · %s' % (_band(a.get('ch')) or '?', a.get('ch'), tail)
++
++    events = []
++    m = (mac or '').strip().lower()
++    d = raw.get(m) if m else None
++    if isinstance(d, dict):
++        for e in reversed([e for e in d.get('events') or [] if isinstance(e, dict)]):
++            out = {k: e.get(k) for k in ('ts', 'last_ts', 'kind', 'ssid', 'bssid', 'from', 'ch',
++                                          'rssi', 'reason', 'why', 'count', 'sub')}
++            out['ap'] = ap_label(e.get('bssid'))
++            out['radio'] = radio(e.get('bssid'))
++            if e.get('from'):
++                out['from_ap'] = ap_label(e.get('from'))
++                out['from_radio'] = radio(e.get('from'))
++            events.append(out)
++    return {
++        'devices': devices[:MAX_TIMELINE_DEVICES],
++        'devices_total': len(devices),
++        'mac': m if d else None,
++        'name': name_of(m, d) if isinstance(d, dict) else '',
++        'events': events,
++    }
++
++
 +def snapshot(now=None):
 +    """Everything the Heimdallr Nodes view shows, from the bridge's files."""
 +    now = time.time() if now is None else now
@@ -359,7 +430,7 @@ index 7b1553c..9c83376 100755
  
  # Directories globbed for `*.jsonl`; the basename becomes the source name. This is
 diff --git a/web/index_modern.html b/web/index_modern.html
-index 84fcb81..1531e5d 100644
+index 84fcb81..f0c71e7 100644
 --- a/web/index_modern.html
 +++ b/web/index_modern.html
 @@ -4441,6 +4441,7 @@
@@ -370,7 +441,7 @@ index 84fcb81..1531e5d 100644
                  </div>
              </div>
  
-@@ -4819,6 +4820,121 @@
+@@ -4819,6 +4820,137 @@
                  </div>
              </div><!-- /mesh-view-cyd -->
  
@@ -388,6 +459,7 @@ index 84fcb81..1531e5d 100644
 +                        <button id="heimdallr-nav-findings" onclick="showHeimdallrPane('findings')" class="px-3 py-1.5 rounded-lg text-sm bg-slate-700 text-gray-300 hover:text-white transition-colors">Findings<span id="heimdallr-badge-findings" class="hidden ml-1.5 text-xs bg-slate-600 text-white px-1.5 rounded-full">0</span></button>
 +                        <button id="heimdallr-nav-aps" onclick="showHeimdallrPane('aps')" class="px-3 py-1.5 rounded-lg text-sm bg-slate-700 text-gray-300 hover:text-white transition-colors">Access Points<span id="heimdallr-badge-aps" class="hidden ml-1.5 text-xs bg-slate-600 text-white px-1.5 rounded-full">0</span></button>
 +                        <button id="heimdallr-nav-pmf" onclick="showHeimdallrPane('pmf')" class="px-3 py-1.5 rounded-lg text-sm bg-slate-700 text-gray-300 hover:text-white transition-colors">PMF Readiness<span id="heimdallr-badge-pmf" class="hidden ml-1.5 text-xs bg-red-500 text-white font-bold px-1.5 rounded-full">0</span></button>
++                        <button id="heimdallr-nav-timeline" onclick="showHeimdallrPane('timeline')" class="px-3 py-1.5 rounded-lg text-sm bg-slate-700 text-gray-300 hover:text-white transition-colors">Timeline</button>
 +                        <button id="heimdallr-nav-settings" onclick="showHeimdallrPane('settings')" class="px-3 py-1.5 rounded-lg text-sm bg-slate-700 text-gray-300 hover:text-white transition-colors">Settings<span id="heimdallr-badge-settings" class="hidden ml-1.5 text-xs bg-red-500 text-white font-bold px-1.5 rounded-full">0</span></button>
 +                    </div>
 +                    <p class="text-sm text-gray-400 mb-4">Passive deauth/disassoc sensors (Seeed XIAO ESP32-C5, 2.4 and 5&nbsp;GHz) cabled to this Pi over USB. Each reports every deauth with its sender, target, reason and signal, learns nearby APs from their beacons, and records which devices support PMF as they join. The Heimdallr bridge service names devices from Ragnar's own data and sends findings to Watchtower. Read-only here; it never transmits.</p>
@@ -435,6 +507,21 @@ index 84fcb81..1531e5d 100644
 +                                </thead>
 +                                <tbody id="heimdallr-pmf-body" class="divide-y divide-slate-700/50"><tr><td colspan="6" class="py-3 text-gray-500">No devices seen joining yet.</td></tr></tbody>
 +                            </table>
++                        </div>
++                    </div>
++
++                    <div id="heimdallr-pane-timeline" class="hidden">
++                        <h4 class="font-semibold mb-1">Device timeline <span id="heimdallr-tl-count" class="text-xs text-gray-500 font-normal"></span></h4>
++                        <p class="text-xs text-gray-500 mb-3">When each device joined, roamed between APs, and was disconnected, with the reason in plain English. The sensor hops channels, so it catches part of each device's story; turning on "Listen only on your networks' channels" in Settings catches much more. Kept for 7 days.</p>
++                        <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
++                            <div>
++                                <input id="heimdallr-tl-filter" type="text" oninput="renderHeimdallrTimelineDevices()" placeholder="Filter by name, MAC, network…" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-sm mb-2">
++                                <div id="heimdallr-tl-devices" class="bg-slate-800/40 border border-slate-700 rounded-lg divide-y divide-slate-700/50 max-h-[32rem] overflow-y-auto"><p class="text-gray-500 text-sm p-3">Loading…</p></div>
++                            </div>
++                            <div class="md:col-span-2">
++                                <div id="heimdallr-tl-head" class="text-sm text-gray-400 mb-2">Pick a device.</div>
++                                <div id="heimdallr-tl-events" class="bg-slate-800/40 border border-slate-700 rounded-lg divide-y divide-slate-700/50 max-h-[32rem] overflow-y-auto"></div>
++                            </div>
 +                        </div>
 +                    </div>
 +
@@ -492,17 +579,17 @@ index 84fcb81..1531e5d 100644
              <!-- File Transfer view -->
              <div id="mesh-view-transfer" class="hidden">
                  <div class="glass rounded-xl p-6">
-@@ -10218,7 +10334,7 @@
+@@ -10218,7 +10350,7 @@
      <!-- JavaScript -->
      <script src="/web/scripts/skyview.js?v=20260822-mobile-opacity"></script>
      <script src="/web/scripts/skyview_vr.js?v=20260822-rich-info-panel"></script>
 -    <script src="/web/scripts/ragnar_modern.js?v=20261125-http-watch-v7"></script>
-+    <script src="/web/scripts/ragnar_modern.js?v=20261125-heimdallr-nodes-5"></script>
++    <script src="/web/scripts/ragnar_modern.js?v=20261125-heimdallr-nodes-6"></script>
  
  
  
 diff --git a/web/scripts/ragnar_modern.js b/web/scripts/ragnar_modern.js
-index 192c4e8..684b560 100644
+index 192c4e8..3fda5a2 100644
 --- a/web/scripts/ragnar_modern.js
 +++ b/web/scripts/ragnar_modern.js
 @@ -28977,8 +28977,8 @@ let _xferPollTimer = null;
@@ -516,7 +603,7 @@ index 192c4e8..684b560 100644
      Object.entries(views).forEach(([k, id]) => document.getElementById(id)?.classList.toggle('hidden', k !== view));
      Object.entries(navs).forEach(([k, id]) => {
          const el = document.getElementById(id);
-@@ -28993,6 +28993,322 @@ function showMeshView(view) {
+@@ -28993,6 +28993,414 @@ function showMeshView(view) {
      else _xferStopPolling();
      if (view === 'share') loadMeshShare();
      if (view === 'cyd') { loadCydNodes(); loadCydTokens(); }
@@ -546,7 +633,7 @@ index 192c4e8..684b560 100644
 +}
 +
 +function showHeimdallrPane(pane, quiet) {
-+    const panes = ['findings', 'aps', 'pmf', 'settings'];
++    const panes = ['findings', 'aps', 'pmf', 'timeline', 'settings'];
 +    if (!panes.includes(pane)) pane = 'findings';
 +    _heimdallrPane = pane;
 +    try { localStorage.setItem('heimdallrPane', pane); } catch (e) { /* storage off */ }
@@ -627,6 +714,8 @@ index 192c4e8..684b560 100644
 +        renderHeimdallrAps();
 +    } else if (_heimdallrPane === 'pmf') {
 +        renderHeimdallrPmf();
++    } else if (_heimdallrPane === 'timeline') {
++        loadHeimdallrTimeline();
 +    } else if (_heimdallrPane === 'settings') {
 +        renderHeimdallrSettings(false);
 +    } else {
@@ -724,6 +813,96 @@ index 192c4e8..684b560 100644
 +        <td class="py-1.5 pr-3 text-gray-400 whitespace-nowrap">${a.rssi != null ? escapeHtml(String(a.rssi)) + ' dBm' : ''}</td>
 +        <td class="py-1.5 font-mono text-xs text-gray-400">${escapeHtml(a.bssid)}</td>
 +    </tr>`).join('');
++}
++
++// -- Timeline: per-device join / roam / disconnect history -----------------------
++
++let _heimdallrTl = { devices: [], total: 0 };
++let _heimdallrTlMac = null;
++
++function loadHeimdallrTimeline() {
++    if (_heimdallrTlMac === null) {
++        try { _heimdallrTlMac = localStorage.getItem('heimdallrTlMac') || ''; } catch (e) { _heimdallrTlMac = ''; }
++    }
++    const q = _heimdallrTlMac ? '?mac=' + encodeURIComponent(_heimdallrTlMac) : '';
++    networkAwareFetch('/api/heimdallr/timeline' + q).then(r => r.json()).then(d => {
++        _heimdallrTl = { devices: (d && d.devices) || [], total: (d && d.devices_total) || 0 };
++        renderHeimdallrTimelineDevices();
++        _renderHeimdallrTimelineEvents(d || {});
++    }).catch(() => {
++        const box = document.getElementById('heimdallr-tl-devices');
++        if (box) box.innerHTML = '<p class="text-red-400 text-sm p-3">Failed to load the timeline.</p>';
++    });
++}
++
++function heimdallrPickDevice(mac) {
++    _heimdallrTlMac = mac;
++    try { localStorage.setItem('heimdallrTlMac', mac); } catch (e) { /* storage off */ }
++    loadHeimdallrTimeline();
++}
++
++const _heimdallrTlKind = {
++    join: ['text-green-400', 'Joined'],
++    roam: ['text-sky-400', 'Roamed'],
++    kicked: ['text-red-400', 'Disconnected by AP'],
++    left: ['text-amber-400', 'Left'],
++};
++
++function renderHeimdallrTimelineDevices() {
++    const box = document.getElementById('heimdallr-tl-devices');
++    if (!box) return;
++    const q = ((document.getElementById('heimdallr-tl-filter') || {}).value || '').trim().toLowerCase();
++    const all = _heimdallrTl.devices || [];
++    const rows = all.filter(d => !q || [d.name, d.mac, d.ssid].some(v => String(v || '').toLowerCase().includes(q)));
++    const count = document.getElementById('heimdallr-tl-count');
++    if (count) count.textContent = all.length ? (rows.length < all.length ? `— ${rows.length} of ${all.length} devices` : `— ${all.length} devices`) : '';
++    if (!rows.length) {
++        box.innerHTML = `<p class="text-gray-500 text-sm p-3">${all.length ? 'No matches.' : 'Nothing yet. Devices appear once the sensor sees them join or get disconnected.'}</p>`;
++        return;
++    }
++    const now = Date.now() / 1000;
++    box.innerHTML = rows.map(d => {
++        const [cls, txt] = _heimdallrTlKind[d.last_kind] || ['text-gray-400', d.last_kind || ''];
++        const sel = d.mac === _heimdallrTlMac ? 'bg-slate-700/60' : 'hover:bg-slate-700/30';
++        const ago = d.last_ts ? _cydAgo(Math.max(0, Math.round(now - d.last_ts))) : '';
++        const kicks = d.kicks ? ` · <span class="text-red-400">${escapeHtml(String(d.kicks))} kicked</span>` : '';
++        return `<button type="button" onclick="heimdallrPickDevice('${escapeAttr(d.mac)}')" class="block w-full text-left px-3 py-2 ${sel}">
++            <div class="text-sm truncate">${d.name ? escapeHtml(d.name) : '<span class="text-gray-500 italic">unnamed</span>'} <span class="font-mono text-xs text-gray-500">${escapeHtml(d.mac)}</span></div>
++            <div class="text-xs text-gray-500"><span class="${cls}">${escapeHtml(txt)}</span> ${escapeHtml(ago)}${d.ssid ? ' · ' + escapeHtml(d.ssid) : ''}${kicks}</div>
++        </button>`;
++    }).join('');
++}
++
++function _renderHeimdallrTimelineEvents(d) {
++    const head = document.getElementById('heimdallr-tl-head');
++    const box = document.getElementById('heimdallr-tl-events');
++    if (!head || !box) return;
++    if (!d.mac) {
++        head.textContent = (_heimdallrTl.devices || []).length ? 'Pick a device.' : '';
++        box.innerHTML = '';
++        return;
++    }
++    head.innerHTML = `${d.name ? escapeHtml(d.name) : '<span class="italic">unnamed device</span>'} <span class="font-mono text-xs text-gray-500">${escapeHtml(d.mac)}</span>`;
++    const ev = d.events || [];
++    if (!ev.length) { box.innerHTML = '<p class="text-gray-500 text-sm p-3">No events.</p>'; return; }
++    box.innerHTML = ev.map(e => {
++        const [cls, label] = _heimdallrTlKind[e.kind] || ['text-gray-400', e.kind || ''];
++        const when = e.ts ? new Date(e.ts * 1000).toLocaleString() : '';
++        const until = e.last_ts && e.last_ts - e.ts >= 1 ? ' – ' + new Date(e.last_ts * 1000).toLocaleTimeString() : '';
++        let text;
++        const net = e.ssid ? escapeHtml(e.ssid) : 'hidden network';
++        if (e.kind === 'join') text = `${net} <span class="text-gray-400">· ${escapeHtml(e.radio || '')}</span>${e.from_radio ? ` <span class="text-gray-500">(was on ${escapeHtml(e.from_radio)})</span>` : ''}`;
++        else if (e.kind === 'roam') text = `${net} <span class="text-gray-400">· ${escapeHtml(e.from_radio || '?')} → ${escapeHtml(e.radio || '')}</span>`;
++        else text = `${escapeHtml(e.ap || '')}: ${escapeHtml(e.why || '')}${e.count > 1 ? ` <span class="text-gray-400">×${escapeHtml(String(e.count))}</span>` : ''}`;
++        const rssi = e.rssi != null ? `<span class="text-gray-500">${escapeHtml(String(e.rssi))} dBm</span>` : '';
++        return `<div class="flex items-start gap-3 px-3 py-2">
++            <span class="text-xs ${cls} w-20 sm:w-32 flex-shrink-0 pt-0.5">${escapeHtml(label)}</span>
++            <div class="min-w-0 flex-1">
++                <div class="text-sm break-words">${text}</div>
++                <div class="text-xs text-gray-500">${escapeHtml(when + until)} ${rssi}</div>
++            </div>
++        </div>`;
++    }).join('');
 +}
 +
 +function renderHeimdallrPmf() {
@@ -840,7 +1019,7 @@ index 192c4e8..684b560 100644
  
  // ── CYD hybrid nodes ─────────────────────────────────────────────────────────
 diff --git a/webapp_modern.py b/webapp_modern.py
-index 1d8aa1c..da47333 100755
+index 1d8aa1c..3f8b7be 100755
 --- a/webapp_modern.py
 +++ b/webapp_modern.py
 @@ -64,6 +64,7 @@ import cyd_node
@@ -851,7 +1030,7 @@ index 1d8aa1c..da47333 100755
  import meshtastic_node
  from safe_vault import SafeVault, SafeError, SafeLockedError
  from wifi_interfaces import gather_wifi_interfaces, gather_ethernet_interfaces, is_ethernet_available, get_active_ethernet_interface
-@@ -3708,6 +3709,28 @@ def cyd_nodes():
+@@ -3708,6 +3709,35 @@ def cyd_nodes():
                      'serial': _cyd_bridge.status()})
  
  
@@ -861,6 +1040,13 @@ index 1d8aa1c..da47333 100755
 +    learned AP radios and recent findings, read from the files the bridge
 +    service writes. Empty when Heimdallr isn't installed."""
 +    return jsonify({'success': True, **heimdallr_view.snapshot()})
++
++
++@app.route('/api/heimdallr/timeline', methods=['GET'])
++def heimdallr_timeline():
++    """Heimdallr device timeline (session-gated, read-only): the device list and,
++    with ?mac=, that device's join / roam / disconnect events."""
++    return jsonify({'success': True, **heimdallr_view.timeline(request.args.get('mac'))})
 +
 +
 +@app.route('/api/heimdallr/settings', methods=['POST'])

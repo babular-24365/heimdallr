@@ -8,9 +8,9 @@
 
 | File | Change |
 |---|---|
-| `heimdallr_view.py` (new) | Reads the files the Heimdallr bridge already writes: `/var/lib/heimdallr/status.json`, `aps.json`, `clients.json`, and the last findings in `/var/log/ragnar/heimdallr.jsonl`. Works out PMF readiness per device and network. Read-only. Costs nothing when Heimdallr isn't installed. |
+| `heimdallr_view.py` (new) | Reads the files the Heimdallr bridge already writes: `/var/lib/heimdallr/status.json`, `aps.json`, `clients.json`, `trusted.json`, `timeline.json`, and the last findings in `/var/log/ragnar/heimdallr.jsonl`. Works out PMF readiness per device and network. Its only write is the bridge config, from the Settings section. Costs nothing when Heimdallr isn't installed. |
 | `watchtower.py` | Adds Heimdallr to Watchtower's known sources, so its findings are labelled "Heimdallr (2.4/5 GHz deauth sensor)" like the CYD's. |
-| `webapp_modern.py` | Two routes behind Ragnar's normal login: `GET /api/heimdallr/nodes` (read-only) and `POST /api/heimdallr/settings`, which validates and saves the Settings section into `/etc/ragnar/heimdallr.json`, keeping any other keys. The bridge applies it within a few seconds. |
+| `webapp_modern.py` | Three routes behind Ragnar's normal login: `GET /api/heimdallr/nodes` and `GET /api/heimdallr/timeline?mac=` (read-only), and `POST /api/heimdallr/settings`, which validates and saves the Settings section into `/etc/ragnar/heimdallr.json`, keeping any other keys. The bridge applies it within a few seconds. |
 | `web/index_modern.html` | The tab button and the view, plus a script cache-buster bump so browsers load the new script. |
 | `web/scripts/ragnar_modern.js` | Loads and renders the view; refreshes every 15 s while the tab is open. |
 
@@ -56,7 +56,7 @@ To confirm the changed files hold only this patch:
 git diff --stat web/index_modern.html web/scripts/ragnar_modern.js webapp_modern.py watchtower.py
 ```
 
-Expect about 118, 320 and 23 changed lines (and 5 in `watchtower.py`). Much larger numbers mean the files had other local edits.
+Expect about 134, 412 and 30 changed lines (and 5 in `watchtower.py`). Much larger numbers mean the files had other local edits.
 
 If `git apply` says "Permission denied", put `sudo` in front of it.
 

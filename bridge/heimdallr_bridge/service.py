@@ -36,6 +36,7 @@ from .ownnet import OwnNetworks, finding_text as own_finding_text
 from .outputs import JsonlWriter, NullWriter, StatusFile, StdoutWriter
 from .ragnar_devices import DEFAULT_RAGNAR_DIR, DeviceDirectory
 from .rules import DEFAULTS as RULE_DEFAULTS, Rules
+from .timeline import Timeline
 
 log = logging.getLogger("heimdallr")
 
@@ -52,6 +53,7 @@ DEFAULTS = {
     "aps_file": "/var/lib/heimdallr/aps.json",       # AP radios learned from beacons
     "clients_file": "/var/lib/heimdallr/clients.json",  # devices seen joining (PMF readiness)
     "trust_file": "/var/lib/heimdallr/trusted.json",    # your AP radios learned by the bridge
+    "timeline_file": "/var/lib/heimdallr/timeline.json",  # per-device join/roam/disconnect history
     "own_ssids": [],                                # your networks: evil-twin alerts, "yours" in the UI
     "trusted_bssids": [],                           # radios you trusted by hand (the Trust button)
     "distrusted_bssids": [],                        # radios you marked as not yours (Untrust)
@@ -93,16 +95,18 @@ class Bridge:
                  clock: Callable[[], float] = time.monotonic,
                  wall: Callable[[], float] = time.time,
                  aps: Optional[ApBook] = None, clients: Optional[ClientBook] = None,
-                 own: Optional[OwnNetworks] = None) -> None:
+                 own: Optional[OwnNetworks] = None, timeline: Optional[Timeline] = None) -> None:
         self.cfg = cfg
         self.aps = aps if aps is not None else ApBook(None, clock=wall)
         self.clients = clients if clients is not None else ClientBook(None, clock=wall)
+        self.timeline = timeline if timeline is not None else Timeline(None, clock=wall)
         self.findings = findings
         self.frames = frames
         self.status_file = status
         self.directory = directory
         self._wall = wall
         lookup = (lambda mac: directory.lookup(mac).to_dict()) if directory else None
+        self._lookup = lookup
         self.rules = Rules(cfg["alerts"], lookup=lookup, clock=clock, wall=wall)
         self._boot_wall: Optional[float] = None   # wall time when the node booted
         self.own = own if own is not None else OwnNetworks(None, clock=wall)
@@ -251,6 +255,9 @@ class Bridge:
                 entry = self.directory.annotate(entry)
             self.frames.write(entry)
             self.status["frames_logged"] += 1
+            self.timeline.on_frame(rec, is_ap=lambda m: self.aps.get(m) is not None,
+                                   who=self._lookup, ts=entry["ts"])
+            self.timeline.save()
             out = self.rules.process(rec, now=node_s, ts=ts)
             for finding in out:
                 self.findings.write(finding)
@@ -302,6 +309,8 @@ class Bridge:
             if self.clients.learn(rec, who, self.rules.node):
                 log.debug("device %s: %s", rec.get("mac"), rec)
             self.clients.save()
+            self.timeline.on_sta(rec, who)
+            self.timeline.save()
             self.status["clients_known"] = len(self.clients)
         elif t == "aps_end":
             log.info("node reported its AP table; %d AP radios known", len(self.aps))
@@ -326,6 +335,7 @@ class Bridge:
     def close(self) -> None:
         self.aps.save(force=True)
         self.clients.save(force=True)
+        self.timeline.save(force=True)
         self.own.save()
         self.findings.close()
         self.frames.close()
@@ -337,10 +347,12 @@ def build(cfg: dict, to_stdout: bool = False, clock=time.monotonic) -> Bridge:
     aps = ApBook(cfg.get("aps_file")).load()
     clients = ClientBook(cfg.get("clients_file")).load()
     own = OwnNetworks(cfg.get("trust_file")).load()
+    timeline = Timeline(cfg.get("timeline_file")).load()
     if to_stdout:
         aps.path = None             # use what was learned before, but write nothing
         clients.path = None
         own.path = None
+        timeline.path = None
     directory = DeviceDirectory(cfg["ragnar_dir"], known=cfg.get("known"), aps=aps)
     directory.refresh(force=True)
     for w in directory.warnings:
@@ -355,7 +367,8 @@ def build(cfg: dict, to_stdout: bool = False, clock=time.monotonic) -> Bridge:
             log.warning("cannot create %s: %s", cfg["watchtower_log"], exc)
         frames = JsonlWriter(cfg["frames_log"], max_bytes=int(float(cfg["frames_log_max_mb"]) * 1024 * 1024))
         status = StatusFile(cfg["status_file"])
-    return Bridge(cfg, findings, frames, status, directory, clock=clock, aps=aps, clients=clients, own=own)
+    return Bridge(cfg, findings, frames, status, directory, clock=clock, aps=aps, clients=clients, own=own,
+                  timeline=timeline)
 
 
 def _version(text: object) -> tuple:
