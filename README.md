@@ -31,6 +31,8 @@ If you have the AI integration set up in Ragnar, or plan to, read [Heimdallr - A
 
 If `git apply --check` complains, your Ragnar has moved past the version the patch was made for: leave the patch off (the bridge still sends findings to Watchtower) and see [ragnar/README.md](ragnar/README.md). Each part's README has the details; [docs/TESTING.md](docs/TESTING.md) walks through checking that everything works.
 
+Once it's running, read [Understanding what Heimdallr shows](docs/UNDERSTANDING.md): your access points broadcast networks you never set up, and restarts cause short-lived alarms. It explains what's normal and what deserves a closer look.
+
 ## Building the firmware
 
 To set up the build environment on Windows, install ESP-IDF v5.5.6 with Espressif's EIM, then dot-source `tools\idf-env.ps1` (see [firmware/README.md](firmware/README.md)).
@@ -59,6 +61,7 @@ Only shortened MAC addresses (last three bytes) reach the model, never full addr
 | [ragnar/](ragnar/) | Prototype patch for Ragnar: a Heimdallr Nodes tab under Ragnar Mesh (findings, access points with trust, PMF readiness, device timeline, settings) and Ragnar AI integration (Explain, PMF rollout plan, chat tools, Dashboard and Wi-Fi Defense analyses). Under Ragnar's licence; see [ragnar/NOTICE.md](ragnar/NOTICE.md). |
 | [docs/DESIGN.md](docs/DESIGN.md) | Design and Ragnar integration notes |
 | [flasher/](flasher/) | Web flasher: install the firmware from Chrome or Edge, no ESP-IDF needed |
+| [docs/UNDERSTANDING.md](docs/UNDERSTANDING.md) | Understanding what Heimdallr shows: hidden and system networks, the "your AP" hints, restart alarms, keeping the list tidy |
 | [docs/TESTING.md](docs/TESTING.md) | Test plan for outside testers |
 | [CHANGELOG.md](CHANGELOG.md) | What each version of the firmware, bridge and Ragnar patch brought |
 

@@ -20,7 +20,7 @@ import os
 import sys
 import time
 from pathlib import Path
-from typing import Callable, Dict, Optional
+from typing import Callable, Dict, List, Optional
 
 FIELDS = ("ssid", "hidden", "ch", "sec", "pmf", "rssi")
 FORGET_AFTER_S = 30 * 24 * 3600     # drop radios not heard for 30 days
@@ -79,6 +79,22 @@ class ApBook:
         self._aps[bssid] = new
         self._dirty = True
         return changed
+
+    def clear(self) -> None:
+        """Forget everything (Start fresh)."""
+        self._aps = {}
+        self._dirty = True
+
+    def forget_before(self, cutoff: float) -> List[str]:
+        """Forget radios last heard before ``cutoff`` (wall time); returns their
+        BSSIDs. The node re-reports a radio it still hears at least every 10
+        minutes, so a radio still on air comes back by itself."""
+        gone = [b for b, ap in self._aps.items() if (ap.get("last_seen") or 0) < cutoff]
+        for b in gone:
+            del self._aps[b]
+        if gone:
+            self._dirty = True
+        return gone
 
     # -- persistence -------------------------------------------------------------
 

@@ -139,6 +139,67 @@ class PatchTest(unittest.TestCase):
         self.assertEqual(trust[NEIGHBOUR], "untrusted")
         self.assertEqual(s["own"]["untrusted"], 1)
 
+
+    def test_radios_following_your_ap_pattern_get_a_hint(self):
+        aps = json.loads(Path(v.APS_PATH).read_text(encoding="utf-8"))
+        extra = "0e:11:22:20:44:55"            # your AP's extra network: LA bit set, fourth byte changed
+        aps[extra] = {"ssid": "Office WiFi", "ch": 36, "sec": "wpa2", "pmf": 1, "rssi": -61}
+        self.write(v.APS_PATH, aps)
+        rows = {a["bssid"]: a for a in v.snapshot(self.now)["aps"]}
+        self.assertEqual(rows[extra]["trust"], "untrusted", "a hint, never trust")
+        self.assertEqual(rows[extra]["sibling"], {"bssid": MINE, "ssid": "Office WiFi"})
+        self.assertIsNone(rows[HIDDEN]["trust"])
+        self.assertEqual(rows[HIDDEN]["sibling"]["bssid"], MINE, "your AP's hidden network")
+        self.assertNotIn("sibling", rows[NEIGHBOUR], "a stranger's address gets no hint")
+        self.assertNotIn("sibling", rows[MINE])
+
+
+    def test_forget_old_radios_request(self):
+        v.update_settings({"forget": {"older_than_s": 900}})
+        cfg = json.loads(Path(v.CONFIG_PATH).read_text(encoding="utf-8"))
+        req = cfg["forget_request"]
+        self.assertEqual(req["older_than_s"], 900)
+        self.assertLessEqual(abs(req["at"] - time.time()), 5)
+        self.assertEqual(cfg["own_ssids"], ["Office WiFi"], "other settings are kept")
+        for bad in ({"forget": {"older_than_s": 60}}, {"forget": "all"}):
+            with self.assertRaises(ValueError):
+                v.update_settings(bad)
+        status = json.loads(Path(v.STATUS_PATH).read_text(encoding="utf-8"))
+        status["last_forget"] = {"at": req["at"], "older_than_s": 900, "removed": 3, "applied_at": req["at"] + 4}
+        self.write(v.STATUS_PATH, status)
+        self.assertEqual(v.snapshot(self.now)["own"]["last_forget"]["removed"], 3)
+        from heimdallr_bridge import service
+        self.assertIn("forget_request", service.DEFAULTS, "the bridge accepts the key instead of ignoring it")
+
+
+    def test_start_fresh_request(self):
+        v.update_settings({"fresh": True})
+        cfg = json.loads(Path(v.CONFIG_PATH).read_text(encoding="utf-8"))
+        self.assertLessEqual(abs(cfg["fresh_request"]["at"] - time.time()), 5)
+        self.assertEqual(cfg["own_ssids"], ["Office WiFi"], "other settings are kept")
+        v.update_settings({"fresh": "yes"})                          # only a real true asks for it
+        self.assertEqual(json.loads(Path(v.CONFIG_PATH).read_text(encoding="utf-8"))["fresh_request"],
+                         cfg["fresh_request"])
+        from heimdallr_bridge import service
+        self.assertIn("fresh_request", service.DEFAULTS)
+        self.assertIn("last_seen", v.snapshot(self.now)["aps"][0], "for the Last heard column")
+
+
+    def test_first_byte_variants_are_your_ap_too(self):
+        self.assertTrue(v._likely_sibling("0a:11:22:33:44:55", "86:11:22:33:44:55"), "last five bytes equal, LA bit set")
+        self.assertTrue(v._likely_sibling("0c:11:22:30:44:55", "0e:11:22:10:44:55"), "the fourth-byte pattern still matches")
+        self.assertFalse(v._likely_sibling("0a:11:22:33:44:55", "86:11:22:33:44:56"), "a different last byte")
+        self.assertFalse(v._likely_sibling("08:11:22:33:44:55", "0c:11:22:33:44:55"), "neither locally administered")
+        aps = json.loads(Path(v.APS_PATH).read_text(encoding="utf-8"))
+        aps["fe:11:22:30:44:55"] = {"ssid": "", "hidden": True, "ch": 36, "sec": "wpa2", "pmf": 0}
+        aps["7e:11:22:30:44:55"] = {"ssid": "element-0000", "ch": 36, "sec": "wpa2", "pmf": 0}
+        self.write(v.APS_PATH, aps)
+        rows = {a["bssid"]: a for a in v.snapshot(self.now)["aps"]}
+        self.assertEqual(rows["fe:11:22:30:44:55"]["sibling"]["bssid"], MINE, "your AP's hidden network")
+        self.assertEqual(rows["7e:11:22:30:44:55"]["sibling"]["bssid"], MINE, "a named network from your AP")
+        self.assertIsNone(rows["7e:11:22:30:44:55"]["trust"], "a hint, never trust")
+        self.assertNotIn("sibling", rows[NEIGHBOUR])
+
     def test_timeline(self):
         t = v.timeline(LAPTOP)
         self.assertEqual([e["kind"] for e in t["events"]], ["join", "kicked", "join"])

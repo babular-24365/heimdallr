@@ -147,6 +147,11 @@ class Timeline:
 
     # -- persistence -------------------------------------------------------------
 
+    def clear(self) -> None:
+        """Forget everything (Start fresh)."""
+        self._dev = {}
+        self._dirty = True
+
     def load(self) -> "Timeline":
         if self.path is None or not self.path.is_file():
             return self

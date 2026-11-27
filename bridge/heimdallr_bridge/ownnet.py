@@ -94,6 +94,7 @@ class OwnNetworks:
         self._learn_until: Dict[str, float] = {}  # ssid -> end of learning window
         self._alerted: Dict[str, float] = {}      # bssid -> last evil-twin alert
         self.restore_channels: Optional[List[int]] = None   # node plan before channel focus
+        self.fresh_at: float = 0.0                # the last Start fresh request carried out
         self._dirty = False
 
     def mark_dirty(self) -> None:
@@ -127,6 +128,19 @@ class OwnNetworks:
         if any(b in self._learned for b in self.distrusted):
             self._learned = {b: v for b, v in self._learned.items() if b not in self.distrusted}
             self._dirty = True
+
+    def start_fresh(self, at: float) -> None:
+        """Start fresh: forget the learned radios and reopen the learning window
+        for every network of yours, so your radios are learned again as they're
+        heard instead of raising evil-twin alerts. Your Trust / Untrust choices
+        stay. ``at`` is remembered so the same request isn't carried out twice."""
+        now = self._clock()
+        self._learned = {}
+        self._history = {}
+        self._alerted = {}
+        self._learn_until = {s: now + self.learn_s for s in self.ssids}
+        self.fresh_at = float(at)
+        self._dirty = True
 
     # -- queries -------------------------------------------------------------------
 
@@ -238,6 +252,7 @@ class OwnNetworks:
         if isinstance(data, dict):
             self._learned = {k.lower(): v for k, v in (data.get("learned") or {}).items() if isinstance(v, dict)}
             self._learn_until = {k: float(v) for k, v in (data.get("learn_until") or {}).items()}
+            self.fresh_at = float(data.get("fresh_at") or 0)
             rc = data.get("restore_channels")
             self.restore_channels = [c for c in rc if isinstance(c, int)] if isinstance(rc, list) else None
             self.ssids = sorted({v.get("ssid") for v in self._learned.values() if v.get("ssid")} |
@@ -250,7 +265,7 @@ class OwnNetworks:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.path.with_name(self.path.name + ".tmp")
         tmp.write_text(json.dumps({"learned": self._learned, "learn_until": self._learn_until,
-                                   "restore_channels": self.restore_channels},
+                                   "restore_channels": self.restore_channels, "fresh_at": self.fresh_at},
                                   indent=1, sort_keys=True, ensure_ascii=False), encoding="utf-8")
         os.replace(tmp, self.path)
         self._dirty = False

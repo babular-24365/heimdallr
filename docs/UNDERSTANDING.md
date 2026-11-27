@@ -1,0 +1,139 @@
+# Understanding what Heimdallr shows
+
+Heimdallr hears every Wi-Fi network around it, including ones your own
+equipment broadcasts that you never set up yourself. This guide explains what
+you'll see in the **Heimdallr Nodes** tab, which of it is normal, and how to
+tell when something deserves a closer look.
+
+Heimdallr's rule throughout: **a false alarm is better than a missed threat.**
+When it isn't sure, it tells you and leaves the decision to you.
+
+## Networks you didn't create
+
+Your access points almost certainly broadcast more networks than the ones you
+configured. Typical extras:
+
+- **Hidden networks.** A hidden network sends beacons with an empty name.
+  Access points use them for their own purposes: linking to each other
+  wirelessly (mesh), letting new devices of the same brand join for setup, or
+  a hidden network you created yourself.
+- **System networks with generated names.** Some vendors give these
+  networks names made of a word and a string of letters and digits. On
+  UniFi, for example:
+  - `element-` followed by 16 characters: the network new UniFi devices join
+    to be adopted over Wi-Fi (the **Auto-Link** setting, called *New Device
+    Auto-Link* or *Element Adoption* in some versions).
+  - `vwire-` followed by 16 characters: the wireless link between access
+    points (the **Wireless Meshing** setting).
+
+  These come from community reports rather than vendor documentation, and
+  menus move between versions; use your controller's settings search.
+- **Addresses your controller doesn't list.** Every network on every band of
+  an access point has its own radio address (BSSID). Controllers usually show
+  one address per access point, so most of these won't appear there. That
+  doesn't make them strangers.
+
+**Why Heimdallr can show a hidden network's name** when other Wi-Fi scanners
+show it blank: it also listens to the replies an access point sends when a
+device asks for that network by name, and keeps the name once it has heard
+one. It's the same hidden network; Heimdallr just knows what it's called.
+
+**If you don't need them**, you can usually switch them off: on UniFi, turn off
+Auto-Link (if you adopt devices with a cable) and Wireless Meshing (if every
+access point is wired). The access points are reconfigured when you save,
+which may restart their radios: see *Restarts cause short-lived alarms* below.
+
+## "Yours", hints, and what they mean
+
+The **Yours?** column in **Access Points**:
+
+| What it says | What it means |
+|---|---|
+| **yours** | Trusted: learned as yours, or trusted by you |
+| **yours** · same AP | Trusted automatically as another radio of an access point you already trust (same first five address bytes) |
+| **yours** · trusted by you | You clicked **Trust** |
+| **not trusted** | Broadcasting one of your network names from a radio Heimdallr hasn't learned as yours: an evil-twin alert |
+| **marked not yours** | You clicked **Untrust** |
+| **looks like another network of your AP: check, then Trust** | Not trusted, but its address follows the pattern of one of your trusted radios |
+| **your AP's hidden network** | A hidden network whose address follows the pattern of one of your trusted radios |
+| **a network of your AP** | A named network that isn't one of yours, coming from your access point's hardware (a system network, for example) |
+| *(empty)* | A neighbour's network, or one Heimdallr can't place |
+
+**How the "your AP" hints work.** Access points make each extra network's
+address from their own by small, predictable changes. Heimdallr compares a
+radio's address with your trusted radios and recognises three patterns:
+
+1. the first five bytes are identical (another radio of the same access point);
+2. the fourth byte differs and the "locally administered" bit is set, with
+   the rest identical;
+3. the first byte differs and the "locally administered" bit is set, with the
+   last five bytes identical.
+
+A stranger's access point matching that closely by chance is about one in a
+trillion. **But a hint is not proof:** anyone impersonating your network can
+copy an address. That's why Heimdallr never trusts a radio because of a hint.
+Trust only comes from the 15-minute learning window after you tick a network
+as yours, or from your own **Trust** click.
+
+**How to check a radio really is yours:** power-cycle one access point at a
+time and watch **Last heard** in Access Points. A radio that stops updating
+while that access point is off, and comes back when it's on, belongs to it.
+Your controller's client and device lists don't help here, since they don't
+show these extra addresses.
+
+## Restarts cause short-lived alarms
+
+When an access point restarts (a power cycle, a firmware update, or saving
+settings that re-provision it), Heimdallr can report, all within a minute or
+two:
+
+- **Broadcast deauth, 1 frame:** the access point telling its devices it's
+  going away. A handful of frames like this is routine; attacks send floods.
+- **A deauth flood from one of your devices:** a laptop or phone repeatedly
+  giving up on an access point that just vanished.
+- **"Now advertises weaker protection"** and then **"keeps switching
+  between …"**: while booting, an access point briefly advertises default
+  security settings before its configuration loads, which looks like a
+  downgrade and then like two transmitters sharing its address.
+
+Note when you restarted equipment. Findings from that minute are almost
+certainly the restart. The same findings **at a time nobody touched anything**,
+or a downgrade that **doesn't go away** after a few minutes, are worth
+investigating: that's what an impersonator would look like too.
+
+**Explain** helps here: its signal check compares the deauths' signal strength
+with the access point's own beacons. A close match means the access point
+itself sent them.
+
+## Keeping the list tidy
+
+| Tool | Where | What it does | Use it when |
+|---|---|---|---|
+| **Last heard** | Access Points | When each radio was last reported. The sensor re-reports radios it still hears at least every 10 minutes, so anything older than about 15 minutes has gone quiet. | Checking whether a network is still on air |
+| **Forget old radios** | Access Points | Removes radios not heard for 15 minutes, an hour or a day. Learned trust, settings and names stay. | You switched networks off and want them out of the list |
+| **Start fresh** | Settings | Forgets the learned access points, PMF readiness, the timeline and which radios were learned as yours, then learns your networks' radios again for 15 minutes. Settings, Trust / Untrust choices and device names stay. | After big changes to your network, or to start over |
+| *(automatic)* | | Radios not heard for 30 days are forgotten | |
+
+**Radios that are still on air always come back**, within about 10 minutes.
+Forgetting them doesn't stop them broadcasting; if one keeps returning, it's
+still being sent, and the place to switch it off is the equipment itself.
+
+After **Start fresh**, a radio of yours that isn't heard during the 15-minute
+learning window (one on a channel the sensor rarely visits, for example) will
+raise an evil-twin alert when it turns up later. Check it, then click
+**Trust**.
+
+## Unnamed devices
+
+In **PMF Readiness** and the **Timeline**, a device without a name shows as
+*unnamed* or *private address*, with an **ⓘ**:
+
+- **Unnamed:** Ragnar's scans haven't found it. Identify it from your access
+  point or controller's client list (vendor, IP address) or its own web page,
+  then give it a name with **Name**.
+- **Private address:** usually a phone, tablet or laptop with Wi-Fi privacy
+  on. Match it in your controller's client list.
+
+Either way, **a device you can't account for should be treated as possibly
+unauthorized**: block it at the access point or controller, then find out what
+it is.

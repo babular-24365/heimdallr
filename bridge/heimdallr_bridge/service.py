@@ -60,6 +60,8 @@ DEFAULTS = {
     "focus_own_channels": False,                    # listen only on your networks' channels
     "rescan_s": 5,                                  # how often to look for the node
     "silence_s": 90,                                # reconnect if the node goes quiet this long
+    "forget_request": None,                         # {"older_than_s", "at"}: the tab's "Forget old radios"
+    "fresh_request": None,                          # {"at"}: the tab's "Start fresh"
 }
 
 
@@ -121,6 +123,8 @@ class Bridge:
             "findings_written": 0,
             "frames_logged": 0,
         }
+        self._forget_old_radios(cfg.get("forget_request"))   # one made while the bridge was down
+        self._start_fresh(cfg.get("fresh_request"))
 
     # -- config ------------------------------------------------------------------
 
@@ -137,11 +141,60 @@ class Bridge:
         self.own.configure(cfg.get("own_ssids"), cfg.get("trusted_bssids"), self.aps.all(),
                            cfg.get("distrusted_bssids") or [])
         self.own.save()
+        self._forget_old_radios(cfg.get("forget_request"))
+        self._start_fresh(cfg.get("fresh_request"))
         self.cfg = cfg
         self.status["profile"] = cfg["alerts"]["profile"]
         self._own_status()
         self._save()
         self.update_focus()
+
+    def _forget_old_radios(self, req: object) -> None:
+        """The tab's "Forget old radios": drop learned APs not heard for
+        ``older_than_s`` before the request was made (``at``). Counting from the
+        request, not from now, makes it safe to apply again after a restart:
+        nothing heard since can match. Learned trust is kept, so a radio of
+        yours that was only quiet doesn't come back as an evil twin."""
+        if not isinstance(req, dict):
+            return
+        at, older = req.get("at"), req.get("older_than_s")
+        if not isinstance(at, (int, float)) or not isinstance(older, (int, float)) or older < 600:
+            return                          # under 10 min would catch radios still on air
+        gone = self.aps.forget_before(at - older)
+        last = self.status.get("last_forget") or {}
+        # Report a click's result, but not the empty re-check after a restart.
+        if gone or (last.get("at") != at and self._wall() - at < 120):
+            self.status["last_forget"] = {"at": at, "older_than_s": older, "removed": len(gone),
+                                          "applied_at": round(self._wall())}
+        if gone:
+            log.info("forgot %d radio(s) not heard for %d s before the request", len(gone), older)
+            self.aps.save(force=True)
+            self.status["aps_known"] = len(self.aps)
+
+    def _start_fresh(self, req: object) -> None:
+        """The tab's "Start fresh": forget the learned APs, PMF readiness, the
+        timeline and the learned trust, and reopen the 15-minute learning window
+        for your networks. Settings, your Trust / Untrust choices and device
+        names stay. Carried out once per request (``at``, remembered in the
+        trust file), so a restart doesn't wipe everything again. The node
+        re-reports each radio it still hears within 10 minutes, inside the
+        learning window, so your radios are learned again, not alerted on."""
+        if not isinstance(req, dict) or not isinstance(req.get("at"), (int, float)):
+            return
+        at = float(req["at"])
+        if at <= self.own.fresh_at:
+            return
+        for book in (self.aps, self.clients, self.timeline):
+            book.clear()
+            book.save(force=True)
+        self.own.start_fresh(at)
+        self.own.save()
+        log.info("started fresh: APs, PMF readiness, timeline and learned trust cleared; learning %s",
+                 ", ".join(self.own.ssids) or "nothing (no networks of yours set)")
+        self.status["last_fresh"] = {"at": at, "applied_at": round(self._wall())}
+        self.status["aps_known"] = 0
+        self.status["clients_known"] = 0
+        self._own_status()
 
     def _own_status(self) -> None:
         self.status["own_ssids"] = list(self.own.ssids)

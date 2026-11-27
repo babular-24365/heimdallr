@@ -9,6 +9,55 @@ Bridge versions before 0.5.0 are reconstructed from the history: the bridge
 itself reported `0.1.0` until 0.5.0, so a report saying `0.1.0` means "older
 than 0.5.0". Ragnar patches before 0.5.0 show as "applied (before 0.5.0)".
 
+## Ragnar patch 0.9.1 (2026-11-27)
+
+- The "looks like your AP" rule also recognises the other way APs make extra
+  networks' addresses: the **first byte** changed, the last five bytes equal
+  (e.g. `0a:11:22:33:44:55` and `86:11:22:33:44:55`). UniFi APs use both ways; only the
+  fourth-byte one was recognised, so most of a UniFi AP's hidden networks
+  showed no hint, and an extra network of one's own AP kept raising hourly
+  evil-twin alerts. The AI's "very likely the same AP" fact uses the same rule.
+- Networks that aren't yours but come from your AP's hardware are labelled
+  "a network of your AP" in Access Points.
+- Still only hints and facts, never trust.
+
+## Bridge 0.7.0, Ragnar patch 0.9.0 (2026-11-27)
+
+- **Start fresh** (Settings): forgets the learned APs, PMF readiness, the
+  timeline and which radios were learned as yours, and reopens the 15-minute
+  learning window for your networks, so your radios are learned again as the
+  sensor re-reports them (within 10 minutes) instead of raising evil-twin
+  alerts. Settings, Trust / Untrust choices and device names stay; Watchtower
+  isn't touched. Carried out once per click, even across restarts.
+- **Last heard** column in Access Points, so a radio that's still on air
+  (heard within the sensor's 10-minute report cycle) is easy to tell from one
+  that has gone quiet.
+- Bridge 0.6.0 and patch 0.8.0 (below) were only tried on the Pi; this
+  release includes them.
+
+## Bridge 0.6.0, Ragnar patch 0.8.0 (2026-11-27)
+
+- **Forget old radios** in Access Points: forget radios the sensor hasn't
+  heard for 15 minutes, an hour or a day, for example networks you've just
+  switched off. The tab writes a one-time request into the config and the
+  bridge carries it out within seconds; the count next to the heading shows
+  how many went. Radios still on air come back within 10 minutes. Learned
+  trust, settings and device names are kept.
+- Needs both the bridge and the patch updated.
+- After a bridge restart, the note no longer says "forgot 0 radios" (the
+  bridge re-checks the request at startup; only a click's result is shown).
+
+## Ragnar patch 0.7.2 (2026-11-27)
+
+- **Access Points:** a radio that isn't trusted but whose address follows the
+  pattern of one of your trusted radios (same first five bytes, or the
+  extra-network pattern: locally administered bit set, fourth byte changed)
+  gets a hint: "looks like another network of your AP: check, then Trust", or
+  for a hidden network, "your AP's hidden network". Many APs, UniFi among
+  them, make extra networks' addresses that way without listing them, so an
+  extra network of your own AP looked like an evil twin. Only a hint:
+  impersonators can pick any address, so trust stays your decision.
+
 ## Web flasher (2026-11-27)
 
 - Rebuilt on Espressif's esptool-js 0.7.1 instead of Tasmota's ESP Web Tools:

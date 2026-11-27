@@ -99,6 +99,11 @@ class ClientBook:
 
     # -- persistence -------------------------------------------------------------
 
+    def clear(self) -> None:
+        """Forget everything (Start fresh)."""
+        self._clients = {}
+        self._dirty = True
+
     def load(self) -> "ClientBook":
         if self.path is None or not self.path.is_file():
             return self

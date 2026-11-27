@@ -196,6 +196,46 @@ class BridgeOwnNetworksTest(unittest.TestCase):
         self.assertTrue(b.own.is_trusted(MINE_A))
         self.assertTrue(b.own.is_trusted(TWIN))                    # already known when the network was added
 
+
+    def test_forget_old_radios(self):
+        b = self.bridge(own_ssids=["Office WiFi"])                  # MINE_A learned and trusted at t=0
+        self.clock.t += 3600
+        b.aps.learn(ap(TWIN, ssid=""))                               # a hidden radio, heard an hour later
+        self.clock.t += 7200                                         # MINE_A silent for 3 h, TWIN for 2 h
+        b.aps.learn(ap(MINE_B))                                      # still on air
+        cfg = dict(b.cfg, forget_request={"older_than_s": 5400, "at": self.clock.t})
+        b.apply_config(cfg)
+        self.assertEqual(sorted(b.aps.all()), [MINE_B], "radios unheard for 90 min are gone")
+        self.assertEqual((b.status["last_forget"]["removed"], b.status["aps_known"]), (2, 1))
+        self.assertTrue(b.own.is_trusted(MINE_A), "learned trust is kept: no evil twin if it comes back")
+        self.clock.t += 3600
+        b.apply_config(cfg)                                          # applied again, e.g. after a restart
+        self.assertEqual(sorted(b.aps.all()), [MINE_B], "counted from the request: nothing heard since goes")
+        self.assertEqual(b.status["last_forget"]["removed"], 2, "the result stays")
+        b.apply_config(dict(cfg, forget_request={"older_than_s": 60, "at": self.clock.t}))
+        self.assertEqual(sorted(b.aps.all()), [MINE_B], "under 10 minutes is refused")
+
+
+    def test_start_fresh(self):
+        b = self.bridge(own_ssids=["Office WiFi"])                  # MINE_A learned at t=0
+        self.clock.t += 901                                          # learning window over
+        b.handle(ap(TWIN))                                           # evil twin alerted
+        b.clients.learn({"mac": "3c:00:00:00:00:01", "ssid": "Office WiFi", "bssid": MINE_A, "rsn": True, "pmf": 1})
+        cfg = dict(b.cfg, fresh_request={"at": self.clock.t})
+        b.apply_config(cfg)
+        self.assertEqual((len(b.aps), len(b.clients)), (0, 0))
+        self.assertFalse(b.own.is_trusted(MINE_A), "learned trust cleared")
+        self.assertEqual(list(b.own.learning()), ["Office WiFi"], "the learning window is open again")
+        self.assertIn("last_fresh", b.status)
+        n = len(self.findings.items)
+        self.clock.t += 300
+        b.handle(dict(ap(MINE_A), why="refresh"))                    # re-reported within the window
+        self.assertTrue(b.own.is_trusted(MINE_A), "learned again, not alerted")
+        self.assertEqual(len(self.findings.items), n)
+        b.apply_config(cfg)                                          # same request again, e.g. after a restart
+        self.assertEqual(len(b.aps), 1, "carried out once only")
+        self.assertTrue(b.own.is_trusted(MINE_A))
+
     def test_channel_focus_and_restore(self):
         b = self.bridge(own_ssids=["Office WiFi"], focus_own_channels=True)
         b.handle({"t": "cfg", "channels": [1, 6, 11, 36]})

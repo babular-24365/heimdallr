@@ -8,6 +8,10 @@ should see, so you can tell a pass from a fail without knowing the code.
 than ours (different Pis, USB devices, networks and AI models), whether its
 alerts are right, and where the instructions are unclear.
 
+Before you start, skim [Understanding what Heimdallr shows](UNDERSTANDING.md): it
+explains the hidden networks your own access points broadcast and the alarms a
+restart causes, so you can tell them apart from real problems.
+
 ## Ground rules
 
 - **Only use networks you own or are authorized to monitor.** Heimdallr only

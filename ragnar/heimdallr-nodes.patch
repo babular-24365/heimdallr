@@ -435,10 +435,10 @@ index 54018f2..dd9b9f3 100755
      # ===================================================================
 diff --git a/docs/heimdallr.md b/docs/heimdallr.md
 new file mode 100644
-index 0000000..d8e0373
+index 0000000..2af62cd
 --- /dev/null
 +++ b/docs/heimdallr.md
-@@ -0,0 +1,75 @@
+@@ -0,0 +1,109 @@
 +# Heimdallr — passive 2.4/5 GHz deauth sensor
 +
 +Heimdallr is a **passive Wi-Fi sensor**: a Seeed XIAO ESP32-C5 cabled to the Pi
@@ -455,7 +455,10 @@ index 0000000..d8e0373
 +  **Explain** button when Ragnar's AI is on.
 +- **Access Points** — every AP radio heard. "Your networks only" hides the
 +  neighbours; the **Yours?** column shows which radios are trusted, with
-+  Trust / Untrust buttons.
++  Trust / Untrust buttons, and hints when an untrusted or hidden radio looks
++  like another network of your own AP. **Forget old radios** removes radios
++  not heard for 15 minutes, an hour or a day, such as networks you've
++  switched off; ones still on air come back within 10 minutes.
 +- **PMF Readiness** — which devices would lose Wi-Fi if a network required
 +  PMF (Protected Management Frames, 802.11w), per network. Pick a network and
 +  **Plan with AI** writes a rollout plan: what blocks requiring PMF, what to
@@ -469,7 +472,10 @@ index 0000000..d8e0373
 +  account for should be treated as possibly unauthorized.
 +- **Settings** — your networks, the alert profile, channel focus, and the
 +  watch / ignore lists. Saved to `/etc/ragnar/heimdallr.json`; the bridge
-+  applies changes within a few seconds.
++  applies changes within a few seconds. **Start fresh** forgets what the
++  bridge learned (access points, PMF readiness, timeline, which radios are
++  yours) and learns your networks' radios again for 15 minutes; settings,
++  Trust / Untrust choices and device names stay.
 +
 +On the **Dashboard**, the AI card *Passive Monitoring & Wi-Fi Defense* adds a
 +**Wi-Fi sensor** section when Heimdallr is installed: the last 24 hours of
@@ -508,6 +514,34 @@ index 0000000..d8e0373
 +unless "Listen only on your networks' channels" is on, so it sees part of the
 +traffic.
 +
++## Hidden and system networks from your own access points
++
++Access points broadcast more networks than the ones you configured: hidden
++networks and system networks with generated names. On UniFi, `element-` plus
++16 characters is the network new devices join to be adopted over Wi-Fi
++(the Auto-Link setting) and `vwire-` plus 16 characters is the wireless mesh
++link (Wireless Meshing). Each network has its own radio address, and
++controllers usually don't list them. Heimdallr can show a hidden network's
++name because it also hears the access point's replies to devices asking for
++it by name.
++
++In Access Points, **your AP's hidden network** and **a network of your AP**
++mean the radio's address follows the pattern of one of your trusted radios.
++They are hints, not proof: an impersonator can copy an address, so nothing is
++trusted because of them. To check, power-cycle one access point at a time and
++watch **Last heard**. A network still on air comes back after **Forget old
++radios** or **Start fresh**; switch it off on the equipment.
++
++## Restarts cause short-lived alarms
++
++When an access point restarts or is re-provisioned, expect within a minute or
++two: single-frame broadcast deauths from it, a deauth flood from a device
++giving up on it, and "weaker protection" then "keeps switching between"
++findings while it boots with default settings. Findings from the minute
++someone restarted equipment are almost certainly that. The same findings when
++nobody touched anything, or a downgrade that persists, are worth
++investigating.
++
 +## Asking the assistant
 +
 +The chat assistant can read Heimdallr directly: ask "what has Heimdallr seen?",
@@ -516,10 +550,10 @@ index 0000000..d8e0373
 +three bytes before they reach the AI.
 diff --git a/heimdallr_view.py b/heimdallr_view.py
 new file mode 100644
-index 0000000..f85ab03
+index 0000000..0fa17ed
 --- /dev/null
 +++ b/heimdallr_view.py
-@@ -0,0 +1,1132 @@
+@@ -0,0 +1,1174 @@
 +#!/usr/bin/env python3
 +"""heimdallr_view.py — read-only view of Heimdallr sensor nodes for the Mesh tab.
 +
@@ -548,7 +582,7 @@ index 0000000..f85ab03
 +import time
 +
 +# Version of this Heimdallr patch to Ragnar (heimdallr_bridge --report reads it).
-+VERSION = '0.7.1'
++VERSION = '0.9.1'
 +
 +STATUS_PATH = '/var/lib/heimdallr/status.json'
 +APS_PATH = '/var/lib/heimdallr/aps.json'
@@ -565,6 +599,7 @@ index 0000000..f85ab03
 +MAX_LIST = 64
 +MAX_NAMES = 500           # names given in the tab (the bridge config's `known`)
 +MAX_NAME_LEN = 40
++FORGET_CHOICES = (900, 3600, 86400)   # Forget old radios: 15 min, 1 h, 1 day
 +
 +STALE_AFTER = 90          # node heartbeats every 30 s
 +MAX_APS = 300
@@ -765,6 +800,25 @@ index 0000000..f85ab03
 +    return name
 +
 +
++def _mark_siblings(aps):
++    """Adds 'sibling' ({bssid, ssid}) to radios that aren't trusted but whose
++    address follows the pattern of one of your trusted radios: same first five
++    bytes, or an extra-network pattern (see _likely_sibling). Covers hidden
++    networks, networks that aren't yours but come from your AP, and untrusted
++    radios using your network names. Many APs, UniFi among them, make extra
++    networks' addresses that way and their controllers don't list them, so an
++    extra network of your own AP looked like an evil twin. A hint for the owner only:
++    it never trusts a radio, since an impersonator can pick any address."""
++    mine = [a for a in aps if a.get('trust') in ('manual', 'learned', 'same_ap')]
++    for a in aps:
++        if a.get('trust') in ('manual', 'learned', 'same_ap'):
++            continue
++        b = next((m for m in mine if _family(m['bssid']) == _family(a['bssid'])
++                  or _likely_sibling(m['bssid'], a['bssid'])), None)
++        if b:
++            a['sibling'] = {'bssid': b['bssid'], 'ssid': b.get('ssid') or ''}
++
++
 +def _clean_macs(values, prefixes=False):
 +    out = []
 +    for v in values or []:
@@ -814,6 +868,17 @@ index 0000000..f85ab03
 +        if payload['profile'] not in PROFILES:
 +            raise ValueError('profile must be one of: %s' % ', '.join(PROFILES))
 +        alerts['profile'] = payload['profile']
++    if payload.get('fresh') is True:
++        # "Start fresh": one request the bridge carries out once (it remembers `at`).
++        cfg['fresh_request'] = {'at': round(time.time())}
++    if 'forget' in payload:
++        # "Forget old radios": a one-time request the bridge carries out (it
++        # owns aps.json). Counted from now, so applying it again is harmless.
++        req = payload['forget']
++        older = req.get('older_than_s') if isinstance(req, dict) else None
++        if older not in FORGET_CHOICES:
++            raise ValueError('forget needs older_than_s: one of %s' % ', '.join(str(x) for x in FORGET_CHOICES))
++        cfg['forget_request'] = {'older_than_s': older, 'at': round(time.time())}
 +    if 'focus_own_channels' in payload:
 +        cfg['focus_own_channels'] = bool(payload['focus_own_channels'])
 +    if 'watch' in payload:
@@ -1010,18 +1075,26 @@ index 0000000..f85ab03
 +
 +
 +def _likely_sibling(a, b):
-+    """Looser test for an extra network (often hidden) on the same AP: many APs
-+    make its address by setting the locally administered bit and changing the
-+    fourth byte, e.g. 0c:11:22:30:44:55 -> 0e:11:22:10:44:55. Same bytes 2, 3, 5
-+    and 6, first byte equal apart from that bit, and one of them has it set.
-+    Only used to word the AI's facts ("very likely"); never to trust a radio."""
++    """Looser test for an extra network (often hidden) on the same AP. APs make
++    its address in one of two ways, with the locally administered bit set on
++    one of the two addresses:
++    - change the fourth byte: 0c:11:22:30:44:55 -> 0e:11:22:10:44:55 (bytes 2,
++      3, 5 and 6 equal, first byte equal apart from that bit);
++    - change the first byte: 0a:11:22:33:44:55 -> 86:11:22:33:44:55 (the last
++      five bytes equal). Seen on UniFi APs, which used both.
++    A stranger matching that much by chance is about one in a trillion, but an
++    impersonator can copy addresses: this only words the AI's facts ("very
++    likely") and the owner's hints; it never trusts a radio."""
 +    try:
 +        x, y = a.lower().split(':'), b.lower().split(':')
 +        if len(x) != 6 or len(y) != 6 or a.lower() == b.lower():
 +            return False
 +        f0, g0 = int(x[0], 16), int(y[0], 16)
-+        return ((f0 & ~0x02) == (g0 & ~0x02) and bool((f0 | g0) & 0x02)
-+                and x[1:3] == y[1:3] and x[4:] == y[4:])
++        if not (f0 | g0) & 0x02:
++            return False
++        fourth = (f0 & ~0x02) == (g0 & ~0x02) and x[1:3] == y[1:3] and x[4:] == y[4:]
++        first = x[1:] == y[1:]
++        return fourth or first
 +    except (AttributeError, ValueError):
 +        return False
 +
@@ -1608,6 +1681,7 @@ index 0000000..f85ab03
 +                'trust': _trust_state(bssid, a.get('ssid') or '', settings, learned),
 +            })
 +        aps.sort(key=lambda a: ((a['ssid'] or '~').lower(), a['ch'] or 0, a['bssid']))
++        _mark_siblings(aps)
 +
 +    findings = []
 +    # The node's own findings counter restarts with the bridge; count the saved
@@ -1634,6 +1708,8 @@ index 0000000..f85ab03
 +    own = {
 +        'learning': (status or {}).get('learning') or {} if isinstance(status, dict) else {},
 +        'focus_channels': (status or {}).get('focus_channels') if isinstance(status, dict) else None,
++        'last_forget': (status or {}).get('last_forget') if isinstance(status, dict) else None,
++        'last_fresh': (status or {}).get('last_fresh') if isinstance(status, dict) else None,
 +        'untrusted': sum(1 for a in aps if a['trust'] in ('untrusted', 'distrusted')),
 +    }
 +
@@ -1669,7 +1745,7 @@ index 7b1553c..9c83376 100755
  
  # Directories globbed for `*.jsonl`; the basename becomes the source name. This is
 diff --git a/web/index_modern.html b/web/index_modern.html
-index dd7ea11..c7b5eef 100644
+index dd7ea11..1b9181e 100644
 --- a/web/index_modern.html
 +++ b/web/index_modern.html
 @@ -4441,6 +4441,7 @@
@@ -1680,7 +1756,7 @@ index dd7ea11..c7b5eef 100644
                  </div>
              </div>
  
-@@ -4819,6 +4820,152 @@
+@@ -4819,6 +4820,169 @@
                  </div>
              </div><!-- /mesh-view-cyd -->
  
@@ -1730,14 +1806,22 @@ index dd7ea11..c7b5eef 100644
 +                            <div class="flex items-center gap-3 flex-wrap">
 +                            <label id="heimdallr-aps-own-label" class="hidden flex items-center gap-1.5 text-sm text-gray-300 cursor-pointer"><input id="heimdallr-aps-own" type="checkbox" onchange="heimdallrOwnOnlyChanged()" class="rounded bg-slate-900 border-slate-700">Your networks only</label>
 +                            <input id="heimdallr-aps-filter" type="text" oninput="renderHeimdallrAps()" placeholder="Filter by name, BSSID, channel…" class="bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-sm w-64 max-w-full">
++                            <span class="flex items-center gap-1.5 text-sm" title="Removes radios the sensor hasn't heard for this long, such as networks you've switched off. Radios still on air come back within about 10 minutes. Trust choices and settings stay.">
++                                <select id="heimdallr-forget-age" class="bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-sm">
++                                    <option value="900">not heard for 15 min</option>
++                                    <option value="3600">not heard for 1 hour</option>
++                                    <option value="86400">not heard for 1 day</option>
++                                </select>
++                                <button type="button" onclick="heimdallrForgetOld(this)" class="text-xs px-2 py-1.5 rounded bg-slate-700 hover:bg-slate-600 text-white">Forget old radios</button>
++                            </span>
 +                            </div>
 +                        </div>
 +                        <div class="overflow-x-auto">
 +                            <table class="w-full text-sm">
 +                                <thead class="text-xs text-gray-500 uppercase text-left">
-+                                    <tr><th class="py-2 pr-3">Network</th><th class="py-2 pr-3">Yours?</th><th class="py-2 pr-3">Band</th><th class="py-2 pr-3">Ch</th><th class="py-2 pr-3">Security</th><th class="py-2 pr-3">PMF</th><th class="py-2 pr-3">Signal</th><th class="py-2">BSSID</th></tr>
++                                    <tr><th class="py-2 pr-3">Network</th><th class="py-2 pr-3">Yours?</th><th class="py-2 pr-3">Band</th><th class="py-2 pr-3">Ch</th><th class="py-2 pr-3">Security</th><th class="py-2 pr-3">PMF</th><th class="py-2 pr-3">Signal</th><th class="py-2 pr-3" title="When the bridge last had a report of this radio. The sensor re-reports radios it still hears at least every 10 minutes.">Last heard</th><th class="py-2">BSSID</th></tr>
 +                                </thead>
-+                                <tbody id="heimdallr-aps-body" class="divide-y divide-slate-700/50"><tr><td colspan="8" class="py-3 text-gray-500">No APs learned yet.</td></tr></tbody>
++                                <tbody id="heimdallr-aps-body" class="divide-y divide-slate-700/50"><tr><td colspan="9" class="py-3 text-gray-500">No APs learned yet.</td></tr></tbody>
 +                            </table>
 +                        </div>
 +                    </div>
@@ -1825,20 +1909,29 @@ index dd7ea11..c7b5eef 100644
 +                            <button onclick="renderHeimdallrSettings(true)" class="bg-slate-700 hover:bg-slate-600 text-white px-4 py-2 rounded-lg text-sm transition-colors">Undo changes</button>
 +                            <span id="heimdallr-set-msg" class="text-sm"></span>
 +                        </div>
++
++                        <div class="mt-6 pt-4 border-t border-slate-700/60">
++                            <h5 class="font-semibold text-sm mb-1">Start fresh</h5>
++                            <p class="text-xs text-gray-400 mb-2">Forgets the learned access points, PMF readiness, the timeline and which radios were learned as yours, then learns your networks' radios again for 15 minutes. Your settings, Trust / Untrust choices and device names stay; Watchtower's findings aren't touched. The access point list refills within about 10 minutes.</p>
++                            <div class="flex items-center gap-3 flex-wrap">
++                                <button type="button" onclick="heimdallrStartFresh(this)" class="bg-slate-700 hover:bg-red-700 text-white px-4 py-2 rounded-lg text-sm transition-colors">Start fresh</button>
++                                <span id="heimdallr-fresh-msg" class="text-sm text-gray-400"></span>
++                            </div>
++                        </div>
 +                    </div>
 +                </div>
 +            </div><!-- /mesh-view-heimdallr -->
-+            <script src="/web/scripts/heimdallr.js?v=0.7.1" defer></script>
++            <script src="/web/scripts/heimdallr.js?v=0.9.1" defer></script>
 +
              <!-- File Transfer view -->
              <div id="mesh-view-transfer" class="hidden">
                  <div class="glass rounded-xl p-6">
 diff --git a/web/scripts/heimdallr.js b/web/scripts/heimdallr.js
 new file mode 100644
-index 0000000..9073d77
+index 0000000..65aaae1
 --- /dev/null
 +++ b/web/scripts/heimdallr.js
-@@ -0,0 +1,542 @@
+@@ -0,0 +1,599 @@
 +// Heimdallr Nodes tab (Ragnar Mesh → Heimdallr Nodes): passive 2.4/5 GHz deauth
 +// sensors on USB, read through the Heimdallr bridge's files by heimdallr_view.py.
 +// Kept in its own file, like skyview.js, so Ragnar's own script and its cache
@@ -2028,16 +2121,72 @@ index 0000000..9073d77
 +    }).catch(err => alert('Could not save: ' + (err && err.message ? err.message : err)));
 +}
 +
++// "Forget old radios": asks the bridge (through the config) to drop radios it
++// hasn't heard for the chosen time, e.g. networks you've switched off.
++function heimdallrForgetOld(btn) {
++    const sel = document.getElementById('heimdallr-forget-age');
++    const secs = Number(sel ? sel.value : 900);
++    const label = sel ? sel.options[sel.selectedIndex].text : 'not heard for 15 min';
++    if (!window.confirm(`Forget radios ${label}?\n\nThey disappear from Access Points. Any still on air come back within about 10 minutes. Your Trust choices, settings and device names stay.`)) return;
++    if (btn) btn.disabled = true;
++    postAPI('/api/heimdallr/settings', { forget: { older_than_s: secs } }).then(() => {
++        if (typeof showNotification === 'function') showNotification('Asked the bridge to forget old radios', 'success');
++        setTimeout(() => { loadHeimdallrNodes(); if (btn) btn.disabled = false; }, 6000);   // the bridge applies it within a few seconds
++    }).catch(err => { if (btn) btn.disabled = false; alert('Could not save: ' + (err && err.message ? err.message : err)); });
++}
++
++// Last heard: within the sensor's 10-minute report cycle is "on air"; older is fading.
++function _heimdallrHeardCls(ts) {
++    if (!ts) return 'text-gray-500';
++    const age = Date.now() / 1000 - ts;
++    return age <= 900 ? 'text-gray-300' : (age <= 3600 ? 'text-amber-400' : 'text-gray-500');
++}
++
++// "Start fresh" (Settings): asks the bridge to forget what it learned and
++// learn your networks' radios again for 15 minutes.
++function heimdallrStartFresh(btn) {
++    if (!window.confirm("Start fresh?\n\nThis forgets the learned access points, PMF readiness, the timeline and which radios were learned as yours, then learns your networks' radios again for 15 minutes.\n\nYour settings, Trust / Untrust choices and device names stay. Watchtower's findings aren't touched.")) return;
++    if (btn) btn.disabled = true;
++    const msg = document.getElementById('heimdallr-fresh-msg');
++    postAPI('/api/heimdallr/settings', { fresh: true }).then(() => {
++        if (msg) msg.textContent = 'Asked the bridge to start fresh…';
++        setTimeout(() => {
++            loadHeimdallrNodes();
++            if (btn) btn.disabled = false;
++            if (msg) msg.textContent = "Started fresh: your networks' radios are being learned again (15 min); the access point list refills within about 10 minutes.";
++        }, 6000);
++    }).catch(err => {
++        if (btn) btn.disabled = false;
++        if (msg) msg.textContent = 'Not started: ' + (err && err.message ? err.message : err);
++    });
++}
++
++function _heimdallrForgetNote() {
++    const f = ((_heimdallrData || {}).own || {}).last_forget;
++    if (!f || !f.applied_at || Date.now() / 1000 - f.applied_at > 3600) return '';   // show it for an hour
++    return ` · forgot ${f.removed} radio${f.removed === 1 ? '' : 's'} ${_cydAgo(Math.max(0, Math.round(Date.now() / 1000 - f.applied_at)))}`;
++}
++
 +function _heimdallrTrustCell(a) {
 +    const btn = (label, action, cls) =>
 +        `<button data-bssid="${escapeAttr(a.bssid)}" data-action="${action}" onclick="heimdallrTrust(this.dataset.bssid, this.dataset.action)" class="ml-1.5 text-xs px-1.5 py-0.5 rounded ${cls}">${label}</button>`;
++    // A radio whose address follows the pattern of one of your trusted radios
++    // (often an extra or hidden network of your own AP): a hint, never trust.
++    const sib = a.sibling ? `${a.sibling.ssid || 'hidden network'} …${a.sibling.bssid.slice(-8)}` : '';
++    const sibHint = sib
++        ? `<div class="text-xs text-amber-300" title="Its address follows the pattern your AP uses for extra networks. An impersonator can copy addresses too, so check (for example by power-cycling that AP) before trusting.">looks like another network of your AP (${escapeHtml(sib)}): check, then Trust</div>`
++        : '';
 +    switch (a.trust) {
 +        case 'manual':   return `<span class="text-green-400">yours</span> <span class="text-xs text-gray-500">trusted by you</span>${btn('Untrust', 'untrust', 'bg-slate-700 hover:bg-red-700 text-white')}`;
 +        case 'learned':  return `<span class="text-green-400">yours</span>${btn('Untrust', 'untrust', 'bg-slate-700 hover:bg-red-700 text-white')}`;
 +        case 'same_ap':  return `<span class="text-green-400">yours</span> <span class="text-xs text-gray-500">same AP</span>${btn('Untrust', 'untrust', 'bg-slate-700 hover:bg-red-700 text-white')}`;
-+        case 'untrusted':  return `<span class="text-red-400 font-semibold">not trusted</span>${btn('Trust', 'trust', 'bg-Ragnar-600 hover:bg-Ragnar-700 text-white')}`;
-+        case 'distrusted': return `<span class="text-red-400">marked not yours</span>${btn('Trust', 'trust', 'bg-slate-700 hover:bg-slate-600 text-white')}`;
-+        default: return '';
++        case 'untrusted':  return `<span class="text-red-400 font-semibold">not trusted</span>${btn('Trust', 'trust', 'bg-Ragnar-600 hover:bg-Ragnar-700 text-white')}${sibHint}`;
++        case 'distrusted': return `<span class="text-red-400">marked not yours</span>${btn('Trust', 'trust', 'bg-slate-700 hover:bg-slate-600 text-white')}${sibHint}`;
++        default:
++            if (!a.sibling) return '';
++            return a.ssid
++                ? `<span class="text-gray-400" title="This network isn't one of yours, but its address follows the pattern of your AP (${escapeAttr(sib)}): most likely your AP broadcasts it too.">a network of your AP</span>`
++                : `<span class="text-gray-400" title="A hidden network whose address follows the pattern of your AP (${escapeAttr(sib)}): most likely that AP's own hidden network.">your AP's hidden network</span>`;
 +    }
 +}
 +
@@ -2066,10 +2215,10 @@ index 0000000..9073d77
 +    if (count) {
 +        // "19 of 80 radios" while a filter hides some, so the hidden neighbours are obvious.
 +        const total = (_heimdallrData || {}).aps_total || _heimdallrAps.length;
-+        count.textContent = !total ? '' : (rows.length < total ? `— ${rows.length} of ${total} radios` : `— ${total} radios`);
++        count.textContent = (!total ? '' : (rows.length < total ? `— ${rows.length} of ${total} radios` : `— ${total} radios`)) + _heimdallrForgetNote();
 +    }
 +    if (!rows.length) {
-+        body.innerHTML = `<tr><td colspan="8" class="py-3 text-gray-500">${_heimdallrAps.length ? 'No matches.' : 'No APs learned yet.'}</td></tr>`;
++        body.innerHTML = `<tr><td colspan="9" class="py-3 text-gray-500">${_heimdallrAps.length ? 'No matches.' : 'No APs learned yet.'}</td></tr>`;
 +        return;
 +    }
 +    body.innerHTML = rows.map(a => `<tr>
@@ -2080,6 +2229,7 @@ index 0000000..9073d77
 +        <td class="py-1.5 pr-3">${escapeHtml(a.sec || '')}</td>
 +        <td class="py-1.5 pr-3 ${a.pmf === 0 ? 'text-amber-400' : 'text-gray-300'}">${escapeHtml(pmfText[a.pmf] ?? '')}</td>
 +        <td class="py-1.5 pr-3 text-gray-400 whitespace-nowrap">${a.rssi != null ? escapeHtml(String(a.rssi)) + ' dBm' : ''}</td>
++        <td class="py-1.5 pr-3 whitespace-nowrap ${_heimdallrHeardCls(a.last_seen)}">${a.last_seen ? escapeHtml(_cydAgo(Math.max(0, Math.round(Date.now() / 1000 - a.last_seen)))) : ''}</td>
 +        <td class="py-1.5 font-mono text-xs text-gray-400">${escapeHtml(a.bssid)}</td>
 +    </tr>`).join('');
 +}
