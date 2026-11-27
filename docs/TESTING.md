@@ -47,10 +47,12 @@ alerts are right, and where the instructions are unclear.
 
 ## 2. Install the bridge on the Pi (10 min)
 
-Copy the `bridge` folder to the Pi, plug the XIAO into the Pi, then:
+Plug the XIAO into the Pi, get this repository onto it (as in the
+[quick start](../README.md#quick-start)), then install the bridge:
 
 ```bash
-cd ~/bridge && sudo bash install.sh
+git clone https://github.com/babular-24365/heimdallr.git ~/heimdallr
+cd ~/heimdallr/bridge && sudo bash install.sh
 ```
 
 | Check | Pass |
@@ -70,6 +72,7 @@ If your Ragnar is newer and `git apply --check` complains, tell us your
 version and skip to 4 with what works.
 
 ```bash
+cp ~/heimdallr/ragnar/heimdallr-nodes.patch ~/
 cd /home/ragnar/Ragnar
 git apply --check ~/heimdallr-nodes.patch      # must print nothing
 git apply ~/heimdallr-nodes.patch
@@ -85,6 +88,7 @@ Then reload the web UI with **Ctrl+F5**.
 | 3.3 The tiles fill in | Mgmt frames and Deauth say "since <time>"; Findings says "last 24 h" |
 | 3.4 Each bubble opens: Findings, Access Points, PMF Readiness, Timeline, Settings | No errors, no blank sections |
 | 3.5 Any other Ragnar feature you use | Still works as before |
+| 3.6 Under the node status, a line `Heimdallr: tab … · bridge … · firmware …` | The three versions match the setup report (see *Reporting*); none says "not reported" |
 
 ## 4. Your networks and settings (15 min, then wait 15 min)
 
@@ -124,6 +128,12 @@ that's expected.
 | 6.1 **PMF Readiness** lists them with a status (ready / would lose Wi-Fi / unknown / open) | Phones from the last few years show **ready** |
 | 6.2 **Timeline** lists them; picking one shows **Joined <network> · <band> ch N** | Times match when you reconnected |
 | 6.3 Some reconnects may be missing | Expected: the sensor hops channels. Note roughly how many of your reconnects appeared. |
+| 6.4 A device without a name shows *unnamed* (or *private address*) with an **ⓘ** | Hovering the ⓘ explains how to identify it, and that one you can't account for should be treated as possibly unauthorized |
+| 6.5 On an unnamed device you have identified, click **Name**, enter a name | It shows at once with "(named here)", in PMF Readiness and in the Timeline |
+| 6.6 **Rename** it and leave the name empty | The name is removed and the ⓘ comes back |
+| 6.7 A device Ragnar already names | Has no Name button |
+
+If every device already has a name, skip 6.4–6.6 and note that in your report.
 
 ## 7. Channel focus (5 min)
 
@@ -151,7 +161,7 @@ Needs Ragnar's AI on. Tell us your **provider and model** (e.g. OpenAI
 gpt-5.4-nano, Ollama qwen2.5:3b) and whether it has a GPU.
 
 **On a self-hosted model, let the Dashboard finish first:** wait until its AI
-cards have loaded before 9.1–9.3, or the request queues behind Ragnar's AI
+cards have loaded before 9.1–9.4, or the request queues behind Ragnar's AI
 Insights (see [Heimdallr - AI Insights Integration](../README.md#heimdallr---ai-insights-integration)).
 If one still times out, wait a minute and retry, and note it in your report.
 That isn't a failure.
@@ -160,19 +170,23 @@ That isn't a failure.
 |---|---|
 | 9.1 **Explain** on a finding | An answer with Verdict / Evidence / Likely cause / Recommended actions, within 3 minutes |
 | 9.2 **Explain with AI** on a device in Timeline | A short history and likely cause |
-| 9.3 **PMF Readiness** → pick a network → **Plan with AI** | A rollout plan; with "All networks" selected the button reads "Pick a network to plan" |
-| 9.4 Chat assistant: "what has Heimdallr seen today?" | It uses the Heimdallr tool and the answer matches the tab |
-| 9.5 Dashboard → *Passive Monitoring & Wi-Fi Defense* → Show More | A **Wi-Fi sensor** section; the title includes "Heimdallr: N in 24 h" |
-| 9.6 *(only with a monitor-mode adapter)* Wi-Fi Defense scan → **Analyze with AI** | A **Heimdallr sensor** section; status says "covers ... + Heimdallr sensor" |
+| 9.3 **PMF Readiness** → pick a network with devices that would lose Wi-Fi → **Plan with AI** | **Readiness** says "Not ready yet" and names those devices; **Blockers** lists exactly them, one line each, matching the tiles. Rollout steps deal with them *before* requiring PMF and end with setting PMF back to optional if a device can't join. No access point is listed as a device. |
+| 9.4 **Plan with AI** on a network with none at risk | **Readiness** says "Ready for the devices seen so far"; **Blockers** says "None" |
+| 9.5 With "All networks" selected | The button reads "Pick a network to plan" |
+| 9.6 Chat assistant: "what has Heimdallr seen today?" | It uses the Heimdallr tool and the answer matches the tab |
+| 9.7 Dashboard → *Passive Monitoring & Wi-Fi Defense* → Show More | A **Wi-Fi sensor** section; the title includes "Heimdallr: N in 24 h" |
+| 9.8 *(only with a monitor-mode adapter)* Wi-Fi Defense scan → **Analyze with AI** | A **Heimdallr sensor** section; status says "covers ... + Heimdallr sensor" |
 
 For each, note whether the answer was **right**, **partly right** or
 **wrong**, and how long it took. Wrong answers are as useful as right ones.
+In a Plan with AI, Readiness and Blockers are written by Heimdallr itself;
+the Rollout steps and Watch-outs are the AI's, so judge those most closely.
 
 ## 10. Remove it (5 min)
 
 ```bash
 cd /home/ragnar/Ragnar && git apply -R ~/heimdallr-nodes.patch && sudo systemctl restart ragnar
-cd ~/bridge && sudo bash install.sh uninstall
+cd ~/heimdallr/bridge && sudo bash install.sh uninstall
 ```
 
 | Check | Pass |
@@ -188,7 +202,7 @@ report**. The form asks for:
 1. **The setup report.** On the Pi, run this and paste the whole output:
 
    ```bash
-   cd ~/bridge && python3 -m heimdallr_bridge --report
+   cd ~/heimdallr/bridge && python3 -m heimdallr_bridge --report
    ```
 
    It lists versions, settings and counts only (firmware, Ragnar version,
@@ -206,7 +220,7 @@ For something broken, use **New issue → Bug report** instead. It asks for the
 same report with the bridge log added:
 
 ```bash
-cd ~/bridge && sudo python3 -m heimdallr_bridge --report --with-log
+cd ~/heimdallr/bridge && sudo python3 -m heimdallr_bridge --report --with-log
 ```
 
 The log part replaces MAC addresses, IPs and every network and device name

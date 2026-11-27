@@ -46,7 +46,7 @@ body:
       label: Report with log
       description: |
         On the Pi, run this and paste the output:
-        `cd ~/bridge && sudo python3 -m heimdallr_bridge --report --with-log`
+        `cd ~/heimdallr/bridge && sudo python3 -m heimdallr_bridge --report --with-log`
         The log part masks addresses and known names as MAC-1, IP-1, NAME-1, but please read it before posting: masking is best-effort.
       render: text
     validations:

@@ -15,7 +15,7 @@ body:
       label: Setup report
       description: |
         On the Pi, run this and paste the whole output:
-        `cd ~/bridge && python3 -m heimdallr_bridge --report`
+        `cd ~/heimdallr/bridge && python3 -m heimdallr_bridge --report`
       render: text
     validations:
       required: true
