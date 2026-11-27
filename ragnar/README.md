@@ -4,7 +4,7 @@
 
 It modifies Ragnar's own source, so it is under **Ragnar's licence**, not this repository's MIT licence, and it is an unofficial proposal, not official Ragnar. See [NOTICE.md](NOTICE.md).
 
-**Made against:** Ragnar `b983b12` (main, 2026-11-25, "Merge pull request #1098 … zap-remote-offload"). It also applies unchanged to the earlier `08b5c7d2`: the commits in between don't touch any file the patch changes. On a newer Ragnar, `git apply --check` tells you whether it still fits.
+**Made against:** Ragnar `6d60234` (main, 2026-11-26, "Merge pull request #1115 … duplicate-wifi-profiles"). It needs Ragnar's 3-minute AI timeout (from `9675d5c`), so it doesn't target older Ragnar; patch 0.6.0 for `b983b12` is in this repository's history (commit `2ba70b2`). On a newer Ragnar, `git apply --check` tells you whether it still fits.
 
 ## What it changes
 
@@ -13,7 +13,7 @@ It modifies Ragnar's own source, so it is under **Ragnar's licence**, not this r
 | `heimdallr_view.py` (new) | Reads the files the Heimdallr bridge already writes: `/var/lib/heimdallr/status.json`, `aps.json`, `clients.json`, `trusted.json`, `timeline.json`, and the last findings in `/var/log/ragnar/heimdallr.jsonl`. Works out PMF readiness per device and network. Its only write is the bridge config, from the Settings section. Costs nothing when Heimdallr isn't installed. |
 | `watchtower.py` | Adds Heimdallr to Watchtower's known sources, so its findings are labelled "Heimdallr (2.4/5 GHz deauth sensor)" like the CYD's. |
 | `webapp_modern.py` | Routes behind Ragnar's normal login: `GET /api/heimdallr/nodes` and `GET /api/heimdallr/timeline?mac=` (read-only); `POST /api/heimdallr/settings`, which validates and saves the Settings section and device names (`known`) into `/etc/ragnar/heimdallr.json`, keeping any other keys (the bridge applies it within a few seconds); `POST /api/ai/heimdallr-explain`, which sends one finding's or one device's evidence to Ragnar's AI; and `POST /api/ai/heimdallr-pmf-plan`, which asks it for a plan to require PMF on one network. `_build_ai_posture()` and `/api/ai/wifidef-analyze` add a compact Heimdallr block (`heimdallr_view.posture_summary()`) to the Dashboard's AI posture data. Also two read-only chat tools in the route table (`get_heimdallr`, `get_heimdallr_device`). |
-| `ai_service.py` | `analyze_heimdallr()` explains a finding or a device's history and `analyze_pmf_plan()` writes a PMF rollout plan for one network; `analyze_security_posture()` (the Dashboard's *Passive Monitoring & Wi-Fi Defense* card) gains a **Wi-Fi sensor** section when a Heimdallr block is present, with the longer timeout, and is unchanged otherwise; `analyze_wifi_defense()` (Analyze with AI on the Wi-Fi Defense page) gains a **Heimdallr sensor** section the same way; written like Ragnar's other analyses (cached, same language setting, works with OpenAI or a self-hosted model). `_ask()` gains an optional per-call `timeout`; only Heimdallr uses it (90 s, no retry), because a self-hosted model may be busy with Ragnar's other AI requests. Every other call keeps the client's 20 s. |
+| `ai_service.py` | `analyze_heimdallr()` explains a finding or a device's history and `analyze_pmf_plan()` writes a PMF rollout plan for one network; `analyze_security_posture()` (the Dashboard's *Passive Monitoring & Wi-Fi Defense* card) gains a **Wi-Fi sensor** section when a Heimdallr block is present, and is unchanged otherwise; `analyze_wifi_defense()` (Analyze with AI on the Wi-Fi Defense page) gains a **Heimdallr sensor** section the same way; written like Ragnar's other analyses (cached, same language setting, works with OpenAI or a self-hosted model). Heimdallr's calls use Ragnar's own AI timeout (3 minutes, one retry), long enough for a self-hosted model busy with Ragnar's other AI requests. |
 | `ai_chat.py` | The two chat tools and their result shaping, sized for small local models. MAC addresses are shortened to their last three bytes. |
 | `docs/heimdallr.md` (new) | What Heimdallr is, its sections and findings, so the chat's documentation search can answer questions about it. |
 | `web/index_modern.html` | The tab button and the view, plus a script cache-buster bump so browsers load the new script. |
@@ -63,7 +63,7 @@ To confirm the changed files hold only this patch:
 git diff --stat web/index_modern.html web/scripts/ragnar_modern.js webapp_modern.py watchtower.py ai_service.py ai_chat.py
 ```
 
-Expect about 148, 527 and 139 changed lines, 278 in `ai_service.py`, 89 in `ai_chat.py` and 5 in `watchtower.py`. Much larger numbers mean the files had other local edits.
+Expect about 148, 527 and 139 changed lines, 242 in `ai_service.py`, 89 in `ai_chat.py` and 5 in `watchtower.py`. Much larger numbers mean the files had other local edits.
 
 If `git apply` says "Permission denied", put `sudo` in front of it.
 
@@ -144,9 +144,9 @@ Then reload the web UI with Ctrl+F5. If `git apply --check` complains, the updat
 
 ## Regenerating the patch
 
-The working copy is `D:\ClaudeProjects\Ragnar`, branch `feat/heimdallr-nodes`, now at `b983b12` with the changes uncommitted on top:
+The working copy is `D:\ClaudeProjects\Ragnar`, branch `feat/heimdallr-nodes`, now at `6d60234` with the changes uncommitted on top:
 
 ```bash
 git add -N heimdallr_view.py docs/heimdallr.md
-git diff b983b12 > ../ragnar-heimdall/ragnar/heimdallr-nodes.patch
+git diff 6d60234 > ../ragnar-heimdall/ragnar/heimdallr-nodes.patch
 ```

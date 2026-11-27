@@ -21,6 +21,8 @@ than 0.5.0". Ragnar patches before 0.5.0 show as "applied (before 0.5.0)".
   first change, and takes its watch-outs from the key facts.
 - Explain passes on the same advice for unnamed devices.
 - Chat tools: device names lose any IP address.
+- Made against Ragnar `6d60234`. Heimdallr's AI calls now use Ragnar's own
+  timeout (raised upstream to 3 minutes, one retry) instead of their own 90 s.
 
 ## Bridge 0.5.0, Ragnar patch 0.5.0 (2026-11-25)
 

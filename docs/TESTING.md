@@ -25,7 +25,7 @@ alerts are right, and where the instructions are unclear.
 |---|---|
 | **Seeed XIAO ESP32-C5** | The only supported sensor for now. |
 | **USB-C data cable** | Charge-only cables are a common cause of "not found". |
-| **Raspberry Pi running Ragnar** | Ragnar at commit **`b983b12`** (or `08b5c7d2`), the versions the patch is checked against (see 3). |
+| **Raspberry Pi running Ragnar** | Ragnar at commit **`6d60234`** or later: the patch is checked daily against the newest Ragnar (see 3). |
 | A Windows, macOS or Linux computer with Chrome or Edge | For flashing the firmware from the browser. |
 | **Optional:** an Android phone | For the evil-twin test (5). iPhones can't rename their hotspot freely. |
 | **Optional:** Ragnar's AI turned on | OpenAI or a self-hosted model, for section 9. |
@@ -65,7 +65,7 @@ cd ~/bridge && sudo bash install.sh
 
 ## 3. Apply the Ragnar patch (10 min)
 
-The patch is checked against Ragnar **`b983b12`** (and the earlier `08b5c7d2`).
+The patch is made against Ragnar **`6d60234`** and checked daily against the newest Ragnar.
 If your Ragnar is newer and `git apply --check` complains, tell us your
 version and skip to 4 with what works.
 
@@ -158,7 +158,7 @@ That isn't a failure.
 
 | Check | Pass |
 |---|---|
-| 9.1 **Explain** on a finding | An answer with Verdict / Evidence / Likely cause / Recommended actions, within 90 s |
+| 9.1 **Explain** on a finding | An answer with Verdict / Evidence / Likely cause / Recommended actions, within 3 minutes |
 | 9.2 **Explain with AI** on a device in Timeline | A short history and likely cause |
 | 9.3 **PMF Readiness** → pick a network → **Plan with AI** | A rollout plan; with "All networks" selected the button reads "Pick a network to plan" |
 | 9.4 Chat assistant: "what has Heimdallr seen today?" | It uses the Heimdallr tool and the answer matches the tab |

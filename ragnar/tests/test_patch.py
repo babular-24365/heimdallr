@@ -40,7 +40,7 @@ REAL_LOOKING = (MINE, HIDDEN, NEIGHBOUR, LAPTOP, GATE, PRINTER, PHONE, "192.0.2.
 class Client:
     """Stand-in for the OpenAI client: records each call's timeout and prompt."""
 
-    def __init__(self, timeout=20.0, retries=1, sent=None):
+    def __init__(self, timeout=180.0, retries=1, sent=None):
         self.timeout, self.retries = timeout, retries
         self.sent = sent if sent is not None else []
         self.chat = types.SimpleNamespace(completions=types.SimpleNamespace(create=self._create))
@@ -238,7 +238,7 @@ class PatchTest(unittest.TestCase):
         ctx = v.ai_context("finding", ts=self.flood["ts"], detector="deauth_flood", now=self.now)
         self.assertTrue(ai.analyze_heimdallr(ctx).startswith("**Verdict**"))
         call = ai.client.sent[-1]
-        self.assertEqual((call["timeout"], call["retries"]), (90.0, 0))
+        self.assertEqual((call["timeout"], call["retries"]), (180.0, 1), "Ragnar's own timeout and retry")
         self.assertIn("key_facts", call["system"])
         self.assertNoIdentifiers(call["user"])
         ai.analyze_heimdallr(ctx)
@@ -251,11 +251,10 @@ class PatchTest(unittest.TestCase):
         base = {"total_alerts": 0, "worst": None, "by_severity": {}, "recent": []}
         ai.analyze_security_posture(dict(base))
         plain = ai.client.sent[-1]
-        self.assertEqual(plain["timeout"], 20.0)
         self.assertNotIn("Heimdallr", plain["system"] + plain["user"])
         ai.analyze_security_posture(dict(base, heimdallr=v.posture_summary(self.now)))
         rich = ai.client.sent[-1]
-        self.assertEqual(rich["timeout"], 90.0)
+        self.assertEqual(rich["timeout"], plain["timeout"])
         self.assertIn("**Wi-Fi sensor**", rich["user"])
         self.assertIn('"Heimdallr Wi-Fi sensor"', rich["user"])
         wids = {"wids": {"threat": "low", "frames": 10, "counts": {}, "airspace": {}, "detections": []}}

@@ -46,7 +46,7 @@ If Ragnar's AI integration is on (OpenAI or a self-hosted model such as Ollama),
 
 The buttons only appear when the AI integration is on.
 
-**On a self-hosted model, let the Dashboard finish first.** Opening the Dashboard starts Ragnar's AI Insights, and a local model answers one request at a time. Wait until the Dashboard's AI cards have loaded before using Explain or Plan with AI, or the request queues behind them. Heimdallr allows 90 s; if one still times out, wait a minute and try again.
+**On a self-hosted model, let the Dashboard finish first.** Opening the Dashboard starts Ragnar's AI Insights, and a local model answers one request at a time. Wait until the Dashboard's AI cards have loaded before using Explain or Plan with AI, or the request queues behind them. Ragnar gives each AI request up to 3 minutes; if one still times out, wait a minute and try again.
 
 Only shortened MAC addresses (last three bytes) reach the model, never full addresses or IPs. The AI only explains: Heimdallr's own rules decide what's an alert.
 

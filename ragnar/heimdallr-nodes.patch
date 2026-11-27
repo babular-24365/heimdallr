@@ -113,87 +113,10 @@ index 9f8996a..8e027c3 100755
              return {**data, "note": "current state only; past scans are not recorded here"}
      except Exception:  # pragma: no cover - shaping is best-effort
 diff --git a/ai_service.py b/ai_service.py
-index a285e73..d5780b1 100755
+index 54018f2..b675372 100755
 --- a/ai_service.py
 +++ b/ai_service.py
-@@ -99,6 +99,11 @@ load_env()
- #   AI SERVICE
- # ===================================================================
- 
-+# Heimdallr explanations ask for a longer answer than the dashboard cards, and a
-+# self-hosted model may be queued behind other requests: allow more than 20 s.
-+HEIMDALLR_AI_TIMEOUT_S = 90.0
-+
-+
- class AIService:
-     """AI-powered network analysis, vulnerability interpretation, and insights."""
- 
-@@ -343,9 +348,12 @@ class AIService:
-     #   CORE GPT-5 CALL — NEW RESPONSES API
-     # ===================================================================
- 
--    def _ask(self, system_msg: str, user_msg: str, localize: bool = True) -> Optional[str]:
-+    def _ask(self, system_msg: str, user_msg: str, localize: bool = True,
-+             timeout: Optional[float] = None) -> Optional[str]:
-         """
-         Unified GPT-5 call with temperature fallback (required for tests).
-+        ``timeout`` (seconds) overrides the client's 20 s for this one call, with
-+        no automatic retry: for long answers from a self-hosted model.
-         """
- 
-         if not self.is_enabled():
-@@ -358,12 +366,19 @@ class AIService:
-         if localize:
-             system_msg = (system_msg or "") + self.language_directive()
- 
-+        client = self.client
-+        if timeout:
-+            try:
-+                client = self.client.with_options(timeout=timeout, max_retries=0)
-+            except Exception:  # older SDK without with_options: keep the default
-+                client = self.client
-+
-         # Self-hosted / OpenAI-compatible servers speak Chat Completions, not
-         # the proprietary Responses API — route them separately.
-         if self.use_chat_api:
--            return self._ask_chat(system_msg, user_msg)
-+            return self._ask_chat(system_msg, user_msg, client=client)
- 
--        return self._ask_responses(system_msg, user_msg)
-+        return self._ask_responses(system_msg, user_msg, client=client)
- 
-     # ===================================================================
-     #   MULTI-TURN CHAT — used by the interactive assistant (ai_chat.py)
-@@ -511,7 +526,7 @@ class AIService:
- 
- 
- 
--    def _ask_chat(self, system_msg: str, user_msg: str) -> Optional[str]:
-+    def _ask_chat(self, system_msg: str, user_msg: str, client=None) -> Optional[str]:
-         """Chat Completions call for self-hosted OpenAI-compatible endpoints.
- 
-         No reasoning/verbosity params (unsupported by local servers); reads the
-@@ -526,16 +541,17 @@ class AIService:
-         }
-         if self.temperature_supported and self.temperature is not None:
-             payload["temperature"] = self.temperature
-+        client = client or self.client
- 
-         try:
--            result = self.client.chat.completions.create(**payload)
-+            result = client.chat.completions.create(**payload)
-         except Exception as e:
-             error_text = str(e).lower()
-             if "temperature" in error_text and payload.pop("temperature", None) is not None:
-                 self.temperature_supported = False
-                 self.logger.warning("Endpoint rejected temperature — retrying without it.")
-                 try:
--                    result = self.client.chat.completions.create(**payload)
-+                    result = client.chat.completions.create(**payload)
-                 except Exception as e2:
-                     return self._maybe_fallback(system_msg, user_msg, e2)
-             else:
-@@ -1065,16 +1081,25 @@ If the environment is healthy, say so plainly. Keep it tight and practical."""
+@@ -1065,16 +1065,25 @@ If the environment is healthy, say so plainly. Keep it tight and practical."""
          if not self.is_enabled():
              return None
  
@@ -220,7 +143,7 @@ index a285e73..d5780b1 100755
          system = (
              "You are a professional security operations analyst. Summarize the "
              "current passive-monitoring posture from the alert data. Watchtower "
-@@ -1083,6 +1108,33 @@ If the environment is healthy, say so plainly. Keep it tight and practical."""
+@@ -1083,6 +1092,33 @@ If the environment is healthy, say so plainly. Keep it tight and practical."""
              "(ndpwatch, arp_guard, …). Use a neutral, professional tone. Base "
              "every statement on the data; do not invent alerts. Be concise."
          )
@@ -254,7 +177,7 @@ index a285e73..d5780b1 100755
          user = f"""Summarize this passive security-monitoring posture.
  
  Data (JSON):
-@@ -1096,12 +1148,14 @@ active incidents), grounded in the alert counts.
+@@ -1096,7 +1132,7 @@ active incidents), grounded in the alert counts.
  **Top concerns** — the most important active findings (by severity and source),
  naming the finding codes/summaries present.
  
@@ -263,15 +186,7 @@ index a285e73..d5780b1 100755
  
  If there are no alerts, state that the monitored surface is currently clean and
  note which watchers are reporting. Keep it short."""
- 
--        resp = self._ask(system, user)
-+        # Insights run in the background, so the longer Heimdallr prompt can have
-+        # the longer timeout a self-hosted model needs; otherwise unchanged.
-+        resp = self._ask(system, user, timeout=HEIMDALLR_AI_TIMEOUT_S if heimdallr else None)
-         if resp:
-             self._cache_set(key, resp)
-         return resp
-@@ -1130,6 +1184,9 @@ note which watchers are reporting. Keep it short."""
+@@ -1130,6 +1166,9 @@ note which watchers are reporting. Keep it short."""
              "at": len(airtime.get('findings') or []),
              "iso": [(b.get('bssid'), b.get('verdict')) for b in (isolation.get('bss') or [])[:12]],
              "frames": wids.get('frames'),
@@ -281,7 +196,7 @@ index a285e73..d5780b1 100755
          })
          cached = self._cache_get(key)
          if cached:
-@@ -1142,8 +1199,16 @@ note which watchers are reporting. Keep it short."""
+@@ -1142,8 +1181,16 @@ note which watchers are reporting. Keep it short."""
              present.append("airtime/link-quality")
          if isolation:
              present.append("client-isolation")
@@ -300,7 +215,7 @@ index a285e73..d5780b1 100755
          system = (
              "You are a professional wireless security operations analyst reviewing "
              "a single passive 802.11 monitor-mode capture through three lenses: an "
-@@ -1162,6 +1227,27 @@ note which watchers are reporting. Keep it short."""
+@@ -1162,6 +1209,27 @@ note which watchers are reporting. Keep it short."""
              "airspace looks clean, say so plainly. Neutral professional tone, no "
              "personas. Use short markdown sections and bullet points."
          )
@@ -328,15 +243,14 @@ index a285e73..d5780b1 100755
          user = f"""Review this WiFi Defense capture ({', '.join(present) or 'no modules'} present).
  
  Data (JSON):
-@@ -1185,9 +1271,175 @@ data is present.
+@@ -1185,7 +1253,171 @@ data is present.
  items. If the capture is too short/hopping to be sure, say so and name the one
  capture (fixed channel, longer dwell) that would confirm it.
  
 -Keep it tight and practical."""
 +Keep it tight and practical.{heimdallr_ask}"""
- 
--        resp = self._ask(system, user)
-+        resp = self._ask(system, user, timeout=HEIMDALLR_AI_TIMEOUT_S if heimdallr else None)
++
++        resp = self._ask(system, user)
 +        if resp:
 +            self._cache_set(key, resp)
 +        return resp
@@ -432,9 +346,7 @@ index a285e73..d5780b1 100755
 +
 +Keep it tight and practical: about 200 words in total."""
 +
-+        # A self-hosted model may be busy with Ragnar's other AI requests and
-+        # writes slowly, so this call gets longer than the client's 20 s.
-+        resp = self._ask(system, user, timeout=HEIMDALLR_AI_TIMEOUT_S)
++        resp = self._ask(system, user)
 +        if resp:
 +            self._cache_set(key, resp)
 +        return resp
@@ -501,11 +413,9 @@ index a285e73..d5780b1 100755
 +the section if there is nothing.
 +
 +Keep it tight and practical: about 250 words in total."""
-+
-+        resp = self._ask(system, user, timeout=HEIMDALLR_AI_TIMEOUT_S)
+ 
+         resp = self._ask(system, user)
          if resp:
-             self._cache_set(key, resp)
-         return resp
 diff --git a/docs/heimdallr.md b/docs/heimdallr.md
 new file mode 100644
 index 0000000..d8e0373
@@ -1639,7 +1549,7 @@ index 7b1553c..9c83376 100755
  
  # Directories globbed for `*.jsonl`; the basename becomes the source name. This is
 diff --git a/web/index_modern.html b/web/index_modern.html
-index 84fcb81..488cecf 100644
+index c82af42..3cd56a9 100644
 --- a/web/index_modern.html
 +++ b/web/index_modern.html
 @@ -4441,6 +4441,7 @@
@@ -1806,13 +1716,13 @@ index 84fcb81..488cecf 100644
      <!-- JavaScript -->
      <script src="/web/scripts/skyview.js?v=20260822-mobile-opacity"></script>
      <script src="/web/scripts/skyview_vr.js?v=20260822-rich-info-panel"></script>
--    <script src="/web/scripts/ragnar_modern.js?v=20261125-http-watch-v7"></script>
-+    <script src="/web/scripts/ragnar_modern.js?v=20261125-heimdallr-nodes-14"></script>
+-    <script src="/web/scripts/ragnar_modern.js?v=20261126-wifi-iface"></script>
++    <script src="/web/scripts/ragnar_modern.js?v=20261126-heimdallr-nodes-15"></script>
  
  
  
 diff --git a/web/scripts/ragnar_modern.js b/web/scripts/ragnar_modern.js
-index 192c4e8..8ad295b 100644
+index 32786d6..bfde572 100644
 --- a/web/scripts/ragnar_modern.js
 +++ b/web/scripts/ragnar_modern.js
 @@ -5344,7 +5344,7 @@ async function wifidefAnalyzeAI() {
@@ -1824,7 +1734,7 @@ index 192c4e8..8ad295b 100644
          if (status) status.textContent = mods ? 'covers ' + mods : '';
      } catch (e) {
          content.innerHTML = '<span class="text-red-400">AI analysis failed.</span>';
-@@ -28977,8 +28977,8 @@ let _xferPollTimer = null;
+@@ -28978,8 +28978,8 @@ let _xferPollTimer = null;
  
  // Toggle the Ragnar Mesh sub-views (Overview / File Transfer / Mesh Share).
  function showMeshView(view) {
@@ -1835,7 +1745,7 @@ index 192c4e8..8ad295b 100644
      Object.entries(views).forEach(([k, id]) => document.getElementById(id)?.classList.toggle('hidden', k !== view));
      Object.entries(navs).forEach(([k, id]) => {
          const el = document.getElementById(id);
-@@ -28993,6 +28993,524 @@ function showMeshView(view) {
+@@ -28994,6 +28994,524 @@ function showMeshView(view) {
      else _xferStopPolling();
      if (view === 'share') loadMeshShare();
      if (view === 'cyd') { loadCydNodes(); loadCydTokens(); }
@@ -2360,7 +2270,7 @@ index 192c4e8..8ad295b 100644
  }
  
  // ── CYD hybrid nodes ─────────────────────────────────────────────────────────
-@@ -33373,7 +33891,8 @@ function displayAIInsights(insights) {
+@@ -33374,7 +33892,8 @@ function displayAIInsights(insights) {
                  const bs = pd.by_severity || {};
                  postureStat.textContent = `— ${pd.total_alerts || 0} alert(s)`
                      + (bs.critical ? ` · ${bs.critical} critical` : '')
@@ -2371,7 +2281,7 @@ index 192c4e8..8ad295b 100644
              postureSection.style.display = 'block';
          } else if (postureSection) {
 diff --git a/webapp_modern.py b/webapp_modern.py
-index 1d8aa1c..9624730 100755
+index fcccf03..887c44c 100755
 --- a/webapp_modern.py
 +++ b/webapp_modern.py
 @@ -64,6 +64,7 @@ import cyd_node
@@ -2420,7 +2330,7 @@ index 1d8aa1c..9624730 100755
  @app.route('/api/cyd/serial/toggle', methods=['POST'])
  def cyd_serial_toggle():
      """Enable/disable the USB-serial bridge (persisted in config)."""
-@@ -31547,9 +31579,14 @@ def _build_ai_posture():
+@@ -31556,9 +31588,14 @@ def _build_ai_posture():
              wt = _wt_get()
              summ = wt.summary()
              recent = wt.recent(limit=12, min_severity=None)
@@ -2437,7 +2347,7 @@ index 1d8aa1c..9624730 100755
              'total_alerts': summ.get('total', 0),
              'worst': summ.get('worst'),
              'by_severity': summ.get('by_severity', {}),
-@@ -31560,6 +31597,9 @@ def _build_ai_posture():
+@@ -31569,6 +31606,9 @@ def _build_ai_posture():
                          'codes': a.get('codes'), 'title': a.get('title')}
                         for a in recent],
          }
@@ -2447,7 +2357,7 @@ index 1d8aa1c..9624730 100755
      except Exception as exc:
          logger.debug(f"[ai] posture build failed: {exc}")
          return None
-@@ -31777,6 +31817,15 @@ def ai_wifidef_analyze():
+@@ -31786,6 +31826,15 @@ def ai_wifidef_analyze():
          if not context:
              return jsonify({'enabled': True, 'analysis': None,
                              'message': 'Run a WiFi Defense scan first, then Analyze with AI.'})
@@ -2463,7 +2373,7 @@ index 1d8aa1c..9624730 100755
          analysis = ai_service.analyze_wifi_defense(context)
          return jsonify({
              'enabled': True,
-@@ -31788,6 +31837,64 @@ def ai_wifidef_analyze():
+@@ -31797,6 +31846,64 @@ def ai_wifidef_analyze():
          return jsonify({'error': str(e)}), 500
  
  
@@ -2528,7 +2438,7 @@ index 1d8aa1c..9624730 100755
  @app.route('/api/ai/network-summary')
  def get_ai_network_summary():
      """Get AI-generated network security summary"""
-@@ -32010,6 +32117,8 @@ _CHAT_TOOL_ROUTES = {
+@@ -32019,6 +32126,8 @@ _CHAT_TOOL_ROUTES = {
      'get_incidents':            ('GET',  '/api/net/incidents'),
      'get_scan_status':          ('GET',  '/api/scan/status'),
      'get_wifi_status':          ('GET',  '/api/wifi/scan-control'),
@@ -2537,7 +2447,7 @@ index 1d8aa1c..9624730 100755
      'run_network_scan':         ('GET',  '/api/scan/combined-network'),
      'start_vulnerability_scan': ('POST', '/api/manual/scan/vulnerability'),
      'deep_scan_host':           ('POST', '/api/scan/deep'),
-@@ -32093,6 +32202,32 @@ def _chat_dispatch(tool, args, cookie):
+@@ -32102,6 +32211,32 @@ def _chat_dispatch(tool, args, cookie):
              return {'ok': False, 'error': str(exc)}
      method, path = route
      body = {}
