@@ -9,6 +9,27 @@ Bridge versions before 0.5.0 are reconstructed from the history: the bridge
 itself reported `0.1.0` until 0.5.0, so a report saying `0.1.0` means "older
 than 0.5.0". Ragnar patches before 0.5.0 show as "applied (before 0.5.0)".
 
+## Ragnar patch 0.7.1 (2026-11-27)
+
+- **Explain:** a broadcast deauth of only a few frames (up to 3) is described
+  as routine for an access point restarting, changing channel or dropping its
+  clients; only floods are called the classic attack pattern. Heimdallr's own
+  key fact had called a single frame an attack pattern, next to a benign
+  verdict.
+- The broadcast address reaches the AI as "broadcast (all devices)", not
+  `xx:xx:xx:ff:ff:ff`, which read like a device.
+- `Code` in AI answers shows as code, not with its backticks.
+
+## Ragnar patch 0.7.0 (2026-11-27)
+
+- The tab's page script moved out of Ragnar's `ragnar_modern.js` into its own
+  `web/scripts/heimdallr.js` (like Ragnar's `skyview.js`), loaded with its own
+  version. The patch no longer touches Ragnar's script cache version, which
+  Ragnar changes with almost every update: that one line broke the patch
+  twice in two days. Three small hooks stay in `ragnar_modern.js`, and the
+  Mesh view hook does nothing until `heimdallr.js` has loaded.
+- Made against Ragnar `313ee7e`; also applies unchanged to `6d60234`.
+
 ## Ragnar patch 0.6.6 (2026-11-26)
 
 - **Plan with AI:** Heimdallr writes the Blockers section every time, one

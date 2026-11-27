@@ -67,7 +67,7 @@ cd ~/heimdallr/bridge && sudo bash install.sh
 
 ## 3. Apply the Ragnar patch (10 min)
 
-The patch is made against Ragnar **`6d60234`** and checked daily against the newest Ragnar.
+The patch is made against Ragnar **`313ee7e`** (it also applies to `6d60234`) and checked daily against the newest Ragnar.
 If your Ragnar is newer and `git apply --check` complains, tell us your
 version and skip to 4 with what works.
 

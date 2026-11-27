@@ -165,6 +165,22 @@ class PatchTest(unittest.TestCase):
         twin = v.ai_context("finding", ts=self.twin["ts"], detector="evil_twin", now=self.now)
         self.assertIn("NOT one of your trusted radios", " ".join(twin["key_facts"]))
 
+
+    def test_broadcast_deauth_size_matters(self):
+        self.assertEqual(v._short("ff:ff:ff:ff:ff:ff"), "broadcast (all devices)")
+        base = {"severity": "medium", "detector": "deauth_broadcast", "src": MINE, "bssid": MINE,
+                "target": "ff:ff:ff:ff:ff:ff", "ch": 11, "window_s": 10, "reasons": {"2": 1}}
+        one = dict(base, ts=round(self.now - 60, 3), frames=1, summary="Broadcast deauth: 1 frame in 10 s")
+        many = dict(base, ts=round(self.now - 30, 3), frames=40, severity="high", summary="Broadcast deauth: 40 frames")
+        with open(v.FINDINGS_PATH, "a", encoding="utf-8") as fh:
+            for f in (one, many):
+                fh.write(json.dumps(f) + "\n")
+        facts = " ".join(v.ai_context("finding", ts=one["ts"], detector="deauth_broadcast", now=self.now)["key_facts"])
+        self.assertIn("only 1 frame in 10 s: a handful like this is routine", facts)
+        self.assertNotIn("classic attack pattern", facts, "a single frame next to a benign verdict read as an attack")
+        facts = " ".join(v.ai_context("finding", ts=many["ts"], detector="deauth_broadcast", now=self.now)["key_facts"])
+        self.assertIn("(40 frames in 10 s): a flood like this is the classic attack pattern", facts)
+
     def test_device_and_pmf_plan(self):
         dev = v.ai_context("device", mac=LAPTOP, now=self.now)
         self.assertEqual(dev["subject"]["name"], "Acme laptop")
@@ -274,6 +290,22 @@ class PatchTest(unittest.TestCase):
         self.assertEqual(v._ai_label(""), "unnamed")
         self.assertEqual(v._ai_label("Acme laptop (192.0.2.7)"), "Acme laptop")
         self.assertEqual(ai_chat._device_name("192.0.2.9"), "known to Ragnar by IP only")
+
+
+    # -- the page -----------------------------------------------------------------------
+
+    def test_page_script_is_its_own_file(self):
+        web = Path(RAGNAR_DIR) / "web"
+        js = (web / "scripts" / "heimdallr.js").read_text(encoding="utf-8")
+        self.assertIn("function loadHeimdallrNodes", js)
+        html = (web / "index_modern.html").read_text(encoding="utf-8")
+        self.assertIn('<script src="/web/scripts/heimdallr.js?v=%s" defer></script>' % v.VERSION, html,
+                      "the tag's version follows heimdallr_view.VERSION, so browsers fetch a new copy")
+        main = (web / "scripts" / "ragnar_modern.js").read_text(encoding="utf-8")
+        self.assertNotIn("function loadHeimdallrNodes", main)
+        patch = (REPO / "ragnar" / "heimdallr-nodes.patch").read_text(encoding="utf-8")
+        changed = [l for l in patch.splitlines() if l.startswith(("+", "-")) and "ragnar_modern.js?v=" in l]
+        self.assertEqual(changed, [], "the patch leaves Ragnar's own cache version alone; it broke on every Ragnar update")
 
     # -- the AI service ---------------------------------------------------------------
 

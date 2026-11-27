@@ -4,7 +4,7 @@
 
 It modifies Ragnar's own source, so it is under **Ragnar's licence**, not this repository's MIT licence, and it is an unofficial proposal, not official Ragnar. See [NOTICE.md](NOTICE.md).
 
-**Made against:** Ragnar `6d60234` (main, 2026-11-26, "Merge pull request #1115 … duplicate-wifi-profiles"). It needs Ragnar's 3-minute AI timeout (from `9675d5c`), so it doesn't target older Ragnar; patch 0.6.0 for `b983b12` is in this repository's history (commit `2ba70b2`). On a newer Ragnar, `git apply --check` tells you whether it still fits.
+**Made against:** Ragnar `313ee7e` (main, 2026-11-27, "Merge pull request #1114 … zram-swap-everywhere"), and it also applies unchanged to `6d60234`. It needs Ragnar's 3-minute AI timeout (from `9675d5c`), so it doesn't target older Ragnar; patch 0.6.0 for `b983b12` is in this repository's history (commit `2ba70b2`). On a newer Ragnar, `git apply --check` tells you whether it still fits.
 
 ## What it changes
 
@@ -16,8 +16,9 @@ It modifies Ragnar's own source, so it is under **Ragnar's licence**, not this r
 | `ai_service.py` | `analyze_heimdallr()` explains a finding or a device's history and `analyze_pmf_plan()` writes a PMF rollout plan for one network, under Readiness and Blockers sections Heimdallr writes itself; `analyze_security_posture()` (the Dashboard's *Passive Monitoring & Wi-Fi Defense* card) gains a **Wi-Fi sensor** section when a Heimdallr block is present, and is unchanged otherwise; `analyze_wifi_defense()` (Analyze with AI on the Wi-Fi Defense page) gains a **Heimdallr sensor** section the same way; written like Ragnar's other analyses (cached, same language setting, works with OpenAI or a self-hosted model). Heimdallr's calls use Ragnar's own AI timeout (3 minutes, one retry), long enough for a self-hosted model busy with Ragnar's other AI requests. |
 | `ai_chat.py` | The two chat tools and their result shaping, sized for small local models. MAC addresses are shortened to their last three bytes. |
 | `docs/heimdallr.md` (new) | What Heimdallr is, its sections and findings, so the chat's documentation search can answer questions about it. |
-| `web/index_modern.html` | The tab button and the view, plus a script cache-buster bump so browsers load the new script. |
-| `web/scripts/ragnar_modern.js` | Loads and renders the view; refreshes every 15 s while the tab is open. |
+| `web/index_modern.html` | The tab button and the view, and a deferred `<script>` tag for `heimdallr.js` with its own version. Ragnar's own script tag and cache version are left alone: changing them broke the patch with almost every Ragnar update. |
+| `web/scripts/heimdallr.js` (new) | Loads and renders the view; refreshes every 15 s while the tab is open. Its own file, like Ragnar's `skyview.js`. |
+| `web/scripts/ragnar_modern.js` | Three small hooks: the Mesh view list calls `heimdallr.js`, the Dashboard posture line adds "Heimdallr: N in 24 h", and Wi-Fi Defense names the Heimdallr sensor in its status. |
 
 The tab has two boxes:
 1. **Header box, always visible:**
@@ -64,7 +65,7 @@ To confirm the changed files hold only this patch:
 git diff --stat web/index_modern.html web/scripts/ragnar_modern.js webapp_modern.py watchtower.py ai_service.py ai_chat.py
 ```
 
-Expect about 148, 544 and 139 changed lines, 251 in `ai_service.py`, 91 in `ai_chat.py` and 5 in `watchtower.py`. Much larger numbers mean the files had other local edits.
+Expect about 147, 13 and 139 changed lines, 251 in `ai_service.py`, 91 in `ai_chat.py` and 5 in `watchtower.py`. Much larger numbers mean the files had other local edits.
 
 If `git apply` says "Permission denied", put `sudo` in front of it.
 
@@ -145,9 +146,9 @@ Then reload the web UI with Ctrl+F5. If `git apply --check` complains, the updat
 
 ## Regenerating the patch
 
-The working copy is `D:\ClaudeProjects\Ragnar`, branch `feat/heimdallr-nodes`, now at `6d60234` with the changes uncommitted on top:
+The working copy is `D:\ClaudeProjects\Ragnar`, branch `feat/heimdallr-nodes`, now at `313ee7e` with the changes uncommitted on top:
 
 ```bash
-git add -N heimdallr_view.py docs/heimdallr.md
-git diff 6d60234 > ../ragnar-heimdall/ragnar/heimdallr-nodes.patch
+git add -N heimdallr_view.py docs/heimdallr.md web/scripts/heimdallr.js
+git diff 313ee7e > ../ragnar-heimdall/ragnar/heimdallr-nodes.patch
 ```

@@ -516,10 +516,10 @@ index 0000000..d8e0373
 +three bytes before they reach the AI.
 diff --git a/heimdallr_view.py b/heimdallr_view.py
 new file mode 100644
-index 0000000..6c29699
+index 0000000..f85ab03
 --- /dev/null
 +++ b/heimdallr_view.py
-@@ -0,0 +1,1119 @@
+@@ -0,0 +1,1132 @@
 +#!/usr/bin/env python3
 +"""heimdallr_view.py — read-only view of Heimdallr sensor nodes for the Mesh tab.
 +
@@ -548,7 +548,7 @@ index 0000000..6c29699
 +import time
 +
 +# Version of this Heimdallr patch to Ragnar (heimdallr_bridge --report reads it).
-+VERSION = '0.6.6'
++VERSION = '0.7.1'
 +
 +STATUS_PATH = '/var/lib/heimdallr/status.json'
 +APS_PATH = '/var/lib/heimdallr/aps.json'
@@ -948,6 +948,7 @@ index 0000000..6c29699
 +
 +_ANY_MAC_RE = re.compile(r'\b([0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2}\b')
 +PMF_WORD = {0: 'off', 1: 'optional', 2: 'required'}
++FEW_FRAMES = 3            # broadcast deauths up to this many are routine AP behaviour, not a flood
 +
 +# What an unnamed device means, for the AI. Never reassuring on its own: an
 +# unnamed device is fine once identified, and suspect until then.
@@ -994,6 +995,8 @@ index 0000000..6c29699
 +    """Last three bytes only: enough to tell devices and radios apart in an AI
 +    prompt without sending whole addresses to a cloud model. Plain ASCII, so a
 +    small model can't mangle it."""
++    if isinstance(mac, str) and mac.lower() == 'ff:ff:ff:ff:ff:ff':
++        return 'broadcast (all devices)'       # was "xx:xx:xx:ff:ff:ff", which reads like a device
 +    return 'xx:xx:xx:' + mac.lower()[-8:] if isinstance(mac, str) and len(mac) == 17 else mac
 +
 +
@@ -1257,7 +1260,17 @@ index 0000000..6c29699
 +    if src and src == bssid:
 +        facts.append('The frames were sent as the access point itself to devices connected to it.')
 +    if det == 'deauth_broadcast':
-+        facts.append('The frames were broadcast to every device at once, the classic attack pattern.')
++        n, win = f.get('frames'), f.get('window_s')
++        if isinstance(n, int) and n <= FEW_FRAMES:
++            # A single broadcast deauth from an AP restarting was called "the
++            # classic attack pattern" next to a benign verdict.
++            facts.append('The frames were broadcast to every device at once, but only %d frame%s%s: a handful like '
++                         'this is routine when an access point restarts, changes channel or drops all its clients. '
++                         'Attacks send floods of them.' % (n, '' if n == 1 else 's', ' in %s s' % win if win else ''))
++        else:
++            facts.append('The frames were broadcast to every device at once%s: a flood like this is the classic '
++                         'attack pattern, unless the access point itself is clearing its clients.'
++                         % (' (%d frames in %s s)' % (n, win) if isinstance(n, int) and win else ''))
 +    elif det == 'deauth_flood':
 +        facts.append('The frames were addressed to individual devices (%s of them), not broadcast.' % (f.get('targets') or 'several'))
 +    if isinstance(f.get('reasons'), dict):
@@ -1656,7 +1669,7 @@ index 7b1553c..9c83376 100755
  
  # Directories globbed for `*.jsonl`; the basename becomes the source name. This is
 diff --git a/web/index_modern.html b/web/index_modern.html
-index c82af42..84e8f25 100644
+index dd7ea11..c7b5eef 100644
 --- a/web/index_modern.html
 +++ b/web/index_modern.html
 @@ -4441,6 +4441,7 @@
@@ -1667,7 +1680,7 @@ index c82af42..84e8f25 100644
                  </div>
              </div>
  
-@@ -4819,6 +4820,151 @@
+@@ -4819,6 +4820,152 @@
                  </div>
              </div><!-- /mesh-view-cyd -->
  
@@ -1815,50 +1828,24 @@ index c82af42..84e8f25 100644
 +                    </div>
 +                </div>
 +            </div><!-- /mesh-view-heimdallr -->
++            <script src="/web/scripts/heimdallr.js?v=0.7.1" defer></script>
 +
              <!-- File Transfer view -->
              <div id="mesh-view-transfer" class="hidden">
                  <div class="glass rounded-xl p-6">
-@@ -10218,7 +10364,7 @@
-     <!-- JavaScript -->
-     <script src="/web/scripts/skyview.js?v=20260822-mobile-opacity"></script>
-     <script src="/web/scripts/skyview_vr.js?v=20260822-rich-info-panel"></script>
--    <script src="/web/scripts/ragnar_modern.js?v=20261126-wifi-iface"></script>
-+    <script src="/web/scripts/ragnar_modern.js?v=20261126-heimdallr-nodes-17"></script>
- 
- 
- 
-diff --git a/web/scripts/ragnar_modern.js b/web/scripts/ragnar_modern.js
-index 32786d6..90bd9e5 100644
---- a/web/scripts/ragnar_modern.js
-+++ b/web/scripts/ragnar_modern.js
-@@ -5344,7 +5344,7 @@ async function wifidefAnalyzeAI() {
-         if (!d.analysis) { content.innerHTML = '<span class="text-amber-400">' + _esc(d.message || 'No analysis returned.') + '</span>'; return; }
-         content.innerHTML = formatAIText(d.analysis);
-         _wifidef.ai = { text: d.analysis, modules: d.modules || [], ts: Date.now() };
--        const mods = (d.modules || []).map(m => m === 'isolation' ? 'client-isolation' : m).join(' + ');
-+        const mods = (d.modules || []).map(m => m === 'isolation' ? 'client-isolation' : (m === 'heimdallr' ? 'Heimdallr sensor' : m)).join(' + ');
-         if (status) status.textContent = mods ? 'covers ' + mods : '';
-     } catch (e) {
-         content.innerHTML = '<span class="text-red-400">AI analysis failed.</span>';
-@@ -28978,8 +28978,8 @@ let _xferPollTimer = null;
- 
- // Toggle the Ragnar Mesh sub-views (Overview / File Transfer / Mesh Share).
- function showMeshView(view) {
--    const views = { overview: 'mesh-view-overview', transfer: 'mesh-view-transfer', share: 'mesh-view-share', cyd: 'mesh-view-cyd' };
--    const navs = { overview: 'mesh-nav-overview', transfer: 'mesh-nav-transfer', share: 'mesh-nav-share', cyd: 'mesh-nav-cyd' };
-+    const views = { overview: 'mesh-view-overview', transfer: 'mesh-view-transfer', share: 'mesh-view-share', cyd: 'mesh-view-cyd', heimdallr: 'mesh-view-heimdallr' };
-+    const navs = { overview: 'mesh-nav-overview', transfer: 'mesh-nav-transfer', share: 'mesh-nav-share', cyd: 'mesh-nav-cyd', heimdallr: 'mesh-nav-heimdallr' };
-     Object.entries(views).forEach(([k, id]) => document.getElementById(id)?.classList.toggle('hidden', k !== view));
-     Object.entries(navs).forEach(([k, id]) => {
-         const el = document.getElementById(id);
-@@ -28994,6 +28994,541 @@ function showMeshView(view) {
-     else _xferStopPolling();
-     if (view === 'share') loadMeshShare();
-     if (view === 'cyd') { loadCydNodes(); loadCydTokens(); }
-+    if (view === 'heimdallr') { loadHeimdallrNodes(); _heimdallrStartPolling(); }
-+    else _heimdallrStopPolling();
-+}
+diff --git a/web/scripts/heimdallr.js b/web/scripts/heimdallr.js
+new file mode 100644
+index 0000000..9073d77
+--- /dev/null
++++ b/web/scripts/heimdallr.js
+@@ -0,0 +1,542 @@
++// Heimdallr Nodes tab (Ragnar Mesh → Heimdallr Nodes): passive 2.4/5 GHz deauth
++// sensors on USB, read through the Heimdallr bridge's files by heimdallr_view.py.
++// Kept in its own file, like skyview.js, so Ragnar's own script and its cache
++// version stay untouched; ragnar_modern.js only calls loadHeimdallrNodes() and
++// the polling helpers from showMeshView(). Loaded with `defer`, after
++// ragnar_modern.js, whose helpers (escapeHtml, escapeAttr, postAPI,
++// networkAwareFetch, formatAIText, showNotification, _cydAgo) it uses.
 +
 +// ── Heimdallr nodes (passive deauth sensors on USB; read-only) ───────────────
 +let _heimdallrTimer = null;
@@ -2138,7 +2125,9 @@ index 32786d6..90bd9e5 100644
 +        const text = String(d.analysis).replace(/^[ \t]*#{1,6}[ \t]*(.+?)[ \t#]*$/gm, '**$1**');
 +        // It also leaves **bold** inside bullet items as asterisks; finish the job here.
 +        content.innerHTML = ((typeof formatAIText === 'function') ? formatAIText(text) : escapeHtml(text))
-+            .replace(/\*\*(.+?)\*\*/g, '<strong class="text-sky-200">$1</strong>');
++            .replace(/\*\*(.+?)\*\*/g, '<strong class="text-sky-200">$1</strong>')
++            // and shows `code` with its backticks; render it as code.
++            .replace(/`([^`<>]+)`/g, '<code class="text-gray-200 bg-slate-800 rounded px-1">$1</code>');
 +    } catch (e) {
 +        content.innerHTML = '<span class="text-red-400">AI explanation failed.</span>';
 +    } finally {
@@ -2391,10 +2380,43 @@ index 32786d6..90bd9e5 100644
 +    }).catch(err => {
 +        if (msg) { msg.className = 'text-sm text-red-400'; msg.textContent = 'Not saved: ' + (err && err.message ? err.message : err); }
 +    });
++}
+diff --git a/web/scripts/ragnar_modern.js b/web/scripts/ragnar_modern.js
+index 4b0c0e1..d6ef550 100644
+--- a/web/scripts/ragnar_modern.js
++++ b/web/scripts/ragnar_modern.js
+@@ -5356,7 +5356,7 @@ async function wifidefAnalyzeAI() {
+         if (!d.analysis) { content.innerHTML = '<span class="text-amber-400">' + _esc(d.message || 'No analysis returned.') + '</span>'; return; }
+         content.innerHTML = formatAIText(d.analysis);
+         _wifidef.ai = { text: d.analysis, modules: d.modules || [], ts: Date.now() };
+-        const mods = (d.modules || []).map(m => m === 'isolation' ? 'client-isolation' : m).join(' + ');
++        const mods = (d.modules || []).map(m => m === 'isolation' ? 'client-isolation' : (m === 'heimdallr' ? 'Heimdallr sensor' : m)).join(' + ');
+         if (status) status.textContent = mods ? 'covers ' + mods : '';
+     } catch (e) {
+         content.innerHTML = '<span class="text-red-400">AI analysis failed.</span>';
+@@ -28990,8 +28990,8 @@ let _xferPollTimer = null;
+ 
+ // Toggle the Ragnar Mesh sub-views (Overview / File Transfer / Mesh Share).
+ function showMeshView(view) {
+-    const views = { overview: 'mesh-view-overview', transfer: 'mesh-view-transfer', share: 'mesh-view-share', cyd: 'mesh-view-cyd' };
+-    const navs = { overview: 'mesh-nav-overview', transfer: 'mesh-nav-transfer', share: 'mesh-nav-share', cyd: 'mesh-nav-cyd' };
++    const views = { overview: 'mesh-view-overview', transfer: 'mesh-view-transfer', share: 'mesh-view-share', cyd: 'mesh-view-cyd', heimdallr: 'mesh-view-heimdallr' };
++    const navs = { overview: 'mesh-nav-overview', transfer: 'mesh-nav-transfer', share: 'mesh-nav-share', cyd: 'mesh-nav-cyd', heimdallr: 'mesh-nav-heimdallr' };
+     Object.entries(views).forEach(([k, id]) => document.getElementById(id)?.classList.toggle('hidden', k !== view));
+     Object.entries(navs).forEach(([k, id]) => {
+         const el = document.getElementById(id);
+@@ -29006,6 +29006,10 @@ function showMeshView(view) {
+     else _xferStopPolling();
+     if (view === 'share') loadMeshShare();
+     if (view === 'cyd') { loadCydNodes(); loadCydTokens(); }
++    if (typeof loadHeimdallrNodes === 'function') {   // heimdallr.js (deferred) may not be loaded yet
++        if (view === 'heimdallr') { loadHeimdallrNodes(); _heimdallrStartPolling(); }
++        else _heimdallrStopPolling();
++    }
  }
  
  // ── CYD hybrid nodes ─────────────────────────────────────────────────────────
-@@ -33374,7 +33909,8 @@ function displayAIInsights(insights) {
+@@ -33387,7 +33391,8 @@ function displayAIInsights(insights) {
                  const bs = pd.by_severity || {};
                  postureStat.textContent = `— ${pd.total_alerts || 0} alert(s)`
                      + (bs.critical ? ` · ${bs.critical} critical` : '')
@@ -2405,7 +2427,7 @@ index 32786d6..90bd9e5 100644
              postureSection.style.display = 'block';
          } else if (postureSection) {
 diff --git a/webapp_modern.py b/webapp_modern.py
-index fcccf03..887c44c 100755
+index de28a63..1c5fe12 100755
 --- a/webapp_modern.py
 +++ b/webapp_modern.py
 @@ -64,6 +64,7 @@ import cyd_node
@@ -2454,7 +2476,7 @@ index fcccf03..887c44c 100755
  @app.route('/api/cyd/serial/toggle', methods=['POST'])
  def cyd_serial_toggle():
      """Enable/disable the USB-serial bridge (persisted in config)."""
-@@ -31556,9 +31588,14 @@ def _build_ai_posture():
+@@ -31560,9 +31592,14 @@ def _build_ai_posture():
              wt = _wt_get()
              summ = wt.summary()
              recent = wt.recent(limit=12, min_severity=None)
@@ -2471,7 +2493,7 @@ index fcccf03..887c44c 100755
              'total_alerts': summ.get('total', 0),
              'worst': summ.get('worst'),
              'by_severity': summ.get('by_severity', {}),
-@@ -31569,6 +31606,9 @@ def _build_ai_posture():
+@@ -31573,6 +31610,9 @@ def _build_ai_posture():
                          'codes': a.get('codes'), 'title': a.get('title')}
                         for a in recent],
          }
@@ -2481,7 +2503,7 @@ index fcccf03..887c44c 100755
      except Exception as exc:
          logger.debug(f"[ai] posture build failed: {exc}")
          return None
-@@ -31786,6 +31826,15 @@ def ai_wifidef_analyze():
+@@ -31790,6 +31830,15 @@ def ai_wifidef_analyze():
          if not context:
              return jsonify({'enabled': True, 'analysis': None,
                              'message': 'Run a WiFi Defense scan first, then Analyze with AI.'})
@@ -2497,7 +2519,7 @@ index fcccf03..887c44c 100755
          analysis = ai_service.analyze_wifi_defense(context)
          return jsonify({
              'enabled': True,
-@@ -31797,6 +31846,64 @@ def ai_wifidef_analyze():
+@@ -31801,6 +31850,64 @@ def ai_wifidef_analyze():
          return jsonify({'error': str(e)}), 500
  
  
@@ -2562,7 +2584,7 @@ index fcccf03..887c44c 100755
  @app.route('/api/ai/network-summary')
  def get_ai_network_summary():
      """Get AI-generated network security summary"""
-@@ -32019,6 +32126,8 @@ _CHAT_TOOL_ROUTES = {
+@@ -32023,6 +32130,8 @@ _CHAT_TOOL_ROUTES = {
      'get_incidents':            ('GET',  '/api/net/incidents'),
      'get_scan_status':          ('GET',  '/api/scan/status'),
      'get_wifi_status':          ('GET',  '/api/wifi/scan-control'),
@@ -2571,7 +2593,7 @@ index fcccf03..887c44c 100755
      'run_network_scan':         ('GET',  '/api/scan/combined-network'),
      'start_vulnerability_scan': ('POST', '/api/manual/scan/vulnerability'),
      'deep_scan_host':           ('POST', '/api/scan/deep'),
-@@ -32102,6 +32211,32 @@ def _chat_dispatch(tool, args, cookie):
+@@ -32106,6 +32215,32 @@ def _chat_dispatch(tool, args, cookie):
              return {'ok': False, 'error': str(exc)}
      method, path = route
      body = {}
