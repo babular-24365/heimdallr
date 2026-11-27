@@ -242,10 +242,38 @@ class PatchTest(unittest.TestCase):
         printer = [d for d in plan["would_lose_wifi"] if d["name"] == "unnamed"][0]
         self.assertIn("possibly unauthorized", printer["note"])
         self.assertIn("possibly unauthorized", " ".join(plan["key_facts"]))
+        unid = [b for b in plan["blockers"] if b.startswith("An unidentified device")]
+        self.assertEqual(len(unid), 1)
+        self.assertIn("possibly unauthorized", unid[0])
+        self.assertTrue(plan["blockers"][0].startswith("Acme laptop"), "named devices first")
         self.assertNoIdentifiers(plan)
         ai = fake_ai()
         ai.analyze_pmf_plan(plan)
         self.assertIn("never guess what an unnamed device is", ai.client.sent[-1]["system"])
+
+
+    def test_pmf_plan_with_nothing_blocking(self):
+        clients = json.loads(Path(v.CLIENTS_PATH).read_text(encoding="utf-8"))
+        for mac, name in ((PRINTER, "192.0.2.9"), (PHONE, "Lab tablet")):
+            clients[mac] = {"ssid": "Lab", "bssid": MINE, "rsn": True, "pmf": 1, "sec": "wpa2", "joins": 1,
+                            "name": name, "match": "exact", "first_seen": self.now - 86400, "last_seen": self.now}
+        self.write(v.CLIENTS_PATH, clients)
+        plan = v.pmf_plan_context("Lab", now=self.now)
+        self.assertEqual(plan["counts"]["ready"], 2)
+        self.assertNotIn("ready_examples", plan, "ready devices gave a model something to list as blockers")
+        self.assertNoIdentifiers(plan)
+        self.assertNotIn("192.0.2.9", json.dumps(plan))
+        ai = fake_ai()
+        answer = ai.analyze_pmf_plan(plan)
+        self.assertNotIn("**Blockers**", ai.client.sent[-1]["user"], "not asked of the model")
+        self.assertIn("**Blockers** — None: no device seen would lose Wi-Fi.", answer)
+        self.assertTrue(answer.startswith("**Readiness** — Ready for the devices seen so far"))
+
+    def test_ip_only_names_are_known_devices(self):
+        self.assertEqual(v._ai_label("192.0.2.9"), v.IP_ONLY_NAME)
+        self.assertEqual(v._ai_label(""), "unnamed")
+        self.assertEqual(v._ai_label("Acme laptop (192.0.2.7)"), "Acme laptop")
+        self.assertEqual(ai_chat._device_name("192.0.2.9"), "known to Ragnar by IP only")
 
     # -- the AI service ---------------------------------------------------------------
 
@@ -262,8 +290,13 @@ class PatchTest(unittest.TestCase):
         answer = ai.analyze_pmf_plan(v.pmf_plan_context("Office WiFi", now=self.now))
         self.assertIn("Rollout steps", ai.client.sent[-1]["user"])
         self.assertNotIn("**Readiness**", ai.client.sent[-1]["user"], "the model no longer writes it")
+        self.assertIn("No # headings", ai.client.sent[-1]["system"], "the section format is pinned")
+        self.assertIn("never list\naccess point radios", ai.client.sent[-1]["user"])
         self.assertTrue(answer.startswith("**Readiness** — Not ready yet: requiring PMF now would cut off 1 device"))
         self.assertIn("**Verdict** - stand-in answer.", answer)
+        self.assertNotIn("**Blockers**", ai.client.sent[-1]["user"], "Heimdallr writes Blockers")
+        self.assertIn("**Blockers** —\n- Acme laptop (xx:xx:xx:cc:dd:02): Firmware or driver update, a wired "
+                      "connection, a separate network left at PMF optional, or replacement.\n", answer)
 
     def test_posture_and_wifi_defense_unchanged_without_heimdallr(self):
         ai = fake_ai()

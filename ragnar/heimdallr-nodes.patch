@@ -1,5 +1,5 @@
 diff --git a/ai_chat.py b/ai_chat.py
-index 9f8996a..8e027c3 100755
+index 9f8996a..6119d49 100755
 --- a/ai_chat.py
 +++ b/ai_chat.py
 @@ -99,6 +99,21 @@ TOOLS: Dict[str, Dict[str, Any]] = {
@@ -24,7 +24,7 @@ index 9f8996a..8e027c3 100755
      # ---- actions -----------------------------------------------------------
      "run_network_scan": {
          "desc": "Sweep the local network with ARP + nmap and return the hosts found.",
-@@ -310,6 +325,76 @@ def _compact_scan(data: Dict) -> Dict:
+@@ -310,6 +325,78 @@ def _compact_scan(data: Dict) -> Dict:
              "all_rows_shown": len(rows) == len(items), "hosts": rows}
  
  
@@ -36,7 +36,9 @@ index 9f8996a..8e027c3 100755
 +    """A Ragnar device label without the IP and scan details it can carry
 +    ("Acme device (192.0.2.7) (from the guest scan, ...)" -> "Acme device")."""
 +    text = _NAME_EXTRA_RE.sub("", str(name or ""))
-+    return _IPV4_RE.sub("", text).strip(" ,-") or "unnamed"
++    if not str(name or "").strip():
++        return "unnamed"
++    return _IPV4_RE.sub("", text).strip(" ,-") or "known to Ragnar by IP only"
 +
 +
 +def _short_mac(mac: Any) -> str:
@@ -101,7 +103,7 @@ index 9f8996a..8e027c3 100755
  def compact_result(tool: str, data: Any, args: Optional[Dict] = None) -> Any:
      """Reduce an endpoint response to what the model needs for ``tool``."""
      args = args or {}
-@@ -326,6 +411,10 @@ def compact_result(tool: str, data: Any, args: Optional[Dict] = None) -> Any:
+@@ -326,6 +413,10 @@ def compact_result(tool: str, data: Any, args: Optional[Dict] = None) -> Any:
              return _compact_insights(data)
          if tool == "run_network_scan" and isinstance(data, dict):
              return _compact_scan(data)
@@ -113,7 +115,7 @@ index 9f8996a..8e027c3 100755
              return {**data, "note": "current state only; past scans are not recorded here"}
      except Exception:  # pragma: no cover - shaping is best-effort
 diff --git a/ai_service.py b/ai_service.py
-index 54018f2..7508873 100755
+index 54018f2..dd9b9f3 100755
 --- a/ai_service.py
 +++ b/ai_service.py
 @@ -1065,16 +1065,25 @@ If the environment is healthy, say so plainly. Keep it tight and practical."""
@@ -243,7 +245,7 @@ index 54018f2..7508873 100755
          user = f"""Review this WiFi Defense capture ({', '.join(present) or 'no modules'} present).
  
  Data (JSON):
-@@ -1185,9 +1253,175 @@ data is present.
+@@ -1185,13 +1253,186 @@ data is present.
  items. If the capture is too short/hopping to be sure, say so and name the one
  capture (fixed channel, longer dwell) that would confirm it.
  
@@ -345,12 +347,12 @@ index 54018f2..7508873 100755
 +{ask}
 +
 +Keep it tight and practical: about 200 words in total."""
-+
-+        resp = self._ask(system, user)
-+        if resp:
-+            self._cache_set(key, resp)
-+        return resp
-+
+ 
+         resp = self._ask(system, user)
+         if resp:
+             self._cache_set(key, resp)
+         return resp
+ 
 +    def analyze_pmf_plan(self, context: Dict):
 +        """A plan to require PMF (802.11w) on one network, from Heimdallr's PMF
 +        readiness data: which devices would be refused, what to do about each,
@@ -392,34 +394,45 @@ index 54018f2..7508873 100755
 +            "names; write plain English. "
 +            "MAC addresses appear as xx:xx:xx: plus their last three bytes. Do not "
 +            "invent devices or counts. Neutral professional tone, no personas. "
-+            "Short markdown sections and bullet points."
++            "Format: each section starts on its own line with its bold name and "
++            "an em dash, exactly like '**Blockers** —'. No # headings and no "
++            "nested lists: one flat list per section."
 +        )
 +        user = f"""Plan requiring PMF on this network.
 +
 +Data (JSON):
 +{data_json}
 +
-+Provide:
++Provide only these two sections (Readiness and Blockers are written
++separately):
 +
-+**Blockers** — exactly the devices in `would_lose_wifi`, each with its
-+options, most practical first; then, only if there is an `unknown` list, those
-+devices and how to resolve them. No other devices.
++**Rollout steps** — one numbered line per `rollout_order` item, in that
++order. Name devices only in the step about dealing with them; never list
++access point radios.
 +
-+**Rollout steps** — `rollout_order`, numbered, in that order, each made
-+specific (name the devices it concerns).
++**Watch-outs** — one bullet per `watch_outs` item, briefly. Nothing else.
 +
-+**Watch-outs** — the `watch_outs` items, one bullet each, briefly. Nothing
-+else.
++Keep it tight and practical: about 150 words in total."""
 +
-+Keep it tight and practical: about 250 words in total."""
- 
-         resp = self._ask(system, user)
-+        if resp and (context or {}).get('readiness'):
-+            # Written by Heimdallr, not the model: small models soften the verdict.
-+            resp = "**Readiness** — %s\n\n%s" % (context['readiness'], resp.lstrip())
-         if resp:
-             self._cache_set(key, resp)
-         return resp
++        resp = self._ask(system, user)
++        ctx = context or {}
++        if resp and ctx.get('readiness'):
++            # Heimdallr writes the facts, the model the wording: small models
++            # softened the verdict, merged devices and invented blockers.
++            blockers = ctx.get('blockers') or []
++            head = "**Readiness** — %s\n\n" % ctx['readiness']
++            if blockers:
++                head += "**Blockers** —\n" + "".join("- %s\n" % b for b in blockers) + "\n"
++            else:
++                head += "**Blockers** — None: no device seen would lose Wi-Fi.\n\n"
++            resp = head + resp.lstrip()
++        if resp:
++            self._cache_set(key, resp)
++        return resp
++
+     # ===================================================================
+     #   PARALLEL BATCH PREP (FUTURE SUPPORT)
+     # ===================================================================
 diff --git a/docs/heimdallr.md b/docs/heimdallr.md
 new file mode 100644
 index 0000000..d8e0373
@@ -503,10 +516,10 @@ index 0000000..d8e0373
 +three bytes before they reach the AI.
 diff --git a/heimdallr_view.py b/heimdallr_view.py
 new file mode 100644
-index 0000000..e1a2e43
+index 0000000..6c29699
 --- /dev/null
 +++ b/heimdallr_view.py
-@@ -0,0 +1,1088 @@
+@@ -0,0 +1,1119 @@
 +#!/usr/bin/env python3
 +"""heimdallr_view.py — read-only view of Heimdallr sensor nodes for the Mesh tab.
 +
@@ -535,7 +548,7 @@ index 0000000..e1a2e43
 +import time
 +
 +# Version of this Heimdallr patch to Ragnar (heimdallr_bridge --report reads it).
-+VERSION = '0.6.3'
++VERSION = '0.6.6'
 +
 +STATUS_PATH = '/var/lib/heimdallr/status.json'
 +APS_PATH = '/var/lib/heimdallr/aps.json'
@@ -1026,6 +1039,19 @@ index 0000000..e1a2e43
 +    return _IP_RE.sub('', text).strip(' ,-')
 +
 +
++IP_ONLY_NAME = 'known to Ragnar by IP only'
++
++
++def _ai_label(name):
++    """_ai_name, or what a missing name means. A name that was only an IP
++    is a device Ragnar knows (identified), not an unnamed one: a model read
++    the stripped name as "unnamed" and called a known device possibly
++    unauthorized."""
++    if not name:
++        return 'unnamed'
++    return _ai_name(name) or IP_ONLY_NAME
++
++
 +def ai_context(kind, ts=None, detector=None, mac=None, now=None):
 +    """Evidence for an AI explanation of one finding (kind='finding', matched by
 +    its ts and detector) or one device (kind='device', by MAC). MAC addresses
@@ -1070,7 +1096,7 @@ index 0000000..e1a2e43
 +        c = clients.get(m) or {}
 +        d = tl.get(m) or {}
 +        name, _, hint = _naming(m, d.get('name') or c.get('name') or '', c.get('match') or '', known)
-+        out = {'device': _short(m), 'name': _ai_name(name) or 'unnamed'}
++        out = {'device': _short(m), 'name': _ai_label(name)}
 +        if hint:
 +            out['note'] = NAME_HINT_AI[hint]
 +        if c:
@@ -1169,7 +1195,7 @@ index 0000000..e1a2e43
 +            subject[key] = _short(v)
 +            who = want.get(key + '_who') or {}
 +            if who.get('label') and who.get('match') in ('exact', 'config', 'near', 'ap'):
-+                subject[key + '_name'] = _ai_name(who['label'])
++                subject[key + '_name'] = _ai_label(who['label'])
 +        elif v:
 +            subject[key] = v
 +    radios = [b for b in (want.get('src'), want.get('bssid')) if isinstance(b, str) and len(b) == 17]
@@ -1396,7 +1422,7 @@ index 0000000..e1a2e43
 +    def row(m, c, state):
 +        days = (now - c['last_seen']) / 86400 if isinstance(c.get('last_seen'), (int, float)) else None
 +        name, _, hint = _naming(m, c.get('name') or '', c.get('match') or '', known)
-+        out = {'device': _short(m), 'name': _ai_name(name) or 'unnamed',
++        out = {'device': _short(m), 'name': _ai_label(name),
 +               'joined_with': c.get('sec') or '?', 'device_pmf': PMF_WORD.get(c.get('pmf'), '?'),
 +               'joins': (c.get('joins') or 0) + (c.get('roams') or 0)}
 +        if hint:
@@ -1447,6 +1473,24 @@ index 0000000..e1a2e43
 +                        'its' if count['unknown'] == 1 else 'their'))
 +    else:
 +        readiness = 'Ready for the devices seen so far: none would lose Wi-Fi if PMF were required.'
++    # The Blockers section, written here like Readiness: a small model merged
++    # devices into one bullet and invented "other unknown devices".
++    fixes = 'firmware or driver update, a wired connection, a separate network left at PMF optional, or replacement'
++    blockers = []
++    for m, c, s in devs:
++        if s not in ('at_risk', 'unknown'):
++            continue
++        name, _, hint = _naming(m, c.get('name') or '', c.get('match') or '', known)
++        who = '%s (%s)' % (_ai_label(name), _short(m)) if name else (
++            'A private-address device (%s)' % _short(m) if hint == 'private' else 'An unidentified device (%s)' % _short(m))
++        if s == 'unknown':
++            line = '%s: PMF support unknown. Set PMF to optional and let it rejoin to find out.' % who
++        else:
++            line = '%s: %s.' % (who, fixes[0].upper() + fixes[1:])
++        if hint:
++            line += (' Identify it first; if no one can account for it, investigate it as possibly unauthorized.')
++        blockers.append(line)
++    blockers.sort(key=lambda b: b.startswith(('An unidentified', 'A private')))
 +    order = []
 +    if count['at_risk']:
 +        order.append('Deal with each device that would lose Wi-Fi: firmware or driver update, a wired connection, '
@@ -1505,6 +1549,7 @@ index 0000000..e1a2e43
 +    out = {
 +        'kind': 'pmf_plan',
 +        'readiness': readiness,
++        'blockers': blockers[:25],
 +        'key_facts': facts,
 +        'network': ssid,
 +        'rollout_order': order,
@@ -1512,7 +1557,6 @@ index 0000000..e1a2e43
 +                           'security': a.get('sec'), 'pmf': PMF_WORD.get(a.get('pmf'))} for b, a in radios][:12],
 +        'counts': count,
 +        'would_lose_wifi': [row(*d) for d in devs if d[2] == 'at_risk'][:20],
-+        'ready_examples': [row(*d)['name'] for d in devs if d[2] == 'ready'][:10],
 +        'watch_outs': watch,
 +    }
 +    if count['unknown']:          # left out when empty: a model wrote a bullet for an empty list
@@ -1612,7 +1656,7 @@ index 7b1553c..9c83376 100755
  
  # Directories globbed for `*.jsonl`; the basename becomes the source name. This is
 diff --git a/web/index_modern.html b/web/index_modern.html
-index c82af42..3263470 100644
+index c82af42..84e8f25 100644
 --- a/web/index_modern.html
 +++ b/web/index_modern.html
 @@ -4441,6 +4441,7 @@
@@ -1780,12 +1824,12 @@ index c82af42..3263470 100644
      <script src="/web/scripts/skyview.js?v=20260822-mobile-opacity"></script>
      <script src="/web/scripts/skyview_vr.js?v=20260822-rich-info-panel"></script>
 -    <script src="/web/scripts/ragnar_modern.js?v=20261126-wifi-iface"></script>
-+    <script src="/web/scripts/ragnar_modern.js?v=20261126-heimdallr-nodes-16"></script>
++    <script src="/web/scripts/ragnar_modern.js?v=20261126-heimdallr-nodes-17"></script>
  
  
  
 diff --git a/web/scripts/ragnar_modern.js b/web/scripts/ragnar_modern.js
-index 32786d6..e442b79 100644
+index 32786d6..90bd9e5 100644
 --- a/web/scripts/ragnar_modern.js
 +++ b/web/scripts/ragnar_modern.js
 @@ -5344,7 +5344,7 @@ async function wifidefAnalyzeAI() {
@@ -1808,7 +1852,7 @@ index 32786d6..e442b79 100644
      Object.entries(views).forEach(([k, id]) => document.getElementById(id)?.classList.toggle('hidden', k !== view));
      Object.entries(navs).forEach(([k, id]) => {
          const el = document.getElementById(id);
-@@ -28994,6 +28994,538 @@ function showMeshView(view) {
+@@ -28994,6 +28994,541 @@ function showMeshView(view) {
      else _xferStopPolling();
      if (view === 'share') loadMeshShare();
      if (view === 'cyd') { loadCydNodes(); loadCydTokens(); }
@@ -2089,8 +2133,11 @@ index 32786d6..e442b79 100644
 +        if (d.enabled === false) { content.innerHTML = '<span class="text-amber-400">' + escapeHtml(d.message || 'AI is not enabled.') + '</span>'; return; }
 +        if (d.error) { content.innerHTML = '<span class="text-red-400">⚠ ' + escapeHtml(d.error) + '</span>'; return; }
 +        if (!d.analysis) { content.innerHTML = '<span class="text-amber-400">' + escapeHtml(d.message || 'No analysis returned.') + '</span>'; return; }
-+        // Ragnar's formatAIText leaves **bold** inside bullet items as asterisks; finish the job here.
-+        content.innerHTML = ((typeof formatAIText === 'function') ? formatAIText(d.analysis) : escapeHtml(d.analysis))
++        // Ragnar's formatAIText doesn't know "### Heading" (models sometimes use it):
++        // turn it into the **Heading** line it renders as a section title.
++        const text = String(d.analysis).replace(/^[ \t]*#{1,6}[ \t]*(.+?)[ \t#]*$/gm, '**$1**');
++        // It also leaves **bold** inside bullet items as asterisks; finish the job here.
++        content.innerHTML = ((typeof formatAIText === 'function') ? formatAIText(text) : escapeHtml(text))
 +            .replace(/\*\*(.+?)\*\*/g, '<strong class="text-sky-200">$1</strong>');
 +    } catch (e) {
 +        content.innerHTML = '<span class="text-red-400">AI explanation failed.</span>';
@@ -2347,7 +2394,7 @@ index 32786d6..e442b79 100644
  }
  
  // ── CYD hybrid nodes ─────────────────────────────────────────────────────────
-@@ -33374,7 +33906,8 @@ function displayAIInsights(insights) {
+@@ -33374,7 +33909,8 @@ function displayAIInsights(insights) {
                  const bs = pd.by_severity || {};
                  postureStat.textContent = `— ${pd.total_alerts || 0} alert(s)`
                      + (bs.critical ? ` · ${bs.critical} critical` : '')

@@ -9,6 +9,32 @@ Bridge versions before 0.5.0 are reconstructed from the history: the bridge
 itself reported `0.1.0` until 0.5.0, so a report saying `0.1.0` means "older
 than 0.5.0". Ragnar patches before 0.5.0 show as "applied (before 0.5.0)".
 
+## Ragnar patch 0.6.6 (2026-11-26)
+
+- **Plan with AI:** Heimdallr writes the Blockers section every time, one
+  line per device with its options (and, for an unidentified device, the
+  advice to identify it or treat it as possibly unauthorized). The model now
+  writes only Rollout steps and Watch-outs: a small model had merged two
+  devices into one bullet and invented "other unknown devices".
+
+## Ragnar patch 0.6.5 (2026-11-26)
+
+- **Plan with AI** on a network with nothing at risk: Heimdallr writes the
+  Blockers section itself ("None"), and the plan data no longer carries
+  example ready devices; a model had listed two ready devices as blockers.
+- A device Ragnar knows only by its IP reaches the AI as "known to Ragnar by
+  IP only", not "unnamed", so it isn't called possibly unauthorized. Applies
+  to Explain and the chat tools too.
+- The Blockers section lists devices only, no watch-outs.
+
+## Ragnar patch 0.6.4 (2026-11-26)
+
+- **Plan with AI** layout: with the Readiness section no longer in the prompt,
+  the model switched to `###` headings and nested lists, which Ragnar doesn't
+  render, and listed the AP radios as steps. The prompt now fixes the format
+  (bold section name and dash, flat lists, one line per device and per step,
+  no radios), and the panel turns any `#` heading into a section title.
+
 ## Ragnar patch 0.6.3 (2026-11-26)
 
 - **Plan with AI:** the Readiness line is written by Heimdallr from its own
