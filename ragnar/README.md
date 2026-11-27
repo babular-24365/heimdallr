@@ -25,6 +25,7 @@ The tab has two boxes:
    - bubble buttons for **Findings**, **Access Points**, **PMF Readiness**, **Timeline** and **Settings**, with count badges (red for devices at risk or untrusted radios)
    - the description
    - each node's status: status dot, name, port, firmware, last heard, and tiles for management frames and deauths ("since" the sensor started), APs, findings in the last 24 hours, channel and alert profile
+   - a version line: `Heimdallr: tab 0.6.2 · bridge 0.5.0 · firmware 0.3.0` ("not reported" when the bridge or sensor hasn't said)
 2. **The selected section:**
    - **Findings:** recent findings with severity, each with an **Explain** button when Ragnar's AI is on.
    - **Access Points:** the learned AP list with a filter (network, band, channel, security, PMF, signal, BSSID).
@@ -63,7 +64,7 @@ To confirm the changed files hold only this patch:
 git diff --stat web/index_modern.html web/scripts/ragnar_modern.js webapp_modern.py watchtower.py ai_service.py ai_chat.py
 ```
 
-Expect about 148, 527 and 139 changed lines, 244 in `ai_service.py`, 89 in `ai_chat.py` and 5 in `watchtower.py`. Much larger numbers mean the files had other local edits.
+Expect about 148, 541 and 139 changed lines, 244 in `ai_service.py`, 89 in `ai_chat.py` and 5 in `watchtower.py`. Much larger numbers mean the files had other local edits.
 
 If `git apply` says "Permission denied", put `sudo` in front of it.
 

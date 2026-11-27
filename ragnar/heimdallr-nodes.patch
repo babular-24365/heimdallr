@@ -113,7 +113,7 @@ index 9f8996a..8e027c3 100755
              return {**data, "note": "current state only; past scans are not recorded here"}
      except Exception:  # pragma: no cover - shaping is best-effort
 diff --git a/ai_service.py b/ai_service.py
-index 54018f2..56fea1d 100755
+index 54018f2..4a5dc66 100755
 --- a/ai_service.py
 +++ b/ai_service.py
 @@ -1065,16 +1065,25 @@ If the environment is healthy, say so plainly. Keep it tight and practical."""
@@ -388,7 +388,8 @@ index 54018f2..56fea1d 100755
 +            "To undo the change, PMF goes back to optional. The first key fact is "
 +            "the readiness verdict, and `rollout_order` is the order of the steps: "
 +            "follow both exactly. Entries in `access_points` are the network's own "
-+            "AP radios, never devices or blockers. "
++            "AP radios, never devices or blockers. Never mention the data's field "
++            "names; write plain English. "
 +            "MAC addresses appear as xx:xx:xx: plus their last three bytes. Do not "
 +            "invent devices or counts. Neutral professional tone, no personas. "
 +            "Short markdown sections and bullet points."
@@ -404,15 +405,14 @@ index 54018f2..56fea1d 100755
 +fact and why.
 +
 +**Blockers** — exactly the devices in `would_lose_wifi`, each with its
-+options, most practical first, then the `unknown` devices and how to resolve
-+them. No other devices.
++options, most practical first; then, only if there is an `unknown` list, those
++devices and how to resolve them. No other devices.
 +
 +**Rollout steps** — `rollout_order`, numbered, in that order, each made
 +specific (name the devices it concerns).
 +
-+**Watch-outs** — from `key_facts` only: devices that may be missing,
-+unidentified devices, anything else that could surprise the owner. Skip
-+the section if there is nothing.
++**Watch-outs** — the `watch_outs` items, one bullet each, briefly. Nothing
++else.
 +
 +Keep it tight and practical: about 250 words in total."""
  
@@ -501,10 +501,10 @@ index 0000000..d8e0373
 +three bytes before they reach the AI.
 diff --git a/heimdallr_view.py b/heimdallr_view.py
 new file mode 100644
-index 0000000..666ad94
+index 0000000..48e6b9e
 --- /dev/null
 +++ b/heimdallr_view.py
-@@ -0,0 +1,1058 @@
+@@ -0,0 +1,1067 @@
 +#!/usr/bin/env python3
 +"""heimdallr_view.py — read-only view of Heimdallr sensor nodes for the Mesh tab.
 +
@@ -533,7 +533,7 @@ index 0000000..666ad94
 +import time
 +
 +# Version of this Heimdallr patch to Ragnar (heimdallr_bridge --report reads it).
-+VERSION = '0.6.1'
++VERSION = '0.6.2'
 +
 +STATUS_PATH = '/var/lib/heimdallr/status.json'
 +APS_PATH = '/var/lib/heimdallr/aps.json'
@@ -1418,7 +1418,7 @@ index 0000000..666ad94
 +    if required:
 +        verdict = 'Already done: PMF is required on every radio of this network.'
 +    elif count['at_risk']:
-+        verdict = ('NOT READY YET: requiring PMF now would cut off %d device(s), listed in would_lose_wifi. '
++        verdict = ('NOT READY YET: requiring PMF now would cut off %d device(s). '
 +                   'Deal with each of them first.' % count['at_risk'])
 +    elif count['unknown']:
 +        verdict = ('NOT CONFIRMED YET: %d device(s) joined a radio with PMF off, so their support is unknown. '
@@ -1427,7 +1427,7 @@ index 0000000..666ad94
 +        verdict = 'READY for the devices seen so far: none would lose Wi-Fi if PMF were required.'
 +    order = []
 +    if count['at_risk']:
-+        order.append('Deal with each device in would_lose_wifi: firmware or driver update, a wired connection, '
++        order.append('Deal with each device that would lose Wi-Fi: firmware or driver update, a wired connection, '
 +                     'a separate network left at PMF optional, or replacement.')
 +    if unidentified:
 +        order.append('Identify each unnamed device and name it in Heimdallr; investigate any that cannot be '
@@ -1443,8 +1443,8 @@ index 0000000..666ad94
 +
 +    facts = [verdict]
 +    pmf_now = ' and '.join(PMF_WORD.get(p, '?') for p in pmfs) or 'unknown'
-+    facts.append("Network '%s': %d access point radio(s), security %s, PMF currently %s%s. The access_points "
-+                 "list holds these radios: they are the network's own APs, never devices." % (
++    facts.append("Network '%s': %d access point radio(s), security %s, PMF currently %s%s. Those radios are "
++                 "the network's own access points, never devices." % (
 +        ssid, len(radios), ', '.join(secs) or 'unknown', pmf_now,
 +        ' (the radios differ)' if len(pmfs) > 1 else ''))
 +    if ssid not in settings['own_ssids']:
@@ -1468,13 +1468,19 @@ index 0000000..666ad94
 +                     'Heimdallr). The owner should identify each one before the change, from the AP or controller '
 +                     'client list or the device\'s own web page, and name it in Heimdallr. One that cannot be '
 +                     'accounted for should be investigated as possibly unauthorized, not kept working.' % unidentified)
-+    facts.append('Devices are recorded only when seen joining. Devices that rarely reconnect (printers, cameras, '
-+                 'IoT) may be missing; a full reconnect, such as an off-hours AP restart while the sensor listens '
-+                 'on this network\'s channels, catches them.')
++    # Watch-outs are listed here too: a small model blended the facts into mush.
++    watch = []
++    if unidentified:
++        watch.append('%d device(s) that would lose Wi-Fi or have unknown PMF support are not identified: identify them before the change, '
++                     'and treat any that cannot be accounted for as possibly unauthorized.' % unidentified)
++    watch.append('Devices that rarely reconnect (printers, cameras, IoT) may not have been seen yet. An off-hours '
++                 "AP restart while the sensor listens on this network's channels makes them rejoin, so they "
++                 'show up in PMF Readiness.')
 +    if not status.get('focus_channels'):
-+        facts.append('The sensor is hopping channels, so some joins were missed.')
++        watch.append('The sensor is hopping channels, so some joins were missed; turning on channel focus '
++                     'in Heimdallr settings catches more.')
 +
-+    return {
++    out = {
 +        'kind': 'pmf_plan',
 +        'key_facts': facts,
 +        'network': ssid,
@@ -1483,9 +1489,12 @@ index 0000000..666ad94
 +                           'security': a.get('sec'), 'pmf': PMF_WORD.get(a.get('pmf'))} for b, a in radios][:12],
 +        'counts': count,
 +        'would_lose_wifi': [row(*d) for d in devs if d[2] == 'at_risk'][:20],
-+        'unknown': [row(*d) for d in devs if d[2] == 'unknown'][:15],
 +        'ready_examples': [row(*d)['name'] for d in devs if d[2] == 'ready'][:10],
++        'watch_outs': watch,
 +    }
++    if count['unknown']:          # left out when empty: a model wrote a bullet for an empty list
++        out['unknown'] = [row(*d) for d in devs if d[2] == 'unknown'][:15]
++    return out
 +
 +
 +def snapshot(now=None):
@@ -1580,7 +1589,7 @@ index 7b1553c..9c83376 100755
  
  # Directories globbed for `*.jsonl`; the basename becomes the source name. This is
 diff --git a/web/index_modern.html b/web/index_modern.html
-index c82af42..3cd56a9 100644
+index c82af42..3263470 100644
 --- a/web/index_modern.html
 +++ b/web/index_modern.html
 @@ -4441,6 +4441,7 @@
@@ -1748,12 +1757,12 @@ index c82af42..3cd56a9 100644
      <script src="/web/scripts/skyview.js?v=20260822-mobile-opacity"></script>
      <script src="/web/scripts/skyview_vr.js?v=20260822-rich-info-panel"></script>
 -    <script src="/web/scripts/ragnar_modern.js?v=20261126-wifi-iface"></script>
-+    <script src="/web/scripts/ragnar_modern.js?v=20261126-heimdallr-nodes-15"></script>
++    <script src="/web/scripts/ragnar_modern.js?v=20261126-heimdallr-nodes-16"></script>
  
  
  
 diff --git a/web/scripts/ragnar_modern.js b/web/scripts/ragnar_modern.js
-index 32786d6..bfde572 100644
+index 32786d6..e442b79 100644
 --- a/web/scripts/ragnar_modern.js
 +++ b/web/scripts/ragnar_modern.js
 @@ -5344,7 +5344,7 @@ async function wifidefAnalyzeAI() {
@@ -1776,7 +1785,7 @@ index 32786d6..bfde572 100644
      Object.entries(views).forEach(([k, id]) => document.getElementById(id)?.classList.toggle('hidden', k !== view));
      Object.entries(navs).forEach(([k, id]) => {
          const el = document.getElementById(id);
-@@ -28994,6 +28994,524 @@ function showMeshView(view) {
+@@ -28994,6 +28994,538 @@ function showMeshView(view) {
      else _xferStopPolling();
      if (view === 'share') loadMeshShare();
      if (view === 'cyd') { loadCydNodes(); loadCydTokens(); }
@@ -1848,6 +1857,17 @@ index 32786d6..bfde572 100644
 +    el.classList.toggle('hidden', !n);
 +}
 +
++// "Heimdallr: tab 0.6.2 · bridge 0.5.0 · firmware 0.3.0", for screenshots and bug reports.
++function _heimdallrVersions(d) {
++    const n = (d.nodes || [])[0] || {};
++    const parts = [
++        'tab ' + (d.patch_version || '?'),
++        'bridge ' + (n.bridge_version || 'not reported'),
++        'firmware ' + (n.fw_version || 'not reported'),
++    ];
++    return `<p class="text-xs text-gray-500 px-4 py-2" title="Versions of the Ragnar patch (this tab), the Pi bridge and the sensor firmware">Heimdallr: ${escapeHtml(parts.join(' · '))}</p>`;
++}
++
 +function loadHeimdallrNodes() {
 +    const box = document.getElementById('heimdallr-nodes-list');
 +    if (!box) return;
@@ -1889,6 +1909,7 @@ index 32786d6..bfde572 100644
 +                </div>`;
 +            }).join('');
 +        }
++        box.insertAdjacentHTML('beforeend', _heimdallrVersions(_heimdallrData));
 +        _heimdallrAps = _heimdallrData.aps || [];
 +        const atRisk = (_heimdallrData.pmf_networks || []).reduce((s, n) => s + (n.at_risk || 0), 0);
 +        _heimdallrBadge('heimdallr-badge-findings', (_heimdallrData.findings || []).length);
@@ -2045,7 +2066,9 @@ index 32786d6..bfde572 100644
 +        if (d.enabled === false) { content.innerHTML = '<span class="text-amber-400">' + escapeHtml(d.message || 'AI is not enabled.') + '</span>'; return; }
 +        if (d.error) { content.innerHTML = '<span class="text-red-400">⚠ ' + escapeHtml(d.error) + '</span>'; return; }
 +        if (!d.analysis) { content.innerHTML = '<span class="text-amber-400">' + escapeHtml(d.message || 'No analysis returned.') + '</span>'; return; }
-+        content.innerHTML = (typeof formatAIText === 'function') ? formatAIText(d.analysis) : escapeHtml(d.analysis);
++        // Ragnar's formatAIText leaves **bold** inside bullet items as asterisks; finish the job here.
++        content.innerHTML = ((typeof formatAIText === 'function') ? formatAIText(d.analysis) : escapeHtml(d.analysis))
++            .replace(/\*\*(.+?)\*\*/g, '<strong class="text-sky-200">$1</strong>');
 +    } catch (e) {
 +        content.innerHTML = '<span class="text-red-400">AI explanation failed.</span>';
 +    } finally {
@@ -2301,7 +2324,7 @@ index 32786d6..bfde572 100644
  }
  
  // ── CYD hybrid nodes ─────────────────────────────────────────────────────────
-@@ -33374,7 +33892,8 @@ function displayAIInsights(insights) {
+@@ -33374,7 +33906,8 @@ function displayAIInsights(insights) {
                  const bs = pd.by_severity || {};
                  postureStat.textContent = `— ${pd.total_alerts || 0} alert(s)`
                      + (bs.critical ? ` · ${bs.critical} critical` : '')

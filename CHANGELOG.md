@@ -9,6 +9,17 @@ Bridge versions before 0.5.0 are reconstructed from the history: the bridge
 itself reported `0.1.0` until 0.5.0, so a report saying `0.1.0` means "older
 than 0.5.0". Ragnar patches before 0.5.0 show as "applied (before 0.5.0)".
 
+## Ragnar patch 0.6.2 (2026-11-26)
+
+- A version line under the node status: the Ragnar patch (this tab), bridge
+  and firmware versions, for screenshots and bug reports.
+- **Plan with AI:** watch-outs are worked out in code too, the list of
+  devices with unknown PMF support is left out when empty (a model wrote a
+  bullet for it anyway), and the text the model repeats no longer contains
+  data field names such as `would_lose_wifi`.
+- Bold text inside bullet points of an AI answer shows as bold, not as
+  asterisks (Ragnar's own formatter skips it there).
+
 ## Ragnar patch 0.6.1 (2026-11-26)
 
 - **Plan with AI** gets its readiness verdict and the order of its steps

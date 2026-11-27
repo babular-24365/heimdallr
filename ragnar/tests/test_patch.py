@@ -181,6 +181,11 @@ class PatchTest(unittest.TestCase):
         self.assertTrue(steps[-1].startswith("If a device cannot join"))
         self.assertNotIn("radios", plan)
         self.assertTrue(all("ap_radio" in a for a in plan["access_points"]))
+        text = json.dumps([plan["key_facts"], plan["rollout_order"], plan["watch_outs"]])
+        for key in ("would_lose_wifi", "access_points", "rollout_order", "watch_outs"):
+            self.assertNotIn(key, text, "no field names in the text the model repeats")
+        self.assertNotIn("unknown", plan, "an empty list is left out")
+        self.assertTrue(any("rarely reconnect" in w for w in plan["watch_outs"]))
         self.assertNoIdentifiers(plan)
         self.assertIsNone(v.pmf_plan_context("Nobody", now=self.now))
 
