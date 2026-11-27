@@ -1,15 +1,27 @@
 # Web flasher
 
 A one-page installer: open it in Chrome or Edge, click **Install Heimdallr**,
-pick the XIAO ESP32-C5's port. No ESP-IDF needed. It uses
-[ESP Web Tools](https://github.com/Jason2866/esp-web-tools) (Tasmota's fork,
-pinned to 12.3.2, which ships a flashing stub for the ESP32-C5).
+pick the XIAO ESP32-C5's port once, confirm, and it installs. No ESP-IDF
+needed. It's built directly on Espressif's
+[esptool-js](https://github.com/espressif/esptool-js) (0.7.1, which supports
+the ESP32-C5), with no install dialog of its own:
+
+1. **Install Heimdallr** opens the browser's port picker (Espressif boards only).
+2. It connects, checks the board is an ESP32-C5, and says what it's about to do.
+3. **Install** writes the firmware with a progress bar, then restarts the board.
+4. **Install complete** → **Done**.
+
+**Erase everything first** is an unticked option. Without it, the bootloader,
+partition table and app are written separately and the sensor's saved
+settings (NVS: node name, channels, dwell, focus) survive an update. With it,
+the whole board is erased first.
 
 | File | What it is |
 |---|---|
 | `index.html` | The page |
-| `manifest.json` | What to flash: one merged image at offset 0 for `ESP32-C5` |
-| `firmware/heimdallr-<version>.bin` | The merged image (bootloader at 0x2000, partition table at 0x8000, app at 0x10000). Built, not committed. |
+| `manifest.json` | What to flash: the version, the chip, the three parts with their offsets, and the merged image's name |
+| `firmware/heimdallr-<version>-{bootloader,partitions,app}.bin` | The three parts the page writes (offsets from the build's `flash_args`: 0x2000, 0x8000, 0x10000). Built, not committed. |
+| `firmware/heimdallr-<version>.bin` | All three merged into one image for offset 0, for `esptool` on the command line. Built, not committed. |
 
 ## Build the image
 
@@ -20,8 +32,8 @@ From the repository root, in PowerShell:
 .\tools\build-flasher.ps1
 ```
 
-It builds the firmware, merges it into `flasher\firmware\heimdallr-<version>.bin`
-and points `manifest.json` at it. The version comes from `PROJECT_VER` in
+It builds the firmware, copies the three parts and a merged image into
+`flasher\firmware\`, and writes `manifest.json` for them. The version comes from `PROJECT_VER` in
 `firmware\CMakeLists.txt`.
 
 ## Try it locally
@@ -37,11 +49,17 @@ Then open <http://localhost:8766> in Chrome or Edge.
 ## Publish
 
 Any HTTPS static host works, for example GitHub Pages serving this folder.
-Publish the built `firmware/*.bin` with the page; the manifest's path is
-relative to it.
+Publish the built `firmware/*.bin` with the page; the manifest's paths are
+relative to it. The page loads esptool-js from jsDelivr, pinned to 0.7.1.
 
 ## Status
 
-- The page, the manifest and the image layout are checked; the install
-  component loads and detects Web Serial.
-- **Not yet tested:** an actual flash of a XIAO ESP32-C5 through the page.
+- **Tested 2026-11-27** on a new XIAO ESP32-C5 (local server, Chrome): one port
+  prompt, install, "Install complete".
+- The board doesn't restart by itself afterwards on every computer: the reset
+  over the USB serial line doesn't always reach the C5, which is common with
+  web flashers. The "Install complete" screen says to tap **RESET** if the
+  LED isn't pulsing within a few seconds.
+- The previous version used Tasmota's fork of ESP Web Tools, which asked for
+  the port twice, showed a device dashboard with a file-system button, and
+  asked for a port again after installing.

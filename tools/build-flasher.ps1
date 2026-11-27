@@ -3,9 +3,11 @@
 #   . .\tools\idf-env.ps1          # once per shell: ESP-IDF on PATH
 #   .\tools\build-flasher.ps1      # then this
 #
-# Writes flasher\firmware\heimdallr-<version>.bin (one merged image, flashed at
-# offset 0) and points flasher\manifest.json at it. The version comes from
-# PROJECT_VER in firmware\CMakeLists.txt.
+# Writes into flasher\firmware\ the three parts the page flashes (bootloader,
+# partition table, app: written separately so the sensor's saved settings in
+# NVS survive an update) plus one merged image for command-line use, and
+# writes flasher\manifest.json for them. Offsets come from the build's
+# flash_args; the version from PROJECT_VER in firmware\CMakeLists.txt.
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
@@ -32,22 +34,31 @@ Get-ChildItem $out -Filter 'heimdallr-*.bin' | Remove-Item -Confirm:$false
 $bin = "heimdallr-$version.bin"
 Copy-Item (Join-Path $fw 'build\heimdallr-merged.bin') (Join-Path $out $bin)
 
+# flash_args lines look like "0x2000 bootloader/bootloader.bin"; the first line holds the flash settings.
+$names = @{ 'bootloader/bootloader.bin' = 'bootloader'; 'partition_table/partition-table.bin' = 'partitions'; 'heimdallr.bin' = 'app' }
+$parts = @()
+foreach ($line in Get-Content (Join-Path $fw 'build\flash_args')) {
+    if ($line -match '^(0x[0-9a-fA-F]+)\s+(\S+)$') {
+        $src = $Matches[2]
+        if (-not $names.ContainsKey($src)) { throw "unexpected part in flash_args: $src" }
+        $name = "heimdallr-$version-$($names[$src]).bin"
+        Copy-Item (Join-Path $fw "build\$src") (Join-Path $out $name)
+        $parts += "    { ""path"": ""firmware/$name"", ""offset"": ""$($Matches[1])"" }"
+    }
+}
+if ($parts.Count -ne 3) { throw "expected 3 parts in flash_args, found $($parts.Count)" }
+
 # Written from a template: Windows PowerShell's ConvertTo-Json pads oddly.
 # LF-only UTF-8 without a BOM, as the repository expects.
 $json = @"
 {
   "name": "Heimdallr",
   "version": "$version",
-  "new_install_prompt_erase": true,
-  "builds": [
-    {
-      "chipFamily": "ESP32-C5",
-      "improv": false,
-      "parts": [
-        { "path": "firmware/$bin", "offset": 0 }
-      ]
-    }
-  ]
+  "chip": "ESP32-C5",
+  "parts": [
+$($parts -join ",`n")
+  ],
+  "merged": "firmware/$bin"
 }
 "@
 [System.IO.File]::WriteAllText($manifest, ($json -replace "`r`n", "`n") + "`n", (New-Object System.Text.UTF8Encoding $false))

@@ -174,3 +174,24 @@ Goals: useful as a drop-in for any Ragnar user, ready to integrate into Ragnar l
 - **CI (2026-11-26):** GitHub Actions run the bridge tests on Python 3.11 and 3.13 on every push, and a daily **Ragnar compatibility** job applies the patch to the newest Ragnar and runs Ragnar's chat tests plus `ragnar/tests/test_patch.py` (the former scratch AI checks, now committed). Its first local run caught Ragnar device names with IPs leaking through the chat tools' PMF list. Auto-refreshing the patch as a pull request when upstream changes nearby lines is a possible next step; real conflicts would open an issue instead.
 - **Earlier idea, not used:** Ragnar's Mesh → CYD Nodes list is fed by `POST /api/cyd/ingest` with a device token, so the bridge can appear there without changing Ragnar. That endpoint also runs the CYD deauth-flood check on the reported count, so the bridge reports `deauths: 0` and keeps its detail in Watchtower. The proper version, a general sensor-node type, is for our test copy of Ragnar and a proposal upstream.
 - **Integration path:** prototype Ragnar-side changes in a local clone of Ragnar first; a public fork and a proposal to the maintainer come once there's a working proof of concept.
+
+## 9. Planned: AP restart detection (designed 2026-11-27, not built)
+
+**Why.** Explain on a power-cycled AP's broadcast deauth could only say "consistent with a restart"; Heimdallr can't see power being cut. If the sensor notices an AP stop beaconing and come back, that becomes a fact ("your AP restarted 40 s before this finding"), and a small model can state the cause with confidence.
+
+**What the firmware does today.** `ap.c` keeps a table of up to 128 radios with `last_ms` (last time heard), but prints an `ap` line only when a radio is new, changes name, channel or security, or every 10 minutes as a refresh. The callback passes each BSSID on at most every 5 s. So the bridge can't see a gap shorter than 10 minutes: **this needs firmware**.
+
+**Firmware (fits with the signal-baseline work).**
+- The hopper counts dwells per channel (`visits[ch]`, bumped after each dwell). A table entry remembers `visits[ch]` when last heard.
+- A radio is **gone** when it hasn't been heard for `GONE_MS` (20 s) *and* the sensor has dwelt on its channel at least `MIN_VISITS` (6) times since. Beacons come every ~102 ms, so six full dwells (250 ms each by default) without one means the radio really stopped. A radio whose channel isn't being listened to (channel focus elsewhere) is never declared gone: unknown, not down.
+- Print once: `{"t":"ap","why":"gone","bssid":…,"ch":…,"silent_ms":…}`. When it's heard again: `why":"back"` with `down_ms`.
+- Cost: a small array and two fields per entry; no extra radio time.
+
+**Bridge.**
+- Only for **your own** radios (trusted); neighbours flap at the edge of range and aren't the point. Weak radios (below about −85 dBm) are skipped too.
+- `aps.json` keeps the last few `restarts` per radio: `{down_ts, up_ts}`; the Timeline shows them under the AP.
+- When several radios of one physical AP go and come back together, it's one restart of that AP.
+- **Findings (prefer a false positive):** an own AP silent for more than a few minutes is a `low` finding ("Your AP … stopped broadcasting"). If *every* radio heard on one channel goes silent at once while other channels are fine, that's a `medium` "possible jamming or interference on ch N".
+- **Explain / posture:** a key fact when the finding's sender restarted within a few minutes of it ("this AP stopped beaconing at 10:45:58 for 74 s, likely a restart or power loss"), and "restarts in the last 24 h" in the Dashboard block.
+
+**Edge cases to test.** An AP moving channel (auto-channel/DFS) is heard on the new channel and reported as `changed`, not gone, if the new channel is in the hop list; if it isn't, it reads as gone (acceptable: it did leave). The sensor's own restart starts a fresh table, so nothing is reported. Test by power-cycling one AP with channel focus on and off.

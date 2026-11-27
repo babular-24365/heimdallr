@@ -5,22 +5,23 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Heimdallr Flasher</title>
 <meta name="description" content="Install the Heimdallr passive Wi-Fi sensor firmware on a Seeed XIAO ESP32-C5 from the browser.">
-<!-- dist/web/ is the browser bundle (dist/install-button.js is for bundlers and won't load from a CDN). -->
-<script type="module" src="https://cdn.jsdelivr.net/npm/tasmota-esp-web-tools@12.3.2/dist/web/install-button.js"></script>
 <style>
   :root {
     --bg: #f6f7f9; --card: #ffffff; --text: #1d2430; --muted: #5b6575;
     --line: #dde2ea; --accent: #0b6e8a; --accent-text: #ffffff; --warn: #8a5a00; --warn-bg: #fff4dc;
+    --ok: #146c43; --ok-bg: #e3f4ea; --err: #a1262d; --err-bg: #fbe7e8;
   }
   @media (prefers-color-scheme: dark) {
     :root:not([data-theme="light"]) {
       --bg: #11151c; --card: #1a2029; --text: #e6e9ee; --muted: #a1aab8;
       --line: #2c3440; --accent: #3fb3d6; --accent-text: #0d1117; --warn: #f2c26b; --warn-bg: #2d2516;
+      --ok: #7ad3a0; --ok-bg: #16281f; --err: #f2a0a5; --err-bg: #2e1a1c;
     }
   }
   :root[data-theme="dark"] {
     --bg: #11151c; --card: #1a2029; --text: #e6e9ee; --muted: #a1aab8;
     --line: #2c3440; --accent: #3fb3d6; --accent-text: #0d1117; --warn: #f2c26b; --warn-bg: #2d2516;
+    --ok: #7ad3a0; --ok-bg: #16281f; --err: #f2a0a5; --err-bg: #2e1a1c;
   }
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--bg); color: var(--text);
@@ -33,15 +34,29 @@
   ol, ul { margin: 0; padding-left: 1.3em; }
   li { margin: 4px 0; }
   .install { text-align: center; padding: 28px 20px; }
-  .install button, .install a.btn {
-    background: var(--accent); color: var(--accent-text); border: 0; border-radius: 10px;
-    padding: 12px 28px; font-size: 1.05rem; font-weight: 600; cursor: pointer;
-  }
+  button { font: inherit; border-radius: 10px; cursor: pointer; }
+  .primary { background: var(--accent); color: var(--accent-text); border: 0; padding: 12px 28px; font-size: 1.05rem; font-weight: 600; }
+  .secondary { background: transparent; color: var(--text); border: 1px solid var(--line); padding: 11px 22px; }
+  button:disabled { opacity: .55; cursor: default; }
+  .row { display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; margin-top: 16px; }
   .version { color: var(--muted); font-size: .9rem; margin-top: 10px; }
-  .notice { background: var(--warn-bg); color: var(--warn); border-radius: 10px; padding: 12px 14px; margin-top: 14px; display: none; text-align: left; }
+  .erase { display: inline-flex; gap: 8px; align-items: flex-start; text-align: left; margin-top: 16px; color: var(--muted); font-size: .92rem; max-width: 460px; }
+  .erase input { margin-top: 4px; }
+  .msg { border-radius: 10px; padding: 12px 14px; margin-top: 16px; text-align: left; }
+  .msg.info { background: var(--bg); border: 1px solid var(--line); }
+  .msg.ok { background: var(--ok-bg); color: var(--ok); }
+  .msg.err { background: var(--err-bg); color: var(--err); }
+  .msg.warn { background: var(--warn-bg); color: var(--warn); }
+  .msg strong { display: block; font-size: 1.1rem; margin-bottom: 2px; }
+  progress { width: 100%; height: 14px; margin-top: 16px; accent-color: var(--accent); }
+  .hidden { display: none !important; }
+  details { margin-top: 14px; text-align: left; color: var(--muted); font-size: .85rem; }
+  pre { background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 10px; max-height: 220px; overflow: auto; white-space: pre-wrap; margin: 8px 0 0; }
   code { background: var(--bg); border: 1px solid var(--line); border-radius: 5px; padding: 1px 5px; font-size: .9em; }
   a { color: var(--accent); }
   footer { color: var(--muted); font-size: .85rem; text-align: center; margin-top: 24px; }
+  .egg { color: var(--card); margin: 10px 0 0; font-style: italic; text-align: right; user-select: text; }
+  .egg::selection { color: var(--accent-text); background: var(--accent); }
 </style>
 </head>
 <body>
@@ -49,24 +64,54 @@
   <h1>Heimdallr</h1>
   <p class="sub">A passive 2.4 / 5 GHz Wi-Fi deauthentication sensor for Ragnar. This page installs its firmware on a Seeed XIAO ESP32-C5, straight from the browser.</p>
 
-  <div class="card install">
-    <esp-web-install-button manifest="manifest.json">
-      <button slot="activate">Install Heimdallr</button>
-      <span slot="unsupported">This browser can't talk to USB devices. Open this page in <strong>Chrome</strong> or <strong>Edge</strong> on a computer.</span>
-      <span slot="not-allowed">Flashing needs a secure page: open it over <code>https://</code> (or <code>http://localhost</code>).</span>
-    </esp-web-install-button>
-    <div class="version">Firmware <span id="ver">0.3.0</span> · Seeed XIAO ESP32-C5 only</div>
-    <div class="notice" id="mobile">Phones and tablets can't flash over USB. Use Chrome or Edge on a Windows, macOS or Linux computer.</div>
-  </div>
-
   <div class="card">
     <h2>Steps</h2>
     <ol>
       <li>Plug the XIAO ESP32-C5 into this computer with a USB-C <strong>data</strong> cable.</li>
-      <li>Click <strong>Install Heimdallr</strong>, choose the board's port, then <strong>Install</strong>. Say yes to erasing the board on a first install.</li>
-      <li>When it finishes, the board's LED pulses about once a second: the sensor is running.</li>
+      <li>Click <strong>Install Heimdallr</strong> below and choose the board's port.</li>
+      <li>Check what's about to happen, then click <strong>Install</strong>. It takes about a minute.</li>
+      <li>When it says <strong>Install complete</strong>, the board's LED pulses about once a second: the sensor is running. Click <strong>Done</strong>.</li>
       <li>Move the board to your Ragnar Pi and install the bridge service (see the project's <code>bridge/README.md</code>).</li>
     </ol>
+  </div>
+
+  <div class="card install">
+    <div id="start">
+      <button class="primary" id="go">Install Heimdallr</button>
+      <div><label class="erase"><input type="checkbox" id="erase">
+        <span><strong>Erase everything first.</strong> Only needed if the board ran other firmware before, something's misbehaving, or you're giving the sensor away. Without it, an update keeps the sensor's saved settings.</span></label></div>
+    </div>
+
+    <div id="confirm" class="hidden">
+      <div class="msg info" id="confirm-text"></div>
+      <div class="row">
+        <button class="primary" id="install">Install</button>
+        <button class="secondary" id="cancel">Cancel</button>
+      </div>
+    </div>
+
+    <div id="working" class="hidden">
+      <div class="msg info" id="status">Connecting…</div>
+      <progress id="bar" max="100" value="0"></progress>
+      <p class="version">Keep this page open and the board plugged in.</p>
+    </div>
+
+    <div id="done" class="hidden">
+      <div class="msg ok"><strong>Install complete</strong>
+        <span id="done-text"></span> The board's LED should now pulse about once a second. If it doesn't within a few seconds, tap <strong>RESET</strong> on the board.</div>
+      <div class="row"><button class="primary" id="finish">Done</button></div>
+    </div>
+
+    <div id="failed" class="hidden">
+      <div class="msg err"><strong>Install failed</strong><span id="error-text"></span></div>
+      <div class="row"><button class="primary" id="retry">Try again</button></div>
+    </div>
+
+    <div class="msg warn hidden" id="unsupported">This browser can't talk to USB devices. Open this page in <strong>Chrome</strong> or <strong>Edge</strong> on a Windows, macOS or Linux computer.</div>
+    <div class="msg warn hidden" id="insecure">Flashing needs a secure page: open it over <code>https://</code> (or <code>http://localhost</code>).</div>
+
+    <div class="version">Firmware <span id="ver">…</span> · Seeed XIAO ESP32-C5 only</div>
+    <details id="log-box"><summary>Details</summary><pre id="log"></pre></details>
   </div>
 
   <div class="card">
@@ -81,16 +126,110 @@
   <div class="card">
     <h2>Use it responsibly</h2>
     <p style="margin:0">Heimdallr only listens; it never transmits deauths. Use it only on networks you own or are authorized to monitor. Nothing from this page or the board is sent anywhere: flashing happens between your browser and the board.</p>
+    <!-- Easter egg: written in the card's own colour, so it only shows when someone highlights the empty-looking line. -->
+    <p class="egg" aria-hidden="true">"and don't be a skid" - Our Pal...you know</p>
   </div>
 
-  <footer>Heimdallr firmware is MIT licensed. Flashing by <a href="https://github.com/Jason2866/esp-web-tools">ESP Web Tools</a> (Apache-2.0). Made for <a href="https://github.com/PierreGode/Ragnar">Ragnar</a> by Pierre Gode; not an official Ragnar project.</footer>
+  <footer>Heimdallr firmware is MIT licensed. Flashing by Espressif's <a href="https://github.com/espressif/esptool-js">esptool-js</a> (Apache-2.0). Made for <a href="https://github.com/PierreGode/Ragnar">Ragnar</a> by Pierre Gode; not an official Ragnar project.</footer>
 </main>
-<script>
-  // The manifest is the single source of the version shown here.
-  fetch('manifest.json').then(r => r.json()).then(m => {
-    if (m && m.version) document.getElementById('ver').textContent = m.version;
-  }).catch(() => {});
-  if (/Android|iPhone|iPad/i.test(navigator.userAgent)) document.getElementById('mobile').style.display = 'block';
+
+<script type="module">
+// Flashing with Espressif's esptool-js directly (no install dialog), so the
+// flow is: pick the port once, confirm, install, done. The parts are written
+// separately (bootloader, partition table, app), which leaves the sensor's
+// saved settings alone unless "Erase everything first" is ticked.
+import { ESPLoader, Transport } from 'https://cdn.jsdelivr.net/npm/esptool-js@0.7.1/bundle.js';
+
+const $ = id => document.getElementById(id);
+const panes = ['start', 'confirm', 'working', 'done', 'failed'];
+const show = id => panes.forEach(p => $(p).classList.toggle('hidden', p !== id));
+const log = line => { $('log').textContent += line + '\n'; $('log').scrollTop = $('log').scrollHeight; };
+const terminal = { clean() { $('log').textContent = ''; }, writeLine: log, write: t => { $('log').textContent += t; } };
+
+let manifest = null, transport = null, loader = null;
+
+async function loadManifest() {
+  const r = await fetch('manifest.json', { cache: 'no-cache' });
+  if (!r.ok) throw new Error('manifest.json: HTTP ' + r.status);
+  manifest = await r.json();
+  $('ver').textContent = manifest.version;
+}
+
+async function closePort() {
+  try { if (transport) await transport.disconnect(); } catch (e) { /* already closed */ }
+  transport = null; loader = null;
+}
+
+function fail(err) {
+  const text = (err && err.message) ? err.message : String(err);
+  log('Error: ' + text);
+  $('error-text').textContent = ' ' + text + (/open|busy|access/i.test(text)
+    ? ' Close any other program or browser tab using the board, then try again.'
+    : ' If it keeps failing, hold BOOT, tap RESET, release BOOT, then try again.');
+  show('failed');
+  closePort();
+}
+
+$('go').addEventListener('click', async () => {
+  let port;
+  try {
+    port = await navigator.serial.requestPort({ filters: [{ usbVendorId: 0x303a }] });   // Espressif boards only
+  } catch (e) { return; }                                                                // picker closed: stay put
+  show('working'); $('status').textContent = 'Connecting to the board…'; $('bar').value = 0;
+  try {
+    if (!manifest) await loadManifest();
+    transport = new Transport(port, false);
+    loader = new ESPLoader({ transport, baudrate: 921600, romBaudrate: 115200, terminal });
+    const chip = await loader.main();
+    log('Found: ' + chip);
+    if (!/ESP32-C5/i.test(chip)) throw new Error('This board is a ' + chip + ', not an ESP32-C5. Heimdallr needs the Seeed XIAO ESP32-C5.');
+    const erase = $('erase').checked;
+    $('confirm-text').innerHTML = erase
+      ? '<strong>Ready: ESP32-C5 found</strong>This <b>erases the whole board</b>, then installs Heimdallr ' + manifest.version + '. Any saved sensor settings are lost.'
+      : '<strong>Ready: ESP32-C5 found</strong>This installs Heimdallr ' + manifest.version + ' and keeps the sensor\'s saved settings.';
+    show('confirm');
+  } catch (e) { fail(e); }
+});
+
+$('cancel').addEventListener('click', async () => { await closePort(); show('start'); });
+
+$('install').addEventListener('click', async () => {
+  show('working');
+  try {
+    $('status').textContent = 'Downloading firmware…';
+    const files = [];
+    for (const p of manifest.parts) {
+      const r = await fetch(p.path, { cache: 'no-cache' });
+      if (!r.ok) throw new Error(p.path + ': HTTP ' + r.status);
+      files.push({ data: new Uint8Array(await r.arrayBuffer()), address: parseInt(p.offset, 16) });
+    }
+    const erase = $('erase').checked;
+    const total = files.reduce((n, f) => n + f.data.length, 0);
+    const before = i => files.slice(0, i).reduce((n, f) => n + f.data.length, 0);
+    $('status').textContent = erase ? 'Erasing the board… (about 20 seconds)' : 'Installing…';
+    await loader.writeFlash({
+      fileArray: files, flashMode: 'keep', flashFreq: 'keep', flashSize: 'keep',
+      eraseAll: erase, compress: true,
+      reportProgress: (i, written, size) => {
+        $('status').textContent = 'Installing…';
+        $('bar').value = Math.round(100 * (before(i) + written * files[i].data.length / size) / total);
+      },
+    });
+    $('bar').value = 100;
+    $('status').textContent = 'Restarting the board…';
+    await loader.after('hard_reset');
+    await closePort();
+    $('done-text').textContent = 'Heimdallr ' + manifest.version + ' is installed' + (erase ? ' on a freshly erased board.' : '.');
+    show('done');
+  } catch (e) { fail(e); }
+});
+
+$('finish').addEventListener('click', () => { $('erase').checked = false; show('start'); });
+$('retry').addEventListener('click', () => show('start'));
+
+if (!('serial' in navigator)) { $('go').disabled = true; $('unsupported').classList.remove('hidden'); }
+if (!window.isSecureContext) { $('go').disabled = true; $('insecure').classList.remove('hidden'); }
+loadManifest().catch(e => { $('ver').textContent = '?'; log('Could not read manifest.json: ' + e.message); });
 </script>
 </body>
 </html>

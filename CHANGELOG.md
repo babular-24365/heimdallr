@@ -9,6 +9,17 @@ Bridge versions before 0.5.0 are reconstructed from the history: the bridge
 itself reported `0.1.0` until 0.5.0, so a report saying `0.1.0` means "older
 than 0.5.0". Ragnar patches before 0.5.0 show as "applied (before 0.5.0)".
 
+## Web flasher (2026-11-27)
+
+- Rebuilt on Espressif's esptool-js 0.7.1 instead of Tasmota's ESP Web Tools:
+  the port is picked once, there's no device dashboard or file-system button,
+  and it ends on **Install complete** with **Done** instead of asking for a
+  port again. Tested on a new XIAO ESP32-C5.
+- **Erase everything first** is optional; without it an update writes the
+  bootloader, partition table and app separately and keeps the sensor's
+  saved settings.
+- Steps come before the install button.
+
 ## Ragnar patch 0.7.1 (2026-11-27)
 
 - **Explain:** a broadcast deauth of only a few frames (up to 3) is described

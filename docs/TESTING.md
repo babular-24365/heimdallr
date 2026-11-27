@@ -34,7 +34,10 @@ alerts are right, and where the instructions are unclear.
 
 1. Plug the XIAO into your computer.
 2. Open the Heimdallr web flasher in Chrome or Edge, click **Install Heimdallr**,
-   pick the XIAO's port and **Install**. (Running it yourself: see
+   pick the XIAO's port, then **Install**. Leave **Erase everything first**
+   unticked unless the board ran other firmware. When it says **Install
+   complete**, click **Done**; if the LED isn't pulsing within a few seconds,
+   tap **RESET** on the XIAO. (Running it yourself: see
    [flasher/README.md](../flasher/README.md).) *(Without the web flasher: build and flash with ESP-IDF 5.5.6,
    `idf.py set-target esp32c5`, `idf.py -p <port> flash`; see
    [firmware/README.md](../firmware/README.md).)*
