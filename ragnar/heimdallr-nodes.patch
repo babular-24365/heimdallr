@@ -113,7 +113,7 @@ index 9f8996a..8e027c3 100755
              return {**data, "note": "current state only; past scans are not recorded here"}
      except Exception:  # pragma: no cover - shaping is best-effort
 diff --git a/ai_service.py b/ai_service.py
-index 54018f2..4a5dc66 100755
+index 54018f2..7508873 100755
 --- a/ai_service.py
 +++ b/ai_service.py
 @@ -1065,16 +1065,25 @@ If the environment is healthy, say so plainly. Keep it tight and practical."""
@@ -243,7 +243,7 @@ index 54018f2..4a5dc66 100755
          user = f"""Review this WiFi Defense capture ({', '.join(present) or 'no modules'} present).
  
  Data (JSON):
-@@ -1185,7 +1253,173 @@ data is present.
+@@ -1185,9 +1253,175 @@ data is present.
  items. If the capture is too short/hopping to be sure, say so and name the one
  capture (fixed channel, longer dwell) that would confirm it.
  
@@ -401,9 +401,6 @@ index 54018f2..4a5dc66 100755
 +
 +Provide:
 +
-+**Readiness** — one or two sentences, stating the verdict from the first key
-+fact and why.
-+
 +**Blockers** — exactly the devices in `would_lose_wifi`, each with its
 +options, most practical first; then, only if there is an `unknown` list, those
 +devices and how to resolve them. No other devices.
@@ -417,7 +414,12 @@ index 54018f2..4a5dc66 100755
 +Keep it tight and practical: about 250 words in total."""
  
          resp = self._ask(system, user)
++        if resp and (context or {}).get('readiness'):
++            # Written by Heimdallr, not the model: small models soften the verdict.
++            resp = "**Readiness** — %s\n\n%s" % (context['readiness'], resp.lstrip())
          if resp:
+             self._cache_set(key, resp)
+         return resp
 diff --git a/docs/heimdallr.md b/docs/heimdallr.md
 new file mode 100644
 index 0000000..d8e0373
@@ -501,10 +503,10 @@ index 0000000..d8e0373
 +three bytes before they reach the AI.
 diff --git a/heimdallr_view.py b/heimdallr_view.py
 new file mode 100644
-index 0000000..48e6b9e
+index 0000000..e1a2e43
 --- /dev/null
 +++ b/heimdallr_view.py
-@@ -0,0 +1,1067 @@
+@@ -0,0 +1,1088 @@
 +#!/usr/bin/env python3
 +"""heimdallr_view.py — read-only view of Heimdallr sensor nodes for the Mesh tab.
 +
@@ -533,7 +535,7 @@ index 0000000..48e6b9e
 +import time
 +
 +# Version of this Heimdallr patch to Ragnar (heimdallr_bridge --report reads it).
-+VERSION = '0.6.2'
++VERSION = '0.6.3'
 +
 +STATUS_PATH = '/var/lib/heimdallr/status.json'
 +APS_PATH = '/var/lib/heimdallr/aps.json'
@@ -1425,6 +1427,26 @@ index 0000000..48e6b9e
 +                   'Set PMF to optional first and let them rejoin.' % count['unknown'])
 +    else:
 +        verdict = 'READY for the devices seen so far: none would lose Wi-Fi if PMF were required.'
++    # The Readiness section itself, written here and shown above the model's
++    # answer: a 3B model turned "NOT READY YET" into "ready, but ...".
++    def names(state, limit=5):
++        got = [row(m, c, s)['name'] for m, c, s in devs if s == state]
++        got = ['an unidentified device' if n == 'unnamed' else n for n in got]
++        return ', '.join(got[:limit]) + (' and %d more' % (len(got) - limit) if len(got) > limit else '')
++    if required:
++        readiness = 'Already done: PMF is required on every radio of this network.'
++    elif count['at_risk']:
++        readiness = ('Not ready yet: requiring PMF now would cut off %d device%s (%s). Deal with each of them first.'
++                     % (count['at_risk'], '' if count['at_risk'] == 1 else 's', names('at_risk')))
++        if count['unknown']:
++            readiness += ' %d more ha%s unknown PMF support.' % (count['unknown'], 's' if count['unknown'] == 1 else 've')
++    elif count['unknown']:
++        readiness = ('Not confirmed yet: %d device%s (%s) joined with PMF off, so %s PMF support is unknown. '
++                     'Set PMF to optional first and let them rejoin.'
++                     % (count['unknown'], '' if count['unknown'] == 1 else 's', names('unknown'),
++                        'its' if count['unknown'] == 1 else 'their'))
++    else:
++        readiness = 'Ready for the devices seen so far: none would lose Wi-Fi if PMF were required.'
 +    order = []
 +    if count['at_risk']:
 +        order.append('Deal with each device that would lose Wi-Fi: firmware or driver update, a wired connection, '
@@ -1482,6 +1504,7 @@ index 0000000..48e6b9e
 +
 +    out = {
 +        'kind': 'pmf_plan',
++        'readiness': readiness,
 +        'key_facts': facts,
 +        'network': ssid,
 +        'rollout_order': order,

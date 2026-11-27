@@ -186,6 +186,8 @@ class PatchTest(unittest.TestCase):
             self.assertNotIn(key, text, "no field names in the text the model repeats")
         self.assertNotIn("unknown", plan, "an empty list is left out")
         self.assertTrue(any("rarely reconnect" in w for w in plan["watch_outs"]))
+        self.assertEqual(plan["readiness"], "Not ready yet: requiring PMF now would cut off 1 device (Acme laptop). "
+                                            "Deal with each of them first.")
         self.assertNoIdentifiers(plan)
         self.assertIsNone(v.pmf_plan_context("Nobody", now=self.now))
 
@@ -257,8 +259,11 @@ class PatchTest(unittest.TestCase):
         self.assertNoIdentifiers(call["user"])
         ai.analyze_heimdallr(ctx)
         self.assertEqual(len(ai.client.sent), 1, "a repeat comes from the cache")
-        ai.analyze_pmf_plan(v.pmf_plan_context("Office WiFi", now=self.now))
+        answer = ai.analyze_pmf_plan(v.pmf_plan_context("Office WiFi", now=self.now))
         self.assertIn("Rollout steps", ai.client.sent[-1]["user"])
+        self.assertNotIn("**Readiness**", ai.client.sent[-1]["user"], "the model no longer writes it")
+        self.assertTrue(answer.startswith("**Readiness** — Not ready yet: requiring PMF now would cut off 1 device"))
+        self.assertIn("**Verdict** - stand-in answer.", answer)
 
     def test_posture_and_wifi_defense_unchanged_without_heimdallr(self):
         ai = fake_ai()

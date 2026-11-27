@@ -9,6 +9,12 @@ Bridge versions before 0.5.0 are reconstructed from the history: the bridge
 itself reported `0.1.0` until 0.5.0, so a report saying `0.1.0` means "older
 than 0.5.0". Ragnar patches before 0.5.0 show as "applied (before 0.5.0)".
 
+## Ragnar patch 0.6.3 (2026-11-26)
+
+- **Plan with AI:** the Readiness line is written by Heimdallr from its own
+  verdict (with the blocking devices' names) and shown above the model's
+  answer. A small model had turned "not ready yet" into "ready, but".
+
 ## Ragnar patch 0.6.2 (2026-11-26)
 
 - A version line under the node status: the Ragnar patch (this tab), bridge
