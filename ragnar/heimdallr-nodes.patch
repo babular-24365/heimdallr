@@ -113,7 +113,7 @@ index 9f8996a..8e027c3 100755
              return {**data, "note": "current state only; past scans are not recorded here"}
      except Exception:  # pragma: no cover - shaping is best-effort
 diff --git a/ai_service.py b/ai_service.py
-index 54018f2..b675372 100755
+index 54018f2..56fea1d 100755
 --- a/ai_service.py
 +++ b/ai_service.py
 @@ -1065,16 +1065,25 @@ If the environment is healthy, say so plainly. Keep it tight and practical."""
@@ -243,7 +243,7 @@ index 54018f2..b675372 100755
          user = f"""Review this WiFi Defense capture ({', '.join(present) or 'no modules'} present).
  
  Data (JSON):
-@@ -1185,7 +1253,171 @@ data is present.
+@@ -1185,7 +1253,173 @@ data is present.
  items. If the capture is too short/hopping to be sure, say so and name the one
  capture (fixed channel, longer dwell) that would confirm it.
  
@@ -361,7 +361,7 @@ index 54018f2..b675372 100755
 +        key = self._cache_key("pmfplan", {
 +            "net": (context or {}).get('network'),
 +            "counts": (context or {}).get('counts'),
-+            "radios": [(r.get('radio'), r.get('pmf')) for r in (context or {}).get('radios') or []],
++            "radios": [(r.get('ap_radio'), r.get('pmf')) for r in (context or {}).get('access_points') or []],
 +            "names": [(d.get('device'), d.get('name')) for d in
 +                      ((context or {}).get('would_lose_wifi') or []) + ((context or {}).get('unknown') or [])],
 +        })
@@ -385,7 +385,10 @@ index 54018f2..b675372 100755
 +            "not a risk in itself, but an unnamed device is unidentified until the "
 +            "owner identifies it: pass on its `note`, and say that one that can't "
 +            "be accounted for should be investigated as possibly unauthorized. "
-+            "To undo the change, PMF goes back to optional. "
++            "To undo the change, PMF goes back to optional. The first key fact is "
++            "the readiness verdict, and `rollout_order` is the order of the steps: "
++            "follow both exactly. Entries in `access_points` are the network's own "
++            "AP radios, never devices or blockers. "
 +            "MAC addresses appear as xx:xx:xx: plus their last three bytes. Do not "
 +            "invent devices or counts. Neutral professional tone, no personas. "
 +            "Short markdown sections and bullet points."
@@ -397,16 +400,15 @@ index 54018f2..b675372 100755
 +
 +Provide:
 +
-+**Readiness** — one or two sentences: can PMF be required now, after some
-+work, or not yet (and why).
++**Readiness** — one or two sentences, stating the verdict from the first key
++fact and why.
 +
-+**Blockers** — each device that would lose Wi-Fi, with its options, most
-+practical first. Mention unknown devices and how to resolve them.
++**Blockers** — exactly the devices in `would_lose_wifi`, each with its
++options, most practical first, then the `unknown` devices and how to resolve
++them. No other devices.
 +
-+**Rollout steps** — numbered actions, in order; step 1 is the first change
-+to make (the current setting is not a step). Include how to confirm nothing
-+broke (watch Heimdallr's Timeline and PMF Readiness for devices that stop
-+joining) and how to undo it.
++**Rollout steps** — `rollout_order`, numbered, in that order, each made
++specific (name the devices it concerns).
 +
 +**Watch-outs** — from `key_facts` only: devices that may be missing,
 +unidentified devices, anything else that could surprise the owner. Skip
@@ -499,10 +501,10 @@ index 0000000..d8e0373
 +three bytes before they reach the AI.
 diff --git a/heimdallr_view.py b/heimdallr_view.py
 new file mode 100644
-index 0000000..d00f208
+index 0000000..666ad94
 --- /dev/null
 +++ b/heimdallr_view.py
-@@ -0,0 +1,1029 @@
+@@ -0,0 +1,1058 @@
 +#!/usr/bin/env python3
 +"""heimdallr_view.py — read-only view of Heimdallr sensor nodes for the Mesh tab.
 +
@@ -531,7 +533,7 @@ index 0000000..d00f208
 +import time
 +
 +# Version of this Heimdallr patch to Ragnar (heimdallr_bridge --report reads it).
-+VERSION = '0.6.0'
++VERSION = '0.6.1'
 +
 +STATUS_PATH = '/var/lib/heimdallr/status.json'
 +APS_PATH = '/var/lib/heimdallr/aps.json'
@@ -1410,9 +1412,39 @@ index 0000000..d00f208
 +    unidentified = sum(1 for m, c, s in devs if s in ('at_risk', 'unknown')
 +                       and _naming(m, c.get('name') or '', c.get('match') or '', known)[2])
 +
-+    facts = []
++    # The verdict and the order are worked out here: a small model said "ready"
++    # with devices at risk, and required PMF before dealing with them.
++    required = 2 in pmfs and len(pmfs) == 1
++    if required:
++        verdict = 'Already done: PMF is required on every radio of this network.'
++    elif count['at_risk']:
++        verdict = ('NOT READY YET: requiring PMF now would cut off %d device(s), listed in would_lose_wifi. '
++                   'Deal with each of them first.' % count['at_risk'])
++    elif count['unknown']:
++        verdict = ('NOT CONFIRMED YET: %d device(s) joined a radio with PMF off, so their support is unknown. '
++                   'Set PMF to optional first and let them rejoin.' % count['unknown'])
++    else:
++        verdict = 'READY for the devices seen so far: none would lose Wi-Fi if PMF were required.'
++    order = []
++    if count['at_risk']:
++        order.append('Deal with each device in would_lose_wifi: firmware or driver update, a wired connection, '
++                     'a separate network left at PMF optional, or replacement.')
++    if unidentified:
++        order.append('Identify each unnamed device and name it in Heimdallr; investigate any that cannot be '
++                     'accounted for as possibly unauthorized.')
++    if 0 in pmfs:
++        order.append('Set PMF to optional on the radios where it is off, then let devices rejoin for a few days '
++                     'and check PMF Readiness again.')
++    if not required:
++        order.append('Require PMF on every radio of this network, at a quiet time.')
++    order.append("Watch Heimdallr's Timeline and PMF Readiness for devices that stop joining.")
++    if not required:
++        order.append('If a device cannot join, set PMF back to optional until it is dealt with.')
++
++    facts = [verdict]
 +    pmf_now = ' and '.join(PMF_WORD.get(p, '?') for p in pmfs) or 'unknown'
-+    facts.append("Network '%s': %d radio(s), security %s, PMF currently %s%s." % (
++    facts.append("Network '%s': %d access point radio(s), security %s, PMF currently %s%s. The access_points "
++                 "list holds these radios: they are the network's own APs, never devices." % (
 +        ssid, len(radios), ', '.join(secs) or 'unknown', pmf_now,
 +        ' (the radios differ)' if len(pmfs) > 1 else ''))
 +    if ssid not in settings['own_ssids']:
@@ -1421,15 +1453,13 @@ index 0000000..d00f208
 +                 'required, %d unknown (joined a radio with PMF off), %d on open/old-WPA where PMF does not apply.'
 +                 % ('%.0f day(s)' % watched if watched >= 1 else 'less than a day', len(devs), count['ready'],
 +                    count['at_risk'], count['unknown'], count['not_applicable']))
-+    if 2 in pmfs and len(pmfs) == 1:
-+        facts.append('PMF is already required on every radio: devices without PMF cannot join, so none appear as at risk.')
++    if required:
++        facts.append('Devices without PMF cannot join, so none appear as at risk.')
 +    if 0 in pmfs:
 +        facts.append('Some radios have PMF off. Setting them to optional refuses no device and reveals which '
 +                     'devices support PMF, so it is the safe first step.')
 +    if any('wpa3' in (s or '') for s in secs):
 +        facts.append('WPA3-only networks always require PMF; WPA2/WPA3 mixed mode runs PMF as optional.')
-+    if count['at_risk'] == 0 and count['unknown'] == 0 and 2 not in pmfs:
-+        facts.append('No device seen so far would lose Wi-Fi, so requiring PMF looks safe for the devices seen.')
 +    if private:
 +        facts.append('%d device(s) use private addresses: phones, tablets and laptops, which in current versions '
 +                     'support PMF.' % private)
@@ -1448,8 +1478,9 @@ index 0000000..d00f208
 +        'kind': 'pmf_plan',
 +        'key_facts': facts,
 +        'network': ssid,
-+        'radios': [{'radio': _short(b), 'band': _band(a.get('ch')), 'channel': a.get('ch'),
-+                    'security': a.get('sec'), 'pmf': PMF_WORD.get(a.get('pmf'))} for b, a in radios][:12],
++        'rollout_order': order,
++        'access_points': [{'ap_radio': _short(b), 'band': _band(a.get('ch')), 'channel': a.get('ch'),
++                           'security': a.get('sec'), 'pmf': PMF_WORD.get(a.get('pmf'))} for b, a in radios][:12],
 +        'counts': count,
 +        'would_lose_wifi': [row(*d) for d in devs if d[2] == 'at_risk'][:20],
 +        'unknown': [row(*d) for d in devs if d[2] == 'unknown'][:15],

@@ -172,6 +172,15 @@ class PatchTest(unittest.TestCase):
         plan = v.pmf_plan_context("Office WiFi", now=self.now)
         self.assertEqual(plan["counts"]["at_risk"], 1)
         self.assertEqual(plan["would_lose_wifi"][0]["name"], "Acme laptop")
+        self.assertTrue(plan["key_facts"][0].startswith("NOT READY YET: requiring PMF now would cut off 1 device"))
+        steps = plan["rollout_order"]
+        self.assertTrue(steps[0].startswith("Deal with each device"), "blockers come first")
+        self.assertLess(steps.index("Set PMF to optional on the radios where it is off, then let devices rejoin "
+                                    "for a few days and check PMF Readiness again."),
+                        [i for i, t in enumerate(steps) if t.startswith("Require PMF")][0])
+        self.assertTrue(steps[-1].startswith("If a device cannot join"))
+        self.assertNotIn("radios", plan)
+        self.assertTrue(all("ap_radio" in a for a in plan["access_points"]))
         self.assertNoIdentifiers(plan)
         self.assertIsNone(v.pmf_plan_context("Nobody", now=self.now))
 

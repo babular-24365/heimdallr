@@ -9,6 +9,15 @@ Bridge versions before 0.5.0 are reconstructed from the history: the bridge
 itself reported `0.1.0` until 0.5.0, so a report saying `0.1.0` means "older
 than 0.5.0". Ragnar patches before 0.5.0 show as "applied (before 0.5.0)".
 
+## Ragnar patch 0.6.1 (2026-11-26)
+
+- **Plan with AI** gets its readiness verdict and the order of its steps
+  worked out in code (deal with the blockers, PMF optional where it's off,
+  then required, watch, undo if needed): a small model had called a network
+  with devices at risk "ready" and required PMF before dealing with them.
+- The network's AP radios are labelled as access points, never devices: the
+  model had listed one as a third blocker.
+
 ## Ragnar patch 0.6.0 (2026-11-26)
 
 - **Naming unidentified devices:** unnamed devices in PMF Readiness and
