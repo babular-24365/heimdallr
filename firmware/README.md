@@ -32,7 +32,7 @@ If the flash step can't connect, put the board in download mode: hold **BOOT**, 
 After boot (the ROM's own boot text may appear first; ignore any line that doesn't start with `{`):
 
 ```json
-{"t":"hello","fw":"heimdallr","ver":"0.3.0","chip":"esp32c5","node":"heimdallr-a1b2c3","up_ms":312}
+{"t":"hello","fw":"heimdallr","ver":"0.4.0","chip":"esp32c5","node":"heimdallr-a1b2c3","up_ms":312}
 {"t":"cfg","node":"heimdallr-a1b2c3","dwell_ms":250,"channels":[1,6,11,36,40,44,48,149,153,157,161]}
 ```
 
@@ -73,7 +73,8 @@ For each group of identical frames within one second:
 The node learns each AP radio (BSSID) from its beacons and probe responses, so a bridge can name deauth senders and BSSIDs without any setup:
 
 ```json
-{"t":"ap","bssid":"aa:bb:cc:11:22:33","ssid":"Office WiFi","hidden":false,"ch":36,"rssi":-58,"sec":"wpa2","pmf":1,"why":"new","up_ms":51234}
+{"t":"ap","bssid":"aa:bb:cc:11:22:33","ssid":"Office WiFi","hidden":false,"ch":36,"rssi":-58,"rssi_avg":-57,"rssi_dev":2,"rssi_n":40,"sec":"wpa2","pmf":1,"why":"refresh","age_ms":3100,"up_ms":651234}
+{"t":"ap","bssid":"aa:bb:cc:11:22:33","ssid":"Office WiFi","hidden":false,"ch":36,"rssi":-57,"rssi_avg":-57,"rssi_dev":2,"rssi_n":41,"sec":"wpa2","pmf":1,"why":"back","age_ms":0,"down_ms":74000,"up_ms":731234}
 ```
 
 | Field | Meaning |
@@ -83,7 +84,11 @@ The node learns each AP radio (BSSID) from its beacons and probe responses, so a
 | `ch` | The AP's channel, from its beacon (more accurate than the channel the node was tuned to) |
 | `sec` | `open`, `wep`, `wpa`, `wpa2`, `wpa2/wpa3`, `wpa3`, `enterprise`, `owe` or `other` |
 | `pmf` | Protected Management Frames: 0 off, 1 optional, 2 required. Groundwork for spotting forged deauths. |
-| `why` | `new` (first heard), `changed` (name, channel or security changed), `refresh` (every 10 minutes), `dump` (asked for) |
+| `rssi_avg`, `rssi_dev`, `rssi_n` | Signal baseline (0.4.0+): running average and mean absolute deviation of the AP's own beacons in dB, over `rssi_n` samples (about the last minute counts most). `null` until the first beacon (a radio first heard through a probe response). A deauth "from" the AP far outside it came from somewhere else. |
+| `age_ms` | (0.4.0+) How long ago the radio was last heard, so a refresh or a table dump says exactly when |
+| `why` | `new` (first heard), `changed` (name, channel or security changed), `refresh` (every 10 minutes), `gone` (stopped beaconing), `back` (heard again after `gone`, with `down_ms`: how long it was silent), `dump` / `dump_gone` (asked for with `{"cmd":"aps"}`; `dump_gone` for a radio reported gone) |
+
+**Restart detection (0.4.0+).** A radio is reported `gone` when it hasn't been heard for 20 s *while the node listened on its channel for 3 s* (APs beacon about 10 times a second). A radio on a channel the node isn't visiting is never called gone. Nor is one weaker than -80 dBm or with fewer than 3 beacons in its baseline (radios at the edge of range miss beacons), nor a Wi-Fi Direct group (`DIRECT-...`), whose beacons come and go by design. Tested on an AP power cycle: both of its radios were reported gone together about 20 s after it went dark.
 
 - **Light on the radio.** The capture callback passes on each AP at most once every 5 seconds, before parsing anything.
 - **Bounded table.** The node keeps up to 128 radios; when it's full, the one heard longest ago is replaced.

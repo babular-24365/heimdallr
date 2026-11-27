@@ -32,7 +32,7 @@ from typing import Callable, List, Optional
 from . import __version__, serial_link
 from .aps import ApBook
 from .clients import ClientBook
-from .ownnet import OwnNetworks, finding_text as own_finding_text
+from .ownnet import OwnNetworks, family as own_family, finding_text as own_finding_text
 from .outputs import JsonlWriter, NullWriter, StatusFile, StdoutWriter
 from .ragnar_devices import DEFAULT_RAGNAR_DIR, DeviceDirectory
 from .rules import DEFAULTS as RULE_DEFAULTS, Rules
@@ -41,6 +41,7 @@ from .timeline import Timeline
 log = logging.getLogger("heimdallr")
 
 DEFAULT_CONFIG_PATH = "/etc/ragnar/heimdallr.json"
+RESTART_WINDOW_S = 180                              # findings this soon after an AP restart get a note
 DEFAULTS = {
     "ragnar_dir": DEFAULT_RAGNAR_DIR,
     "port": None,                                   # None = find the node automatically
@@ -192,6 +193,8 @@ class Bridge:
         log.info("started fresh: APs, PMF readiness, timeline and learned trust cleared; learning %s",
                  ", ".join(self.own.ssids) or "nothing (no networks of yours set)")
         self.status["last_fresh"] = {"at": at, "applied_at": round(self._wall())}
+        if self.send is not None:
+            self.send({"cmd": "aps"})       # firmware 0.4.0+ dumps its table with ages: refills at once
         self.status["aps_known"] = 0
         self.status["clients_known"] = 0
         self._own_status()
@@ -253,7 +256,49 @@ class Bridge:
             f["own_sec"], f["own_pmf"] = own
         if result.get("was"):
             f["was"] = {"sec": result["was"][0], "pmf": result["was"][1], "ch": result["was"][2]}
+        self._note_restart(f, rec.get("bssid"))
         return f
+
+    def _restart_info(self, bssid: object) -> Optional[dict]:
+        """This radio, or another radio of the same access point (same first
+        five bytes), stopped beaconing or came back within RESTART_WINDOW_S:
+        {"state": "down"|"back", "down_s", "ago_s"}. Needs firmware 0.4.0+."""
+        if not isinstance(bssid, str) or len(bssid) != 17:
+            return None
+        now = self._wall()
+        fam = own_family(bssid)
+        best = None
+        for b, ap in self.aps.all().items():
+            if b != bssid.lower() and own_family(b) != fam:
+                continue
+            gone = ap.get("gone_since")
+            if isinstance(gone, (int, float)) and now - gone <= RESTART_WINDOW_S:
+                info = {"state": "down", "down_s": round(now - gone), "ago_s": round(now - gone)}
+            else:
+                last = (ap.get("restarts") or [None])[-1]
+                if not isinstance(last, dict) or now - (last.get("up") or 0) > RESTART_WINDOW_S:
+                    continue
+                info = {"state": "back", "down_s": round((last.get("up") or 0) - (last.get("down") or 0)),
+                        "ago_s": round(now - (last.get("up") or 0))}
+            if best is None or info["ago_s"] < best["ago_s"]:
+                best = info
+        return best
+
+    def _note_restart(self, f: dict, bssid: object) -> None:
+        """Says so on a finding when the AP involved just restarted: restarts
+        cause deauths, clients giving up, and "downgrades" or "clones" while it
+        boots with default settings. Severity stays: a false alarm with an
+        explanation beats a missed one."""
+        info = self._restart_info(bssid)
+        if info is None:
+            return
+        f["ap_restart"] = info
+        if info["state"] == "down":
+            note = " This AP stopped beaconing %d s ago (restarting or lost power?)." % info["ago_s"]
+        else:
+            note = (" This AP restarted: it was silent for %d s and came back %d s ago; access points "
+                    "send deauths and advertise default settings while restarting." % (info["down_s"], info["ago_s"]))
+        f["summary"] = (f.get("summary") or "") + note
 
     # -- connection events ---------------------------------------------------
 
@@ -313,6 +358,7 @@ class Bridge:
             self.timeline.save()
             out = self.rules.process(rec, now=node_s, ts=ts)
             for finding in out:
+                self._note_restart(finding, finding.get("bssid") or finding.get("src"))
                 self.findings.write(finding)
             self.status["findings_written"] += len(out)
             return out
@@ -338,6 +384,13 @@ class Bridge:
                 log.debug("AP %s: %s", rec.get("bssid"), rec)
             self.aps.save()
             self.status["aps_known"] = len(self.aps)
+            if rec.get("why") in ("gone", "dump_gone"):
+                if rec.get("why") == "gone" and self.own.is_trusted(rec.get("bssid") or ""):
+                    log.info("your AP radio %s (%s) stopped beaconing", rec.get("bssid"), rec.get("ssid") or "hidden")
+                return []                   # a silent radio: nothing to check
+            if rec.get("why") == "back" and self.own.is_trusted(rec.get("bssid") or ""):
+                log.info("your AP radio %s (%s) is back after %.0f s", rec.get("bssid"),
+                         rec.get("ssid") or "hidden", (rec.get("down_ms") or 0) / 1000.0)
             before = len(self.own.trusted())
             out = []
             for result in (self.own.check_change(rec, old), self.own.check(rec)):

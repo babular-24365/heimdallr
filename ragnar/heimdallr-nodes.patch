@@ -435,10 +435,10 @@ index 54018f2..dd9b9f3 100755
      # ===================================================================
 diff --git a/docs/heimdallr.md b/docs/heimdallr.md
 new file mode 100644
-index 0000000..2af62cd
+index 0000000..2ed261a
 --- /dev/null
 +++ b/docs/heimdallr.md
-@@ -0,0 +1,109 @@
+@@ -0,0 +1,112 @@
 +# Heimdallr — passive 2.4/5 GHz deauth sensor
 +
 +Heimdallr is a **passive Wi-Fi sensor**: a Seeed XIAO ESP32-C5 cabled to the Pi
@@ -538,7 +538,10 @@ index 0000000..2af62cd
 +two: single-frame broadcast deauths from it, a deauth flood from a device
 +giving up on it, and "weaker protection" then "keeps switching between"
 +findings while it boots with default settings. Findings from the minute
-+someone restarted equipment are almost certainly that. The same findings when
++someone restarted equipment are almost certainly that. With firmware 0.4.0 the
++sensor notices restarts itself: Access Points shows "stopped beaconing" and
++"restarted (down N s)", findings within 3 minutes of a restart say so, and
++Explain's Restart check gives the times. The same findings when
 +nobody touched anything, or a downgrade that persists, are worth
 +investigating.
 +
@@ -550,10 +553,10 @@ index 0000000..2af62cd
 +three bytes before they reach the AI.
 diff --git a/heimdallr_view.py b/heimdallr_view.py
 new file mode 100644
-index 0000000..0fa17ed
+index 0000000..a3e451d
 --- /dev/null
 +++ b/heimdallr_view.py
-@@ -0,0 +1,1174 @@
+@@ -0,0 +1,1236 @@
 +#!/usr/bin/env python3
 +"""heimdallr_view.py — read-only view of Heimdallr sensor nodes for the Mesh tab.
 +
@@ -582,7 +585,7 @@ index 0000000..0fa17ed
 +import time
 +
 +# Version of this Heimdallr patch to Ragnar (heimdallr_bridge --report reads it).
-+VERSION = '0.9.1'
++VERSION = '0.10.0'
 +
 +STATUS_PATH = '/var/lib/heimdallr/status.json'
 +APS_PATH = '/var/lib/heimdallr/aps.json'
@@ -1296,6 +1299,44 @@ index 0000000..0fa17ed
 +            'related_findings': related, 'sensor': sensor}
 +
 +
++RESTART_NEAR_S = 300      # a restart this close to a finding is mentioned in its facts
++
++
++def _restart_near(aps, macs, ts):
++    """A sentence when one of these radios (or another radio of the same AP)
++    stopped beaconing or restarted within RESTART_NEAR_S of `ts`; else None.
++    The bridge records restarts from firmware 0.4.0's gone / back reports."""
++    fams = {_family(m) for m in macs if isinstance(m, str) and len(m) == 17}
++    if not fams or not isinstance(ts, (int, float)):
++        return None
++    best = None
++    for b, a in aps.items():
++        if not isinstance(a, dict) or _family(b) not in fams:
++            continue
++        events = [(r.get('down'), r.get('up')) for r in a.get('restarts') or [] if isinstance(r, dict)]
++        if isinstance(a.get('gone_since'), (int, float)):
++            events.append((a['gone_since'], None))
++        for down, up in events:
++            if not isinstance(down, (int, float)):
++                continue
++            gap = ts - down
++            if (up is None and gap >= -RESTART_NEAR_S) or abs(gap) <= RESTART_NEAR_S or (
++                    isinstance(up, (int, float)) and down - RESTART_NEAR_S <= ts <= up + RESTART_NEAR_S):
++                if best is None or abs(gap) < abs(best[0]):
++                    best = (gap, down, up)
++    if best is None:
++        return None
++    gap, down, up = best
++    when = time.strftime('%H:%M:%S', time.localtime(down))
++    rel = ('%d s after it went silent' % gap) if gap >= 0 else ('%d s before it went silent' % -gap)
++    if up is None:
++        return ('Restart check: this access point stopped beaconing at %s and has not been heard since; the '
++                'finding came %s. Restarting or losing power makes an AP and its devices send deauths.' % (when, rel))
++    return ('Restart check: this access point stopped beaconing at %s and came back %d s later (a restart or '
++            'power loss); the finding came %s. Access points send deauths, and advertise default settings, '
++            'while restarting.' % (when, round(up - down), rel))
++
++
 +def _finding_facts(f, aps, settings, learned, tl, hit, related, status):
 +    """Plain sentences stating what the data shows, worked out here rather than
 +    left to the model: who sent the frames, whether that radio is yours, what
@@ -1354,9 +1395,28 @@ index 0000000..0fa17ed
 +    # Signal check: deauths "from" an AP that arrive about as strongly as that
 +    # AP's own beacons most likely came from it; a forger elsewhere usually
 +    # differs a lot. One beacon sample is noisy, hence the wide margins.
-+    beacon = (aps.get(src) or {}).get('rssi') if isinstance(aps.get(src), dict) else None
++    sap = aps.get(src) if isinstance(aps.get(src), dict) else {}
++    beacon = sap.get('rssi')
 +    frame = f.get('rssi')
-+    if isinstance(beacon, (int, float)) and isinstance(frame, (int, float)):
++    base_n, base_avg, base_dev = sap.get('rssi_n'), sap.get('rssi_avg'), sap.get('rssi_dev')
++    if (isinstance(base_n, int) and base_n >= 5 and isinstance(base_avg, (int, float))
++            and isinstance(base_dev, (int, float)) and isinstance(frame, (int, float))):
++        # Firmware 0.4.0+: the AP's usual beacon signal and how much it varies,
++        # from many beacons, instead of one noisy sample.
++        diff = abs(frame - base_avg)
++        near, far = max(4, 2 * base_dev + 3), max(12, 3 * base_dev + 6)
++        usual = "this AP's beacons usually arrive at %d dBm (+/- %d dB, from %d beacons)" % (base_avg, base_dev, base_n)
++        if diff <= near:
++            facts.append('Signal check: the deauths arrived at %d dBm and %s. That close a match is consistent '
++                         'with the AP itself sending them, not a forger elsewhere.' % (frame, usual))
++        elif diff >= far:
++            facts.append('Signal check: the deauths arrived at %d dBm but %s: %d dB off its usual signal. That '
++                         'suggests a DIFFERENT transmitter using the AP\'s address (possible forgery).'
++                         % (frame, usual, diff))
++        else:
++            facts.append('Signal check: the deauths arrived at %d dBm and %s; a %d dB gap is inconclusive.'
++                         % (frame, usual, diff))
++    elif isinstance(beacon, (int, float)) and isinstance(frame, (int, float)):
 +        diff = abs(frame - beacon)
 +        if diff <= 6:
 +            facts.append('Signal check: the deauths arrived at %d dBm and this AP\'s own beacons at %d dBm. '
@@ -1369,6 +1429,9 @@ index 0000000..0fa17ed
 +        else:
 +            facts.append('Signal check: the deauths arrived at %d dBm and this AP\'s beacons at %d dBm; '
 +                         'a %d dB gap is inconclusive.' % (frame, beacon, diff))
++    restart = _restart_near(aps, [src, bssid], ts)
++    if restart:
++        facts.append(restart)
 +    pmf = ap.get('pmf') if isinstance(ap, dict) else None
 +    if pmf == 2:
 +        facts.append('PMF is REQUIRED on this network, so forged deauths are ignored by its devices.')
@@ -1679,6 +1742,8 @@ index 0000000..0fa17ed
 +                'rssi': a.get('rssi'),
 +                'last_seen': a.get('last_seen'),
 +                'trust': _trust_state(bssid, a.get('ssid') or '', settings, learned),
++                'gone_since': a.get('gone_since'),
++                'last_restart': (a.get('restarts') or [None])[-1],
 +            })
 +        aps.sort(key=lambda a: ((a['ssid'] or '~').lower(), a['ch'] or 0, a['bssid']))
 +        _mark_siblings(aps)
@@ -1745,7 +1810,7 @@ index 7b1553c..9c83376 100755
  
  # Directories globbed for `*.jsonl`; the basename becomes the source name. This is
 diff --git a/web/index_modern.html b/web/index_modern.html
-index dd7ea11..1b9181e 100644
+index dd7ea11..b731487 100644
 --- a/web/index_modern.html
 +++ b/web/index_modern.html
 @@ -4441,6 +4441,7 @@
@@ -1921,17 +1986,17 @@ index dd7ea11..1b9181e 100644
 +                    </div>
 +                </div>
 +            </div><!-- /mesh-view-heimdallr -->
-+            <script src="/web/scripts/heimdallr.js?v=0.9.1" defer></script>
++            <script src="/web/scripts/heimdallr.js?v=0.10.0" defer></script>
 +
              <!-- File Transfer view -->
              <div id="mesh-view-transfer" class="hidden">
                  <div class="glass rounded-xl p-6">
 diff --git a/web/scripts/heimdallr.js b/web/scripts/heimdallr.js
 new file mode 100644
-index 0000000..65aaae1
+index 0000000..6c66e0c
 --- /dev/null
 +++ b/web/scripts/heimdallr.js
-@@ -0,0 +1,599 @@
+@@ -0,0 +1,612 @@
 +// Heimdallr Nodes tab (Ragnar Mesh → Heimdallr Nodes): passive 2.4/5 GHz deauth
 +// sensors on USB, read through the Heimdallr bridge's files by heimdallr_view.py.
 +// Kept in its own file, like skyview.js, so Ragnar's own script and its cache
@@ -2135,6 +2200,19 @@ index 0000000..65aaae1
 +    }).catch(err => { if (btn) btn.disabled = false; alert('Could not save: ' + (err && err.message ? err.message : err)); });
 +}
 +
++// Firmware 0.4.0+: "stopped beaconing" while gone, "restarted … (down N s)" for an hour after.
++function _heimdallrRestartNote(a) {
++    const now = Date.now() / 1000;
++    if (a.gone_since) {
++        return ` <div class="text-xs text-amber-400" title="The sensor stopped hearing this radio's beacons while listening on its channel: off, restarting or out of range.">stopped beaconing ${escapeHtml(_cydAgo(Math.max(0, Math.round(now - a.gone_since))))}</div>`;
++    }
++    const r = a.last_restart;
++    if (r && r.up && now - r.up < 3600) {
++        return ` <div class="text-xs text-gray-500" title="It stopped beaconing and came back: a restart or power loss.">restarted ${escapeHtml(_cydAgo(Math.max(0, Math.round(now - r.up))))} (down ${Math.round(r.up - r.down)} s)</div>`;
++    }
++    return '';
++}
++
 +// Last heard: within the sensor's 10-minute report cycle is "on air"; older is fading.
 +function _heimdallrHeardCls(ts) {
 +    if (!ts) return 'text-gray-500';
@@ -2229,7 +2307,7 @@ index 0000000..65aaae1
 +        <td class="py-1.5 pr-3">${escapeHtml(a.sec || '')}</td>
 +        <td class="py-1.5 pr-3 ${a.pmf === 0 ? 'text-amber-400' : 'text-gray-300'}">${escapeHtml(pmfText[a.pmf] ?? '')}</td>
 +        <td class="py-1.5 pr-3 text-gray-400 whitespace-nowrap">${a.rssi != null ? escapeHtml(String(a.rssi)) + ' dBm' : ''}</td>
-+        <td class="py-1.5 pr-3 whitespace-nowrap ${_heimdallrHeardCls(a.last_seen)}">${a.last_seen ? escapeHtml(_cydAgo(Math.max(0, Math.round(Date.now() / 1000 - a.last_seen)))) : ''}</td>
++        <td class="py-1.5 pr-3 whitespace-nowrap ${_heimdallrHeardCls(a.last_seen)}">${a.last_seen ? escapeHtml(_cydAgo(Math.max(0, Math.round(Date.now() / 1000 - a.last_seen)))) : ''}${_heimdallrRestartNote(a)}</td>
 +        <td class="py-1.5 font-mono text-xs text-gray-400">${escapeHtml(a.bssid)}</td>
 +    </tr>`).join('');
 +}

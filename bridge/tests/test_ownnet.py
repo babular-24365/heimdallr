@@ -236,6 +236,56 @@ class BridgeOwnNetworksTest(unittest.TestCase):
         self.assertEqual(len(b.aps), 1, "carried out once only")
         self.assertTrue(b.own.is_trusted(MINE_A))
 
+
+    # -- firmware 0.4.0: restarts, ages and the signal baseline --------------------
+
+    def test_gone_and_back_mark_a_restart(self):
+        b = self.bridge(own_ssids=["Office WiFi"])
+        self.clock.t += 901
+        b.handle(dict(ap(MINE_A), why="refresh", rssi_avg=-58, rssi_dev=2, rssi_n=40, age_ms=0))
+        a = b.aps.get(MINE_A)
+        self.assertEqual((a["rssi_avg"], a["rssi_dev"], a["rssi_n"]), (-58, 2, 40), "baseline kept")
+        heard = self.clock.t
+        self.clock.t += 25
+        self.assertEqual(b.handle(dict(ap(MINE_A), why="gone", age_ms=20000)), [], "a silent radio isn't checked")
+        a = b.aps.get(MINE_A)
+        self.assertEqual(a["gone_since"], round(heard + 5))
+        self.assertEqual(a["last_seen"], round(heard + 5), "gone doesn't count as heard")
+        self.clock.t += 60
+        b.handle(dict(ap(MINE_A), why="back", down_ms=80000, age_ms=0))
+        a = b.aps.get(MINE_A)
+        self.assertNotIn("gone_since", a)
+        self.assertEqual(a["restarts"][-1], {"down": round(self.clock.t - 80), "up": round(self.clock.t)})
+        self.assertEqual(self.findings.items, [], "a restart alone isn't a finding")
+
+    def test_findings_right_after_a_restart_say_so(self):
+        b = self.bridge(own_ssids=["Office WiFi"])
+        self.clock.t += 901
+        b.handle(dict(ap(MINE_A), why="gone", age_ms=20000))
+        self.clock.t += 30
+        b.handle(dict(ap(MINE_A, pmf=0), why="back", down_ms=50000, age_ms=0))   # boots with default settings
+        f = self.findings.items[-1]
+        self.assertEqual((f["detector"], f["severity"]), ("own_ap_downgrade", "high"), "still reported")
+        self.assertIn("This AP restarted: it was silent for 50 s and came back 0 s ago", f["summary"])
+        self.assertEqual(f["ap_restart"]["state"], "back")
+        self.clock.t += 600                                          # long after: a downgrade is just a downgrade
+        b.handle(dict(ap(MINE_A, pmf=1), why="changed"))
+        b.handle(dict(ap(MINE_A, pmf=0), why="changed"))
+        self.assertNotIn("restarted", self.findings.items[-1]["summary"])
+
+    def test_dump_and_ages(self):
+        b = self.bridge()
+        b.handle(dict(ap("0a:11:22:33:44:99"), why="dump_gone", age_ms=120000))
+        self.assertIsNone(b.aps.get("0a:11:22:33:44:99"), "a gone radio isn't learned from a dump")
+        self.clock.t += 100
+        b.handle(dict(ap(MINE_B), why="dump", age_ms=30000))
+        self.assertEqual(b.aps.get(MINE_B)["last_seen"], round(self.clock.t - 30), "last heard from the age")
+
+    def test_start_fresh_asks_for_the_table(self):
+        b = self.bridge(own_ssids=["Office WiFi"])
+        b.apply_config(dict(b.cfg, fresh_request={"at": self.clock.t}))
+        self.assertIn({"cmd": "aps"}, self.sent, "the list refills at once")
+
     def test_channel_focus_and_restore(self):
         b = self.bridge(own_ssids=["Office WiFi"], focus_own_channels=True)
         b.handle({"t": "cfg", "channels": [1, 6, 11, 36]})

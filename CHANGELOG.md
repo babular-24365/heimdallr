@@ -9,6 +9,23 @@ Bridge versions before 0.5.0 are reconstructed from the history: the bridge
 itself reported `0.1.0` until 0.5.0, so a report saying `0.1.0` means "older
 than 0.5.0". Ragnar patches before 0.5.0 show as "applied (before 0.5.0)".
 
+## Firmware 0.4.0, bridge 0.8.0, Ragnar patch 0.10.0 (2026-11-27)
+
+- **AP restarts:** the sensor reports when a radio stops beaconing (`gone`)
+  and when it's back (`back`, with how long it was silent). Only once it has
+  listened on that radio's channel for 3 s, and not for radios weaker than
+  -80 dBm or Wi-Fi Direct groups, so nothing is "gone" just because the
+  sensor was elsewhere or at the edge of range. Tested on an AP power cycle.
+- **Restart notes on findings:** a finding about an AP that restarted within
+  the last 3 minutes says so ("This AP restarted: it was silent for 50 s …");
+  its severity stays. Access Points shows "stopped beaconing" and
+  "restarted … (down N s)". Explain gets a Restart check.
+- **Signal baseline:** each AP's usual beacon signal and how much it varies,
+  from many beacons. Explain's signal check uses it instead of one sample.
+- **Exact last-heard times** (`age_ms`), and **Start fresh** now refills the
+  AP list at once from the sensor's table, leaving out radios that have gone.
+- The web flasher serves 0.4.0; tested on a second XIAO.
+
 ## Ragnar patch 0.9.1 (2026-11-27)
 
 - The "looks like your AP" rule also recognises the other way APs make extra

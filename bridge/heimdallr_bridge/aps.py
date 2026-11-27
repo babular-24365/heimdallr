@@ -23,7 +23,9 @@ from pathlib import Path
 from typing import Callable, Dict, List, Optional
 
 FIELDS = ("ssid", "hidden", "ch", "sec", "pmf", "rssi")
+BASELINE = ("rssi_avg", "rssi_dev", "rssi_n")   # firmware 0.4.0+: the radio's signal baseline
 FORGET_AFTER_S = 30 * 24 * 3600     # drop radios not heard for 30 days
+MAX_RESTARTS = 5                    # restarts kept per radio
 PMF_TEXT = {0: "no PMF", 1: "PMF optional", 2: "PMF required"}
 
 
@@ -60,19 +62,46 @@ class ApBook:
 
     def learn(self, rec: dict, node: str = "") -> bool:
         """Store an ``ap`` record. Returns True when the radio is new or its
-        name, channel or security changed."""
+        name, channel or security changed.
+
+        Firmware 0.4.0+ adds ``age_ms`` (how long ago the radio was last heard,
+        so ``last_seen`` is exact even in a table dump), a signal baseline, and
+        two kinds of record: ``why: gone`` (the radio stopped beaconing) and
+        ``why: back`` with ``down_ms`` (heard again after that). A gone radio
+        keeps ``gone_since`` until it's back; each return is kept in
+        ``restarts`` as ``{"down", "up"}`` (wall times, the last few)."""
         bssid = (rec.get("bssid") or "").lower()
         if len(bssid) != 17:
             return False
+        why = rec.get("why")
         now = round(self._clock())
         old = self._aps.get(bssid)
+        if why in ("gone", "dump_gone") and old is None:
+            return False                    # nothing to mark: don't learn a silent radio
         new = dict(old) if old else {"first_seen": now}
+        age = rec.get("age_ms")
+        heard = now - age / 1000.0 if isinstance(age, (int, float)) and age >= 0 else now
+        if why in ("gone", "dump_gone"):
+            new.setdefault("gone_since", round(heard))
+            new["last_seen"] = max(old.get("last_seen") or 0, round(heard))
+            self._aps[bssid] = new
+            self._dirty = True
+            return False
         for key in FIELDS:
             if key in rec:
                 new[key] = rec[key]
+        for key in BASELINE:
+            if rec.get(key) is not None:
+                new[key] = rec[key]
         if old and old.get("ssid") and not rec.get("ssid"):
             new["ssid"] = old["ssid"]       # keep a hidden network's revealed name
-        new["last_seen"] = now
+        down = rec.get("down_ms")
+        if why == "back" and isinstance(down, (int, float)) and down > 0:
+            restarts = list(new.get("restarts") or [])
+            restarts.append({"down": round(now - down / 1000.0), "up": now})
+            new["restarts"] = restarts[-MAX_RESTARTS:]
+        new.pop("gone_since", None)
+        new["last_seen"] = round(heard)
         if node:
             new["node"] = node
         changed = old is None or any(old.get(k) != new.get(k) for k in ("ssid", "hidden", "ch", "sec", "pmf"))

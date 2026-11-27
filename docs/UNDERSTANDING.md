@@ -96,14 +96,25 @@ two:
   security settings before its configuration loads, which looks like a
   downgrade and then like two transmitters sharing its address.
 
+**With firmware 0.4.0 or later, Heimdallr notices restarts itself.** The
+sensor reports when one of your access points stops beaconing and when it's
+back. Access Points shows "stopped beaconing …" and then "restarted … (down
+N s)", and a finding about an access point that restarted within the last
+three minutes says so in its text ("This AP restarted: it was silent for 50 s
+and came back 12 s ago …"). The finding still counts at its usual severity:
+an explanation, not a pardon.
+
 Note when you restarted equipment. Findings from that minute are almost
 certainly the restart. The same findings **at a time nobody touched anything**,
 or a downgrade that **doesn't go away** after a few minutes, are worth
 investigating: that's what an impersonator would look like too.
 
 **Explain** helps here: its signal check compares the deauths' signal strength
-with the access point's own beacons. A close match means the access point
-itself sent them.
+with the access point's usual beacon signal (with firmware 0.4.0, an average
+over many beacons and how much it normally varies). A close match means the
+access point itself sent them; one far outside its usual range suggests a
+different transmitter using its address. Its **Restart check** says when the
+access point restarted near the finding.
 
 ## Keeping the list tidy
 

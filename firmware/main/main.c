@@ -86,6 +86,7 @@ static void hop_task(void *arg)
                 hd_focus_stop("rejected");
             }
             vTaskDelay(pdMS_TO_TICKS(POLL_MS));
+            hd_ap_listened(hd_report_channel(), POLL_MS);
             continue;
         }
 
@@ -99,6 +100,7 @@ static void hop_task(void *arg)
             /* Locked to one channel: wait for a settings change or a manual focus. */
             while (gen == hd_config_generation() && hd_focus_channel() == 0) {
                 vTaskDelay(pdMS_TO_TICKS(POLL_MS * 4));
+                hd_ap_listened(hd_report_channel(), POLL_MS * 4);
             }
             continue;
         }
@@ -108,6 +110,7 @@ static void hop_task(void *arg)
             for (uint32_t waited = 0; waited < c.dwell_ms; waited += POLL_MS) {
                 uint32_t step = c.dwell_ms - waited < POLL_MS ? c.dwell_ms - waited : POLL_MS;
                 vTaskDelay(pdMS_TO_TICKS(step));
+                hd_ap_listened(hd_report_channel(), step);
                 if (gen != hd_config_generation() || hd_focus_channel() != 0) {
                     break;
                 }

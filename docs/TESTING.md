@@ -50,7 +50,7 @@ restart causes, so you can tell them apart from real problems.
 | Check | Pass |
 |---|---|
 | 1.1 After flashing, the board's LED pulses about once a second | Heartbeat = the sniffer is running |
-| 1.2 *(optional)* In a serial monitor at any baud, a `{"t":"hello",...,"ver":"0.3.0"}` line, then `ap` lines | Firmware 0.3.0, hearing APs |
+| 1.2 *(optional)* In a serial monitor at any baud, a `{"t":"hello",...,"ver":"0.4.0"}` line, then `ap` lines | Firmware 0.4.0, hearing APs |
 
 ## 2. Install the bridge on the Pi (10 min)
 

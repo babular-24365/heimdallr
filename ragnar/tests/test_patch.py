@@ -268,6 +268,28 @@ class PatchTest(unittest.TestCase):
         self.assertNoIdentifiers(plan)
         self.assertIsNone(v.pmf_plan_context("Nobody", now=self.now))
 
+
+    def test_restart_and_baseline_facts(self):
+        aps = json.loads(Path(v.APS_PATH).read_text(encoding="utf-8"))
+        down = self.flood["ts"] - 40                                  # the AP went silent 40 s before the flood
+        aps[HIDDEN].update({"rssi_avg": -75, "rssi_dev": 2, "rssi_n": 30,
+                            "restarts": [{"down": down, "up": down + 70}]})
+        self.write(v.APS_PATH, aps)
+        facts = " | ".join(v.ai_context("finding", ts=self.flood["ts"], detector="deauth_flood", now=self.now)["key_facts"])
+        self.assertIn("usually arrive at -75 dBm (+/- 2 dB, from 30 beacons)", facts)
+        self.assertIn("consistent with the AP itself", facts)
+        self.assertIn("came back 70 s later (a restart or power loss); the finding came 40 s after it went silent", facts)
+        aps[HIDDEN]["rssi_avg"] = -50                                 # 24 dB off its usual signal
+        aps[HIDDEN]["restarts"] = []
+        self.write(v.APS_PATH, aps)
+        facts = " | ".join(v.ai_context("finding", ts=self.flood["ts"], detector="deauth_flood", now=self.now)["key_facts"])
+        self.assertIn("DIFFERENT transmitter", facts)
+        self.assertNotIn("Restart check", facts)
+        aps[HIDDEN]["gone_since"] = self.now - 30
+        self.write(v.APS_PATH, aps)
+        row = {a["bssid"]: a for a in v.snapshot(self.now)["aps"]}[HIDDEN]
+        self.assertEqual(row["gone_since"], self.now - 30, "for the Access Points note")
+
     def test_posture_summary(self):
         h = v.posture_summary(self.now)
         self.assertEqual(h["findings_last_24h"], 2)

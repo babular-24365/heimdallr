@@ -56,7 +56,7 @@ Only shortened MAC addresses (last three bytes) reach the model, never full addr
 
 | Part | Status |
 |---|---|
-| [firmware/](firmware/) | Sniffer firmware (0.3.0): deauth/disassoc frames, AP beacons, device joins; JSON lines over USB |
+| [firmware/](firmware/) | Sniffer firmware (0.4.0): deauth/disassoc frames, AP beacons with a signal baseline, AP restarts, device joins; JSON lines over USB |
 | [bridge/](bridge/) | Pi service that finds the sensor, names devices from Ragnar, writes Watchtower findings, learns your APs (evil-twin, clone and downgrade alerts), records PMF readiness and a per-device timeline; installer and systemd unit. |
 | [ragnar/](ragnar/) | Prototype patch for Ragnar: a Heimdallr Nodes tab under Ragnar Mesh (findings, access points with trust, PMF readiness, device timeline, settings) and Ragnar AI integration (Explain, PMF rollout plan, chat tools, Dashboard and Wi-Fi Defense analyses). Under Ragnar's licence; see [ragnar/NOTICE.md](ragnar/NOTICE.md). |
 | [docs/DESIGN.md](docs/DESIGN.md) | Design and Ragnar integration notes |
