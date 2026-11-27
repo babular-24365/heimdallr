@@ -2,6 +2,56 @@
 
 A passive 2.4/5 GHz Wi-Fi sensor kit for [Ragnar](https://github.com/PierreGode/Ragnar): deauth tracing, evil-twin alerts and PMF readiness. It runs on a Seeed XIAO ESP32-C5 and reports each deauth/disassoc frame's sender, target, reason code, PMF status and signal strength, so deauth alerts can be traced to a source instead of just counted.
 
+## Quick start
+
+Heimdallr only listens. Use it on networks you own or are authorized to monitor.
+
+You need a Seeed XIAO ESP32-C5, a USB-C **data** cable and a Raspberry Pi running Ragnar.
+
+1. **Flash the sensor.** Open the [web flasher](flasher/) in Chrome or Edge, click **Install Heimdallr** and pick the XIAO's port. (Until it's hosted, run it locally as in [flasher/README.md](flasher/README.md), or build with ESP-IDF: see [Building the firmware](#building-the-firmware).)
+2. **Plug the XIAO into the Pi** and get this repository onto it:
+   ```bash
+   git clone https://github.com/babular-24365/heimdallr.git ~/heimdallr
+   ```
+3. **Install the bridge.** It finds the sensor by itself and starts with Ragnar:
+   ```bash
+   cd ~/heimdallr/bridge && sudo bash install.sh
+   ```
+4. **Add the Heimdallr Nodes tab to Ragnar.** Keep a copy of the patch in your home folder, so it can be undone later:
+   ```bash
+   cp ~/heimdallr/ragnar/heimdallr-nodes.patch ~/
+   cd /home/ragnar/Ragnar
+   git apply --check ~/heimdallr-nodes.patch   # must print nothing
+   git apply ~/heimdallr-nodes.patch
+   sudo systemctl restart ragnar
+   ```
+5. **Tell it which networks are yours.** Reload Ragnar's web UI with **Ctrl+F5**, open **Ragnar Mesh → Heimdallr Nodes → Settings** and tick your networks.
+
+If you have the AI integration set up in Ragnar, or plan to, read [Heimdallr - AI Insights Integration](#heimdallr---ai-insights-integration) first.
+
+If `git apply --check` complains, your Ragnar has moved past the version the patch was made for: leave the patch off (the bridge still sends findings to Watchtower) and see [ragnar/README.md](ragnar/README.md). Each part's README has the details; [docs/TESTING.md](docs/TESTING.md) walks through checking that everything works.
+
+## Building the firmware
+
+To set up the build environment on Windows, install ESP-IDF v5.5.6 with Espressif's EIM, then dot-source `tools\idf-env.ps1` (see [firmware/README.md](firmware/README.md)).
+
+## Heimdallr - AI Insights Integration
+
+If Ragnar's AI integration is on (OpenAI or a self-hosted model such as Ollama), the patch adds:
+- **Explain** on each finding
+- **Explain with AI** on a device's timeline
+- **Plan with AI** for requiring PMF on a network
+- two chat tools, so the assistant can answer questions about what Heimdallr has seen
+- a Wi-Fi sensor section in the Dashboard and Wi-Fi Defense analyses
+
+The buttons only appear when the AI integration is on.
+
+**On a self-hosted model, let the Dashboard finish first.** Opening the Dashboard starts Ragnar's AI Insights, and a local model answers one request at a time. Wait until the Dashboard's AI cards have loaded before using Explain or Plan with AI, or the request queues behind them. Heimdallr allows 90 s; if one still times out, wait a minute and try again.
+
+Only shortened MAC addresses (last three bytes) reach the model, never full addresses or IPs. The AI only explains: Heimdallr's own rules decide what's an alert.
+
+## What's in this repository
+
 | Part | Status |
 |---|---|
 | [firmware/](firmware/) | Sniffer firmware (0.3.0): deauth/disassoc frames, AP beacons, device joins; JSON lines over USB |
@@ -11,10 +61,6 @@ A passive 2.4/5 GHz Wi-Fi sensor kit for [Ragnar](https://github.com/PierreGode/
 | [flasher/](flasher/) | Web flasher: install the firmware from Chrome or Edge, no ESP-IDF needed |
 | [docs/TESTING.md](docs/TESTING.md) | Test plan for outside testers |
 | [CHANGELOG.md](CHANGELOG.md) | What each version of the firmware, bridge and Ragnar patch brought |
-
-To set up the build environment on Windows, install ESP-IDF v5.5.6 with Espressif's EIM, then dot-source `tools\idf-env.ps1` (see [firmware/README.md](firmware/README.md)).
-
-Heimdallr only listens. Use it on networks you own or are authorized to monitor.
 
 ## Licence
 
