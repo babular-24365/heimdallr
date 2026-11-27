@@ -150,6 +150,12 @@ Leave everything as it is (profile **Alert**) for 24 hours, then look at
 Needs Ragnar's AI on. Tell us your **provider and model** (e.g. OpenAI
 gpt-5.4-nano, Ollama qwen2.5:3b) and whether it has a GPU.
 
+**On a self-hosted model, let the Dashboard finish first:** wait until its AI
+cards have loaded before 9.1–9.3, or the request queues behind Ragnar's AI
+Insights (see [Heimdallr - AI Insights Integration](../README.md#heimdallr---ai-insights-integration)).
+If one still times out, wait a minute and retry, and note it in your report.
+That isn't a failure.
+
 | Check | Pass |
 |---|---|
 | 9.1 **Explain** on a finding | An answer with Verdict / Evidence / Likely cause / Recommended actions, within 90 s |
