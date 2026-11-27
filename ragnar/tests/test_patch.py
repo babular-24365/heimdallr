@@ -33,7 +33,8 @@ if RAGNAR_DIR:
 # administered bit set and the fourth byte changed), a neighbour, two devices.
 MINE, HIDDEN, NEIGHBOUR = "0c:11:22:30:44:55", "0e:11:22:10:44:55", "5c:99:88:77:66:55"
 LAPTOP, GATE = "3c:aa:bb:cc:dd:02", "6c:aa:bb:cc:dd:03"
-REAL_LOOKING = (MINE, HIDDEN, NEIGHBOUR, LAPTOP, GATE, "192.0.2.7")
+PRINTER, PHONE = "3c:aa:bb:cc:dd:04", "7a:aa:bb:cc:dd:05"   # no name; a private address
+REAL_LOOKING = (MINE, HIDDEN, NEIGHBOUR, LAPTOP, GATE, PRINTER, PHONE, "192.0.2.7")
 
 
 class Client:
@@ -181,6 +182,54 @@ class PatchTest(unittest.TestCase):
         self.assertIn("hidden network on 2.4 GHz ch 11 (same AP as your 'Office WiFi')", senders)
         self.assertTrue(h["untrusted_radios_using_your_names"])
         self.assertNoIdentifiers(h)
+
+
+    # -- device names -----------------------------------------------------------------
+
+    def add_printer(self, private=False):
+        mac = PHONE if private else PRINTER
+        clients = json.loads(Path(v.CLIENTS_PATH).read_text(encoding="utf-8"))
+        clients[mac] = {"ssid": "Office WiFi", "bssid": MINE, "rsn": True, "pmf": 0, "sec": "wpa2",
+                        "joins": 1, "match": "private" if private else "unknown",
+                        "first_seen": self.now - 86400, "last_seen": self.now - 3600}
+        self.write(v.CLIENTS_PATH, clients)
+        return mac
+
+    def test_unnamed_devices_get_a_hint_and_a_name(self):
+        mac = self.add_printer()
+        rows = {c["mac"]: c for c in v.snapshot(self.now)["clients"]}
+        self.assertEqual((rows[mac]["name"], rows[mac]["name_hint"]), ("", "unidentified"))
+        self.assertEqual((rows[LAPTOP]["name_from"], rows[LAPTOP]["name_hint"]), ("ragnar", ""))
+        phone = self.add_printer(private=True)
+        self.assertEqual({c["mac"]: c for c in v.snapshot(self.now)["clients"]}[phone]["name_hint"], "private")
+
+        v.update_settings({"name": {"mac": mac.upper(), "name": "  Office\tprinter \x07"}})
+        cfg = json.loads(Path(v.CONFIG_PATH).read_text(encoding="utf-8"))
+        self.assertEqual(cfg["known"], {mac: "Office printer"})
+        self.assertEqual(cfg["own_ssids"], ["Office WiFi"], "other settings are kept")
+        rows = {c["mac"]: c for c in v.snapshot(self.now)["clients"]}
+        self.assertEqual((rows[mac]["name"], rows[mac]["name_from"], rows[mac]["name_hint"]),
+                         ("Office printer", "heimdallr", ""))
+        plan = v.pmf_plan_context("Office WiFi", now=self.now)
+        self.assertIn("Office printer", [d["name"] for d in plan["would_lose_wifi"]])
+
+        v.update_settings({"name": {"mac": mac, "name": ""}})       # removing it
+        self.assertEqual(json.loads(Path(v.CONFIG_PATH).read_text(encoding="utf-8"))["known"], {})
+        self.assertEqual({c["mac"]: c for c in v.snapshot(self.now)["clients"]}[mac]["name_hint"], "unidentified")
+        for bad in ({"name": "x"}, {"name": {"mac": "nope", "name": "x"}}, {"name": {"mac": mac, "name": "x" * 41}}):
+            with self.assertRaises(ValueError):
+                v.update_settings(bad)
+
+    def test_unidentified_devices_are_never_waved_through(self):
+        self.add_printer()
+        plan = v.pmf_plan_context("Office WiFi", now=self.now)
+        printer = [d for d in plan["would_lose_wifi"] if d["name"] == "unnamed"][0]
+        self.assertIn("possibly unauthorized", printer["note"])
+        self.assertIn("possibly unauthorized", " ".join(plan["key_facts"]))
+        self.assertNoIdentifiers(plan)
+        ai = fake_ai()
+        ai.analyze_pmf_plan(plan)
+        self.assertIn("never guess what an unnamed device is", ai.client.sent[-1]["system"])
 
     # -- the AI service ---------------------------------------------------------------
 

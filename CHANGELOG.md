@@ -9,6 +9,19 @@ Bridge versions before 0.5.0 are reconstructed from the history: the bridge
 itself reported `0.1.0` until 0.5.0, so a report saying `0.1.0` means "older
 than 0.5.0". Ragnar patches before 0.5.0 show as "applied (before 0.5.0)".
 
+## Ragnar patch 0.6.0 (2026-11-26)
+
+- **Naming unidentified devices:** unnamed devices in PMF Readiness and
+  Timeline get an ⓘ hint on how to identify them, and a **Name** button for
+  devices Ragnar hasn't found. Names are saved in the bridge config's `known`
+  and show at once. A device you can't account for is called out as possibly
+  unauthorized, never waved through.
+- **Plan with AI** no longer guesses what an unnamed device is, lists every
+  option per blocker (including a wired connection), starts its steps at the
+  first change, and takes its watch-outs from the key facts.
+- Explain passes on the same advice for unnamed devices.
+- Chat tools: device names lose any IP address.
+
 ## Bridge 0.5.0, Ragnar patch 0.5.0 (2026-11-25)
 
 - `--report`: a privacy-safe setup report for testers (versions, settings,

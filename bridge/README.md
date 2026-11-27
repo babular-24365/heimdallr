@@ -110,7 +110,7 @@ Example findings (made-up addresses):
 |---|---|---|
 | `ragnar_dir` | `/home/ragnar/Ragnar` | Ragnar's folder, for device names |
 | `port` | `null` (find automatically) | Pin a serial port, for example `/dev/ttyACM0` |
-| `known` | `{}` | MAC or prefix → name, for AP radios |
+| `known` | `{}` | MAC or prefix → name: AP radios, and devices named with **Name** in Ragnar's Heimdallr Nodes tab |
 | `alerts` | profile `alert` | Profile, thresholds, `watch` and `ignore` |
 | `watchtower_log` | `/var/log/ragnar/heimdallr.jsonl` | Findings |
 | `frames_log`, `frames_log_max_mb` | `/var/lib/heimdallr/frames.jsonl`, 20 | Every frame |

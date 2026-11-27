@@ -113,7 +113,7 @@ index 9f8996a..8e027c3 100755
              return {**data, "note": "current state only; past scans are not recorded here"}
      except Exception:  # pragma: no cover - shaping is best-effort
 diff --git a/ai_service.py b/ai_service.py
-index a285e73..cd61eb6 100755
+index a285e73..d5780b1 100755
 --- a/ai_service.py
 +++ b/ai_service.py
 @@ -99,6 +99,11 @@ load_env()
@@ -328,7 +328,7 @@ index a285e73..cd61eb6 100755
          user = f"""Review this WiFi Defense capture ({', '.join(present) or 'no modules'} present).
  
  Data (JSON):
-@@ -1185,9 +1271,163 @@ data is present.
+@@ -1185,9 +1271,175 @@ data is present.
  items. If the capture is too short/hopping to be sure, say so and name the one
  capture (fixed channel, longer dwell) that would confirm it.
  
@@ -388,7 +388,10 @@ index a285e73..cd61eb6 100755
 +            "really sent the frames: follow it. Without PMF a forger can use the "
 +            "AP's address, so when no fact settles it, say the verdict is open and "
 +            "name the one piece of evidence that would settle it, instead of "
-+            "calling it an attack. Use reason codes exactly as worded in the data. MAC "
++            "calling it an attack. Use reason codes exactly as worded in the data. "
++            "Never guess what an unnamed device is; when a device has a `note`, "
++            "pass its advice on (identify it; one that can't be accounted for is "
++            "possibly unauthorized). MAC "
 +            "addresses appear as xx:xx:xx: plus their last three bytes; write them "
 +            "that way. Base every statement strictly on the data; do not invent "
 +            "devices, APs or counts, and say when the evidence is too thin. "
@@ -447,6 +450,8 @@ index a285e73..cd61eb6 100755
 +            "net": (context or {}).get('network'),
 +            "counts": (context or {}).get('counts'),
 +            "radios": [(r.get('radio'), r.get('pmf')) for r in (context or {}).get('radios') or []],
++            "names": [(d.get('device'), d.get('name')) for d in
++                      ((context or {}).get('would_lose_wifi') or []) + ((context or {}).get('unknown') or [])],
 +        })
 +        cached = self._cache_get(key)
 +        if cached:
@@ -461,9 +466,14 @@ index a285e73..cd61eb6 100755
 +            "The data comes from Heimdallr, a passive sensor that records each "
 +            "device's PMF support when it joins. Start from `key_facts`: they are "
 +            "verified. Typical options for a device that doesn't support PMF: a "
-+            "firmware or driver update, moving it to a separate network (for example "
-+            "an IoT network) left at PMF optional, or replacing it. Judge what a "
-+            "device probably is only from its name; say 'unnamed device' otherwise. "
++            "firmware or driver update, a wired connection if it has one, moving it "
++            "to a separate network (for example an IoT network) left at PMF "
++            "optional, or replacing it. Judge what a device probably is only from "
++            "its name; never guess what an unnamed device is. A missing name is "
++            "not a risk in itself, but an unnamed device is unidentified until the "
++            "owner identifies it: pass on its `note`, and say that one that can't "
++            "be accounted for should be investigated as possibly unauthorized. "
++            "To undo the change, PMF goes back to optional. "
 +            "MAC addresses appear as xx:xx:xx: plus their last three bytes. Do not "
 +            "invent devices or counts. Neutral professional tone, no personas. "
 +            "Short markdown sections and bullet points."
@@ -478,15 +488,17 @@ index a285e73..cd61eb6 100755
 +**Readiness** — one or two sentences: can PMF be required now, after some
 +work, or not yet (and why).
 +
-+**Blockers** — each device that would lose Wi-Fi, with the most practical
-+option for it. Mention unknown devices and how to resolve them.
++**Blockers** — each device that would lose Wi-Fi, with its options, most
++practical first. Mention unknown devices and how to resolve them.
 +
-+**Rollout steps** — numbered, in order, starting from the current setting.
-+Include how to confirm nothing broke (watch Heimdallr's Timeline and PMF
-+Readiness for devices that stop joining).
++**Rollout steps** — numbered actions, in order; step 1 is the first change
++to make (the current setting is not a step). Include how to confirm nothing
++broke (watch Heimdallr's Timeline and PMF Readiness for devices that stop
++joining) and how to undo it.
 +
-+**Watch-outs** — anything in the data that could surprise the owner, only if
-+there is something.
++**Watch-outs** — from `key_facts` only: devices that may be missing,
++unidentified devices, anything else that could surprise the owner. Skip
++the section if there is nothing.
 +
 +Keep it tight and practical: about 250 words in total."""
 +
@@ -496,10 +508,10 @@ index a285e73..cd61eb6 100755
          return resp
 diff --git a/docs/heimdallr.md b/docs/heimdallr.md
 new file mode 100644
-index 0000000..c3ec5ed
+index 0000000..d8e0373
 --- /dev/null
 +++ b/docs/heimdallr.md
-@@ -0,0 +1,70 @@
+@@ -0,0 +1,75 @@
 +# Heimdallr — passive 2.4/5 GHz deauth sensor
 +
 +Heimdallr is a **passive Wi-Fi sensor**: a Seeed XIAO ESP32-C5 cabled to the Pi
@@ -523,6 +535,11 @@ index 0000000..c3ec5ed
 +  do about each device, and the steps in order.
 +- **Timeline** — each device's joins, roams between APs and disconnects, with
 +  the reason in plain English. **Explain with AI** reads one device's history.
++- **Device names** — devices are named from Ragnar. One Ragnar hasn't found
++  shows as *unnamed* (or *private address*) with an ⓘ hint: identify it from
++  your AP or controller's client list or its own web page, then give it a
++  name with **Name** (saved in Heimdallr's config). A device you can't
++  account for should be treated as possibly unauthorized.
 +- **Settings** — your networks, the alert profile, channel focus, and the
 +  watch / ignore lists. Saved to `/etc/ragnar/heimdallr.json`; the bridge
 +  applies changes within a few seconds.
@@ -572,10 +589,10 @@ index 0000000..c3ec5ed
 +three bytes before they reach the AI.
 diff --git a/heimdallr_view.py b/heimdallr_view.py
 new file mode 100644
-index 0000000..2d2d440
+index 0000000..d00f208
 --- /dev/null
 +++ b/heimdallr_view.py
-@@ -0,0 +1,924 @@
+@@ -0,0 +1,1029 @@
 +#!/usr/bin/env python3
 +"""heimdallr_view.py — read-only view of Heimdallr sensor nodes for the Mesh tab.
 +
@@ -604,7 +621,7 @@ index 0000000..2d2d440
 +import time
 +
 +# Version of this Heimdallr patch to Ragnar (heimdallr_bridge --report reads it).
-+VERSION = '0.5.0'
++VERSION = '0.6.0'
 +
 +STATUS_PATH = '/var/lib/heimdallr/status.json'
 +APS_PATH = '/var/lib/heimdallr/aps.json'
@@ -619,6 +636,8 @@ index 0000000..2d2d440
 +_MAC_RE = re.compile(r'^[0-9a-f]{2}(:[0-9a-f]{2}){5}$')
 +_PREFIX_RE = re.compile(r'^[0-9a-f]{2}(:[0-9a-f]{2}){0,5}$')
 +MAX_LIST = 64
++MAX_NAMES = 500           # names given in the tab (the bridge config's `known`)
++MAX_NAME_LEN = 40
 +
 +STALE_AFTER = 90          # node heartbeats every 30 s
 +MAX_APS = 300
@@ -710,7 +729,7 @@ index 0000000..2d2d440
 +    return 'at_risk'                     # would be refused if the network required PMF
 +
 +
-+def _pmf_report(raw_clients, raw_aps):
++def _pmf_report(raw_clients, raw_aps, known=None):
 +    clients, nets = [], {}
 +    for mac, c in raw_clients.items():
 +        if not isinstance(c, dict):
@@ -718,9 +737,12 @@ index 0000000..2d2d440
 +        ap = raw_aps.get(c.get('bssid') or '') if isinstance(raw_aps, dict) else None
 +        state = _readiness(c, ap.get('pmf') if isinstance(ap, dict) else None)
 +        ssid = c.get('ssid') or ''
++        name, name_from, hint = _naming(mac, c.get('name') or '', c.get('match') or '', known or {})
 +        clients.append({
 +            'mac': mac,
-+            'name': c.get('name') or '',
++            'name': name,
++            'name_from': name_from,
++            'name_hint': hint,
 +            'match': c.get('match') or '',
 +            'ssid': ssid,
 +            'sec': c.get('sec') or '',
@@ -766,6 +788,54 @@ index 0000000..2d2d440
 +        return 'manual'
 +    how = (learned.get(bssid) or {}).get('how')
 +    return how if how in ('learned', 'same_ap') else 'untrusted'
++
++
++def _known_names(cfg):
++    """Names given in Heimdallr (the bridge config's `known`): MAC or prefix -> name."""
++    known = cfg.get('known') if isinstance(cfg, dict) else None
++    if not isinstance(known, dict):
++        return {}
++    out = {}
++    for k, v in known.items():
++        if isinstance(k, str) and isinstance(v, str) and v.strip():
++            m = k.strip().lower().replace('-', ':').rstrip(':')
++            if _PREFIX_RE.match(m):
++                out[m] = v.strip()
++    return out
++
++
++def _is_private(mac):
++    """Locally administered address: usually a phone's private (randomized) MAC."""
++    try:
++        return bool(int((mac or '')[:2], 16) & 0x02)
++    except ValueError:
++        return False
++
++
++def _naming(mac, name, match, known):
++    """Who named a device, or why it has no name, with the bridge's priority
++    (Ragnar's exact match, then names given in Heimdallr, then the rest).
++    Returns (name, name_from, hint): name_from is 'ragnar', 'heimdallr' or '';
++    hint is '' when named, else 'private' or 'unidentified'. Names are read
++    from the config here, so a name given in the tab shows at once instead of
++    at the device's next join."""
++    if match == 'exact' and name:
++        return name, 'ragnar', ''
++    for prefix in sorted(known, key=len, reverse=True):
++        if (mac or '').startswith(prefix):
++            return known[prefix], 'heimdallr', ''
++    if name and match != 'config':      # a removed Heimdallr name is not kept
++        return name, 'ragnar', ''
++    return '', '', 'private' if _is_private(mac) else 'unidentified'
++
++
++def _clean_name(value):
++    if not isinstance(value, str):
++        raise ValueError('name must be text')
++    name = ' '.join(''.join(ch if ch.isprintable() else ' ' for ch in value).split())
++    if len(name) > MAX_NAME_LEN:
++        raise ValueError('names are at most %d characters' % MAX_NAME_LEN)
++    return name
 +
 +
 +def _clean_macs(values, prefixes=False):
@@ -823,6 +893,21 @@ index 0000000..2d2d440
 +        alerts['watch'] = _clean_macs(payload['watch'], prefixes=True)
 +    if 'ignore' in payload:
 +        alerts['ignore'] = _clean_macs(payload['ignore'], prefixes=True)
++    if 'name' in payload:
++        req = payload['name']
++        if not isinstance(req, dict):
++            raise ValueError('name needs {"mac": ..., "name": ...}')
++        mac = _clean_macs([req.get('mac') or ''])
++        if not mac:
++            raise ValueError('name needs a MAC address')
++        name = _clean_name(req.get('name', ''))
++        known = cfg.get('known') if isinstance(cfg.get('known'), dict) else {}
++        known = {k: v for k, v in known.items() if k.strip().lower().replace('-', ':') != mac[0]}
++        if name:                                  # an empty name removes it
++            if len(known) >= MAX_NAMES:
++                raise ValueError('at most %d names' % MAX_NAMES)
++            known[mac[0]] = name
++        cfg['known'] = known
 +    trusted = _clean_macs(cfg.get('trusted_bssids') or [])
 +    distrusted = _clean_macs(cfg.get('distrusted_bssids') or [])
 +    for key in ('trust', 'untrust'):
@@ -864,9 +949,14 @@ index 0000000..2d2d440
 +    clients = clients if isinstance(clients, dict) else {}
 +    aps = _read_json(APS_PATH)
 +    aps = aps if isinstance(aps, dict) else {}
++    known = _known_names(_read_json(CONFIG_PATH))
++
++    def naming(m, d):
++        c = clients.get(m) or {}
++        return _naming(m, d.get('name') or c.get('name') or '', c.get('match') or '', known)
 +
 +    def name_of(m, d):
-+        return d.get('name') or (clients.get(m) or {}).get('name') or ''
++        return naming(m, d)[0]
 +
 +    devices = []
 +    for m, d in raw.items():
@@ -874,9 +964,12 @@ index 0000000..2d2d440
 +            continue
 +        ev = [e for e in d['events'] if isinstance(e, dict)]
 +        joined = [e for e in ev if e.get('kind') in ('join', 'roam')]
++        name, name_from, hint = naming(m, d)
 +        devices.append({
 +            'mac': m,
-+            'name': name_of(m, d),
++            'name': name,
++            'name_from': name_from,
++            'name_hint': hint,
 +            'last_ts': d.get('last_ts'),
 +            'last_kind': d.get('last_kind'),
 +            'ssid': (joined[-1].get('ssid') if joined else '') or '',
@@ -914,17 +1007,30 @@ index 0000000..2d2d440
 +                out['from_ap'] = ap_label(e.get('from'))
 +                out['from_radio'] = radio(e.get('from'))
 +            events.append(out)
++    head = naming(m, d) if isinstance(d, dict) else ('', '', '')
 +    return {
 +        'devices': devices[:MAX_TIMELINE_DEVICES],
 +        'devices_total': len(devices),
 +        'mac': m if d else None,
-+        'name': name_of(m, d) if isinstance(d, dict) else '',
++        'name': head[0],
++        'name_from': head[1],
++        'name_hint': head[2],
 +        'events': events,
 +    }
 +
 +
 +_ANY_MAC_RE = re.compile(r'\b([0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2}\b')
 +PMF_WORD = {0: 'off', 1: 'optional', 2: 'required'}
++
++# What an unnamed device means, for the AI. Never reassuring on its own: an
++# unnamed device is fine once identified, and suspect until then.
++NAME_HINT_AI = {
++    'unidentified': 'not identified: neither Ragnar nor the owner has named it. The owner should identify it '
++                    '(AP or controller client list, or its own web page); if it cannot be accounted for, '
++                    'treat it as possibly unauthorized.',
++    'private': 'private (randomized) address: usually a phone, tablet or laptop with Wi-Fi privacy on; '
++               'if no one can claim it, treat it as possibly unauthorized.',
++}
 +
 +
 +# Plain-English 802.11 deauth/disassoc reason codes (IEEE 802.11-2020 table
@@ -1017,7 +1123,9 @@ index 0000000..2d2d440
 +    clients = clients if isinstance(clients, dict) else {}
 +    tl = _read_json(TIMELINE_PATH)
 +    tl = tl if isinstance(tl, dict) else {}
-+    settings = _settings(_read_json(CONFIG_PATH))
++    cfg = _read_json(CONFIG_PATH)
++    settings = _settings(cfg)
++    known = _known_names(cfg)
 +    trust = _read_json(TRUST_PATH)
 +    learned = trust.get('learned') if isinstance(trust, dict) and isinstance(trust.get('learned'), dict) else {}
 +    status = _read_json(STATUS_PATH)
@@ -1047,8 +1155,10 @@ index 0000000..2d2d440
 +    def device_info(m):
 +        c = clients.get(m) or {}
 +        d = tl.get(m) or {}
-+        name = d.get('name') or c.get('name') or ''
++        name, _, hint = _naming(m, d.get('name') or c.get('name') or '', c.get('match') or '', known)
 +        out = {'device': _short(m), 'name': _ai_name(name) or 'unnamed'}
++        if hint:
++            out['note'] = NAME_HINT_AI[hint]
 +        if c:
 +            ap_pmf = (aps.get(c.get('bssid')) or {}).get('pmf')
 +            out['pmf_readiness'] = _readiness(c, ap_pmf)
@@ -1352,7 +1462,9 @@ index 0000000..2d2d440
 +    aps = aps if isinstance(aps, dict) else {}
 +    clients = _read_json(CLIENTS_PATH)
 +    clients = clients if isinstance(clients, dict) else {}
-+    settings = _settings(_read_json(CONFIG_PATH))
++    cfg = _read_json(CONFIG_PATH)
++    settings = _settings(cfg)
++    known = _known_names(cfg)
 +    status = _read_json(STATUS_PATH)
 +    status = status if isinstance(status, dict) else {}
 +    ssid = ssid if isinstance(ssid, str) else ''
@@ -1369,11 +1481,12 @@ index 0000000..2d2d440
 +
 +    def row(m, c, state):
 +        days = (now - c['last_seen']) / 86400 if isinstance(c.get('last_seen'), (int, float)) else None
-+        out = {'device': _short(m), 'name': _ai_name(c.get('name')) or 'unnamed',
++        name, _, hint = _naming(m, c.get('name') or '', c.get('match') or '', known)
++        out = {'device': _short(m), 'name': _ai_name(name) or 'unnamed',
 +               'joined_with': c.get('sec') or '?', 'device_pmf': PMF_WORD.get(c.get('pmf'), '?'),
 +               'joins': (c.get('joins') or 0) + (c.get('roams') or 0)}
-+        if c.get('match') == 'private':
-+            out['note'] = 'private (randomized) address: a phone, tablet or laptop'
++        if hint:
++            out['note'] = NAME_HINT_AI[hint]
 +        if days is not None:
 +            out['last_seen'] = 'today' if days < 1 else '%d days ago' % days
 +        return out
@@ -1384,6 +1497,8 @@ index 0000000..2d2d440
 +    first = min((c.get('first_seen') for _, c, _ in devs if isinstance(c.get('first_seen'), (int, float))), default=None)
 +    watched = (now - first) / 86400 if first else 0
 +    private = sum(1 for _, c, _ in devs if c.get('match') == 'private')
++    unidentified = sum(1 for m, c, s in devs if s in ('at_risk', 'unknown')
++                       and _naming(m, c.get('name') or '', c.get('match') or '', known)[2])
 +
 +    facts = []
 +    pmf_now = ' and '.join(PMF_WORD.get(p, '?') for p in pmfs) or 'unknown'
@@ -1408,6 +1523,11 @@ index 0000000..2d2d440
 +    if private:
 +        facts.append('%d device(s) use private addresses: phones, tablets and laptops, which in current versions '
 +                     'support PMF.' % private)
++    if unidentified:
++        facts.append('%d device(s) that would lose Wi-Fi or are unknown are not identified (no name in Ragnar or '
++                     'Heimdallr). The owner should identify each one before the change, from the AP or controller '
++                     'client list or the device\'s own web page, and name it in Heimdallr. One that cannot be '
++                     'accounted for should be investigated as possibly unauthorized, not kept working.' % unidentified)
 +    facts.append('Devices are recorded only when seen joining. Devices that rarely reconnect (printers, cameras, '
 +                 'IoT) may be missing; a full reconnect, such as an off-hours AP restart while the sensor listens '
 +                 'on this network\'s channels, catches them.')
@@ -1434,7 +1554,8 @@ index 0000000..2d2d440
 +    installed = isinstance(status, dict) or os.path.exists(CONFIG_PATH)
 +    nodes = [_node(status, now)] if isinstance(status, dict) else []
 +
-+    settings = _settings(_read_json(CONFIG_PATH))
++    cfg = _read_json(CONFIG_PATH)
++    settings = _settings(cfg)
 +    trust = _read_json(TRUST_PATH)
 +    learned = trust.get('learned') if isinstance(trust, dict) and isinstance(trust.get('learned'), dict) else {}
 +
@@ -1471,7 +1592,8 @@ index 0000000..2d2d440
 +
 +    raw_clients = _read_json(CLIENTS_PATH)
 +    clients, networks = _pmf_report(raw_clients if isinstance(raw_clients, dict) else {},
-+                                    raw if isinstance(raw, dict) else {})
++                                    raw if isinstance(raw, dict) else {},
++                                    _known_names(cfg))
 +
 +    ssids = {}
 +    for a in aps:
@@ -1517,7 +1639,7 @@ index 7b1553c..9c83376 100755
  
  # Directories globbed for `*.jsonl`; the basename becomes the source name. This is
 diff --git a/web/index_modern.html b/web/index_modern.html
-index 84fcb81..a18ffd9 100644
+index 84fcb81..488cecf 100644
 --- a/web/index_modern.html
 +++ b/web/index_modern.html
 @@ -4441,6 +4441,7 @@
@@ -1685,12 +1807,12 @@ index 84fcb81..a18ffd9 100644
      <script src="/web/scripts/skyview.js?v=20260822-mobile-opacity"></script>
      <script src="/web/scripts/skyview_vr.js?v=20260822-rich-info-panel"></script>
 -    <script src="/web/scripts/ragnar_modern.js?v=20261125-http-watch-v7"></script>
-+    <script src="/web/scripts/ragnar_modern.js?v=20261125-heimdallr-nodes-13"></script>
++    <script src="/web/scripts/ragnar_modern.js?v=20261125-heimdallr-nodes-14"></script>
  
  
  
 diff --git a/web/scripts/ragnar_modern.js b/web/scripts/ragnar_modern.js
-index 192c4e8..3f27a3a 100644
+index 192c4e8..8ad295b 100644
 --- a/web/scripts/ragnar_modern.js
 +++ b/web/scripts/ragnar_modern.js
 @@ -5344,7 +5344,7 @@ async function wifidefAnalyzeAI() {
@@ -1713,7 +1835,7 @@ index 192c4e8..3f27a3a 100644
      Object.entries(views).forEach(([k, id]) => document.getElementById(id)?.classList.toggle('hidden', k !== view));
      Object.entries(navs).forEach(([k, id]) => {
          const el = document.getElementById(id);
-@@ -28993,6 +28993,490 @@ function showMeshView(view) {
+@@ -28993,6 +28993,524 @@ function showMeshView(view) {
      else _xferStopPolling();
      if (view === 'share') loadMeshShare();
      if (view === 'cyd') { loadCydNodes(); loadCydTokens(); }
@@ -2023,6 +2145,40 @@ index 192c4e8..3f27a3a 100644
 +    left: ['text-amber-400', 'Left'],
 +};
 +
++// -- Device names: hints for unnamed devices, and naming them in Heimdallr -------
++// The hints never reassure on their own: an unnamed device is fine once
++// identified, and treated as possibly unauthorized until then.
++const _heimdallrNameHint = {
++    unidentified: "Not identified: Ragnar's scans haven't found this device. Identify it from your AP or controller's client list (vendor, IP) or its own web page, then name it here. If you can't account for it, treat it as possibly unauthorized: block it at the AP or controller and find out what it is.",
++    private: "Private (randomized) address: usually a phone, tablet or laptop with Wi-Fi privacy on. Match it in your AP or controller's client list. If no one can claim it, treat it as possibly unauthorized.",
++};
++
++// Name (or 'unnamed' / 'private address') with an ⓘ hint; `withButton` adds Name / Rename.
++function _heimdallrNameHtml(d, withButton, unnamedText) {
++    const hint = _heimdallrNameHint[d.name_hint];
++    const info = hint ? ` <span class="text-amber-400 cursor-help" title="${escapeAttr(hint)}" aria-label="${escapeAttr(hint)}">ⓘ</span>` : '';
++    const label = d.name
++        ? escapeHtml(d.name) + (d.name_from === 'heimdallr' ? ' <span class="text-xs text-gray-500" title="Named in Heimdallr">(named here)</span>' : '')
++        : `<span class="text-gray-500 italic">${d.name_hint === 'private' ? 'private address' : (unnamedText || 'unnamed')}</span>`;
++    let btn = '';
++    if (withButton && d.name_from !== 'ragnar' && (_heimdallrData || {}).settings_writable !== false) {
++        btn = ` <button type="button" data-mac="${escapeAttr(d.mac)}" data-name="${escapeAttr(d.name || '')}" onclick="heimdallrNameDevice(this.dataset.mac, this.dataset.name)" class="ml-1 text-xs px-1.5 py-0.5 rounded bg-slate-700 hover:bg-slate-600 text-white" title="Give this device a name in Heimdallr. A name from Ragnar's Asset Inventory takes over once Ragnar finds it.">${d.name ? 'Rename' : 'Name'}</button>`;
++    }
++    return label + info + btn;
++}
++
++function heimdallrNameDevice(mac, current) {
++    const name = window.prompt(`Name for ${mac}\n(only once you've identified it; leave empty to remove the name)`, current || '');
++    if (name === null) return;
++    postAPI('/api/heimdallr/settings', { name: { mac, name: name.trim() } }).then(() => {
++        if (typeof showNotification === 'function') {
++            showNotification(name.trim() ? `Named ${mac} "${name.trim()}"` : `Removed the name of ${mac}`, 'success');
++        }
++        loadHeimdallrNodes();
++        if (_heimdallrPane === 'timeline') loadHeimdallrTimeline();
++    }).catch(err => alert('Could not save: ' + (err && err.message ? err.message : err)));
++}
++
 +function renderHeimdallrTimelineDevices() {
 +    const box = document.getElementById('heimdallr-tl-devices');
 +    if (!box) return;
@@ -2042,7 +2198,7 @@ index 192c4e8..3f27a3a 100644
 +        const ago = d.last_ts ? _cydAgo(Math.max(0, Math.round(now - d.last_ts))) : '';
 +        const kicks = d.kicks ? ` · <span class="text-red-400">${escapeHtml(String(d.kicks))} kicked</span>` : '';
 +        return `<button type="button" data-mac="${escapeAttr(d.mac)}" onclick="heimdallrPickDevice(this.dataset.mac)" class="block w-full text-left px-3 py-2 ${sel}">
-+            <div class="text-sm truncate">${d.name ? escapeHtml(d.name) : '<span class="text-gray-500 italic">unnamed</span>'} <span class="font-mono text-xs text-gray-500">${escapeHtml(d.mac)}</span></div>
++            <div class="text-sm truncate">${_heimdallrNameHtml(d, false)} <span class="font-mono text-xs text-gray-500">${escapeHtml(d.mac)}</span></div>
 +            <div class="text-xs text-gray-500"><span class="${cls}">${escapeHtml(txt)}</span> ${escapeHtml(ago)}${d.ssid ? ' · ' + escapeHtml(d.ssid) : ''}${kicks}</div>
 +        </button>`;
 +    }).join('');
@@ -2060,7 +2216,7 @@ index 192c4e8..3f27a3a 100644
 +    const explain = (_heimdallrData || {}).ai_enabled
 +        ? `<button data-mac="${escapeAttr(d.mac)}" onclick="heimdallrExplain({kind:'device', mac:this.dataset.mac}, this)" class="ml-2 text-xs text-purple-300 hover:text-white border border-purple-500/40 hover:bg-purple-600 rounded px-2 py-0.5" title="Ask Ragnar's AI what happened to this device">Explain with AI</button>`
 +        : '';
-+    head.innerHTML = `${d.name ? escapeHtml(d.name) : '<span class="italic">unnamed device</span>'} <span class="font-mono text-xs text-gray-500">${escapeHtml(d.mac)}</span>${explain}`;
++    head.innerHTML = `${_heimdallrNameHtml(d, true, 'unnamed device')} <span class="font-mono text-xs text-gray-500">${escapeHtml(d.mac)}</span>${explain}`;
 +    const ev = d.events || [];
 +    if (!ev.length) { box.innerHTML = '<p class="text-gray-500 text-sm p-3">No events.</p>'; return; }
 +    box.innerHTML = ev.map(e => {
@@ -2127,7 +2283,7 @@ index 192c4e8..3f27a3a 100644
 +        const pmfNote = c.pmf === 2 ? ' · requires PMF' : '';
 +        const seen = c.last_seen ? _cydAgo(Math.max(0, Math.round(Date.now() / 1000 - c.last_seen))) : '';
 +        return `<tr>
-+            <td class="py-1.5 pr-3 whitespace-nowrap">${c.name ? escapeHtml(c.name) : `<span class="text-gray-500 italic">${c.match === 'private' ? 'private address' : 'unnamed'}</span>`}</td>
++            <td class="py-1.5 pr-3 whitespace-nowrap">${_heimdallrNameHtml(c, true)}</td>
 +            <td class="py-1.5 pr-3 ${cls} whitespace-nowrap">${escapeHtml(txt + pmfNote)}</td>
 +            <td class="py-1.5 pr-3 whitespace-nowrap">${c.ssid ? escapeHtml(c.ssid) : '<span class="text-gray-500 italic">hidden</span>'}</td>
 +            <td class="py-1.5 pr-3">${escapeHtml(c.sec || '')}</td>
@@ -2204,7 +2360,7 @@ index 192c4e8..3f27a3a 100644
  }
  
  // ── CYD hybrid nodes ─────────────────────────────────────────────────────────
-@@ -33373,7 +33857,8 @@ function displayAIInsights(insights) {
+@@ -33373,7 +33891,8 @@ function displayAIInsights(insights) {
                  const bs = pd.by_severity || {};
                  postureStat.textContent = `— ${pd.total_alerts || 0} alert(s)`
                      + (bs.critical ? ` · ${bs.critical} critical` : '')
