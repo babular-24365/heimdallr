@@ -81,7 +81,7 @@ version and skip to 4 with what works.
 ```bash
 cp ~/heimdallr/ragnar/heimdallr-nodes.patch ~/
 cd /home/ragnar/Ragnar
-git apply --check ~/heimdallr-nodes.patch      # must print nothing
+git apply --check ~/heimdallr-nodes.patch      # no error: lines
 git apply ~/heimdallr-nodes.patch
 sudo systemctl restart ragnar
 ```
@@ -90,7 +90,7 @@ Then reload the web UI with **Ctrl+F5**.
 
 | Check | Pass |
 |---|---|
-| 3.1 `git apply --check` printed nothing | The patch fits your Ragnar |
+| 3.1 `git apply --check` printed no `error:` lines (the "has type 100755" warnings on a fresh Ragnar are harmless) | The patch fits your Ragnar |
 | 3.2 **Mesh → Heimdallr Nodes** exists | Tab shows the node with a green dot and "seconds ago" |
 | 3.3 The tiles fill in | Mgmt frames and Deauth say "since <time>"; Findings says "last 24 h" |
 | 3.4 Each bubble opens: Findings, Access Points, PMF Readiness, Timeline, Settings | No errors, no blank sections |

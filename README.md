@@ -21,7 +21,7 @@ You need a Seeed XIAO ESP32-C5, a USB-C **data** cable and a Raspberry Pi runnin
    ```bash
    cp ~/heimdallr/ragnar/heimdallr-nodes.patch ~/
    cd /home/ragnar/Ragnar
-   git apply --check ~/heimdallr-nodes.patch   # must print nothing
+   git apply --check ~/heimdallr-nodes.patch   # no error: lines
    git apply ~/heimdallr-nodes.patch
    sudo systemctl restart ragnar
    ```
@@ -29,7 +29,7 @@ You need a Seeed XIAO ESP32-C5, a USB-C **data** cable and a Raspberry Pi runnin
 
 If you have the AI integration set up in Ragnar, or plan to, read [Heimdallr - AI Insights Integration](#heimdallr---ai-insights-integration) first.
 
-If `git apply --check` complains, your Ragnar has moved past the version the patch was made for: leave the patch off (the bridge still sends findings to Watchtower) and see [ragnar/README.md](ragnar/README.md). Each part's README has the details; [docs/TESTING.md](docs/TESTING.md) walks through checking that everything works.
+On a freshly installed Ragnar, `git apply --check` may print `warning: … has type 100755, expected 100644` for `web/index_modern.html` and `web/scripts/ragnar_modern.js`. That's harmless: Ragnar's installer marks every file executable. Apply the patch anyway; only `error:` lines mean it doesn't fit. If it prints errors, your Ragnar has moved past the version the patch was made for: leave the patch off (the bridge still sends findings to Watchtower) and see [ragnar/README.md](ragnar/README.md). Each part's README has the details; [docs/TESTING.md](docs/TESTING.md) walks through checking that everything works.
 
 Once it's running, read [Understanding what Heimdallr shows](docs/UNDERSTANDING.md): your access points broadcast networks you never set up, and restarts cause short-lived alarms. It explains what's normal and what deserves a closer look.
 

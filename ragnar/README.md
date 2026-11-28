@@ -52,10 +52,12 @@ On the Pi (PuTTY):
 
 ```bash
 cd /home/ragnar/Ragnar
-git apply --check ~/heimdallr-nodes.patch       # should print nothing
+git apply --check ~/heimdallr-nodes.patch       # no error: lines
 git apply ~/heimdallr-nodes.patch
 sudo systemctl restart ragnar
 ```
+
+On a freshly installed Ragnar, `git apply --check` may print `warning: … has type 100755, expected 100644` for `web/index_modern.html` and `web/scripts/ragnar_modern.js`. That's harmless: Ragnar's installer marks every file executable. Apply the patch anyway; only `error:` lines mean it doesn't fit.
 
 `git status` isn't a useful check on a running Ragnar: it always lists Ragnar's own runtime files (`config/actions.json`, `web/screen.png`, the `data/` folders), which the patch never touches. `git apply --check` is what matters.
 
@@ -86,7 +88,7 @@ Then on the Pi:
 ```bash
 cd /home/ragnar/Ragnar
 git apply -R ~/heimdallr-nodes.patch            # undo the old version
-git apply --check ~/heimdallr-nodes-new.patch   # should print nothing
+git apply --check ~/heimdallr-nodes-new.patch   # no error: lines
 git apply ~/heimdallr-nodes-new.patch
 mv ~/heimdallr-nodes-new.patch ~/heimdallr-nodes.patch
 sudo systemctl restart ragnar
@@ -137,7 +139,7 @@ git apply -R ~/heimdallr-nodes.patch            # 1. undo
 
 ```bash
 git log --oneline -1                            # 3. the version you're now on
-git apply --check ~/heimdallr-nodes.patch       # 4. must print nothing
+git apply --check ~/heimdallr-nodes.patch       # 4. no error: lines
 git apply ~/heimdallr-nodes.patch
 sudo systemctl restart ragnar
 ```
