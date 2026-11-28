@@ -4,7 +4,7 @@
 
 It modifies Ragnar's own source, so it is under **Ragnar's licence**, not this repository's MIT licence, and it is an unofficial proposal, not official Ragnar. See [NOTICE.md](NOTICE.md).
 
-**Made against:** Ragnar `313ee7e` (main, 2026-11-27, "Merge pull request #1114 … zram-swap-everywhere"), and it also applies unchanged to `6d60234`. It needs Ragnar's 3-minute AI timeout (from `9675d5c`), so it doesn't target older Ragnar; patch 0.6.0 for `b983b12` is in this repository's history (commit `26d8cb8`). On a newer Ragnar, `git apply --check` tells you whether it still fits.
+**Made against:** Ragnar `313ee7e` (main, 2026-11-27, "Merge pull request #1114 … zram-swap-everywhere"), and it also applies unchanged to `6d60234`. It needs Ragnar's 3-minute AI timeout (from `9675d5c`), so it doesn't target older Ragnar; patch 0.6.0 for `b983b12` is in this repository's history (commit `26d8cb8`). Tested on hardware with Ragnar `e8ff478` (2026-11-28); CI checks it against Ragnar's newest `main` daily (see Compatibility in the [main README](../README.md#compatibility)). On a newer Ragnar, `git apply --check` tells you whether it still fits.
 
 ## What it changes
 

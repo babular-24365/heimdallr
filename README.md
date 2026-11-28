@@ -8,6 +8,14 @@ Heimdallr only listens. Use it on networks you own or are authorized to monitor.
 
 You need a Seeed XIAO ESP32-C5, a USB-C **data** cable and a Raspberry Pi running Ragnar.
 
+### Compatibility
+
+| | |
+|---|---|
+| Current versions | Firmware 0.4.0 · bridge 0.8.0 · Ragnar patch 0.10.0 |
+| Tested on hardware | Ragnar `e8ff478` (2026-11-28) on a Raspberry Pi 5 (8 GB) and a Raspberry Pi 4 (4 GB, clean install), each with a XIAO ESP32-C5 |
+| Checked daily | [![Ragnar compatibility](https://github.com/babular-24365/heimdallr/actions/workflows/ragnar-compat.yml/badge.svg)](https://github.com/babular-24365/heimdallr/actions/workflows/ragnar-compat.yml) Every day CI applies the patch to Ragnar's newest `main` and runs the tests; the run names the Ragnar commit it checked. Green: the patch fits the newest Ragnar. Red: hold off updating Ragnar until the patch is updated. |
+
 1. **Flash the sensor.** Open the [web flasher](https://babular-24365.github.io/heimdallr/flasher/) in Chrome or Edge, click **Install Heimdallr** and pick the XIAO's port. (Or build with ESP-IDF: see [Building the firmware](#building-the-firmware).)
 2. **Plug the XIAO into the Pi** and get this repository onto it:
    ```bash
