@@ -18,5 +18,5 @@ __pycache__/
 *.pcapng
 *.jsonl
 
-# Web flasher image: built by tools/build-flasher.ps1, published with the site
-flasher/firmware/*.bin
+# Web flasher images (flasher/firmware/*.bin) ARE committed: GitHub Pages serves
+# them to the flasher. Rebuild with tools/build-flasher.ps1 on each firmware release.

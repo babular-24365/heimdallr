@@ -37,7 +37,7 @@ restart causes, so you can tell them apart from real problems.
 ## 1. Flash the sensor (10 min)
 
 1. Plug the XIAO into your computer.
-2. Open the Heimdallr web flasher in Chrome or Edge, click **Install Heimdallr**,
+2. Open the [Heimdallr web flasher](https://babular-24365.github.io/heimdallr/flasher/) in Chrome or Edge, click **Install Heimdallr**,
    pick the XIAO's port, then **Install**. Leave **Erase everything first**
    unticked unless the board ran other firmware. When it says **Install
    complete**, click **Done**; if the LED isn't pulsing within a few seconds,

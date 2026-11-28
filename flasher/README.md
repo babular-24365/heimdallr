@@ -20,8 +20,8 @@ the whole board is erased first.
 |---|---|
 | `index.html` | The page |
 | `manifest.json` | What to flash: the version, the chip, the three parts with their offsets, and the merged image's name |
-| `firmware/heimdallr-<version>-{bootloader,partitions,app}.bin` | The three parts the page writes (offsets from the build's `flash_args`: 0x2000, 0x8000, 0x10000). Built, not committed. |
-| `firmware/heimdallr-<version>.bin` | All three merged into one image for offset 0, for `esptool` on the command line. Built, not committed. |
+| `firmware/heimdallr-<version>-{bootloader,partitions,app}.bin` | The three parts the page writes (offsets from the build's `flash_args`: 0x2000, 0x8000, 0x10000). Committed, so GitHub Pages can serve them. |
+| `firmware/heimdallr-<version>.bin` | All three merged into one image for offset 0, for `esptool` on the command line. Committed. |
 
 ## Build the image
 
@@ -48,9 +48,10 @@ Then open <http://localhost:8766> in Chrome or Edge.
 
 ## Publish
 
-Any HTTPS static host works, for example GitHub Pages serving this folder.
-Publish the built `firmware/*.bin` with the page; the manifest's paths are
-relative to it. The page loads esptool-js from jsDelivr, pinned to 0.7.1.
+Hosted on GitHub Pages from `main`: <https://babular-24365.github.io/heimdallr/flasher/>.
+Any HTTPS static host works; publish `firmware/*.bin` with the page, since the
+manifest's paths are relative to it. On a firmware release, rebuild, delete the
+previous version's `.bin` files and commit the new ones with the manifest. The page loads esptool-js from jsDelivr, pinned to 0.7.1.
 
 ## Status
 

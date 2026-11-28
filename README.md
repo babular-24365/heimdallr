@@ -8,7 +8,7 @@ Heimdallr only listens. Use it on networks you own or are authorized to monitor.
 
 You need a Seeed XIAO ESP32-C5, a USB-C **data** cable and a Raspberry Pi running Ragnar.
 
-1. **Flash the sensor.** Open the [web flasher](flasher/) in Chrome or Edge, click **Install Heimdallr** and pick the XIAO's port. (Until it's hosted, run it locally as in [flasher/README.md](flasher/README.md), or build with ESP-IDF: see [Building the firmware](#building-the-firmware).)
+1. **Flash the sensor.** Open the [web flasher](https://babular-24365.github.io/heimdallr/flasher/) in Chrome or Edge, click **Install Heimdallr** and pick the XIAO's port. (Or build with ESP-IDF: see [Building the firmware](#building-the-firmware).)
 2. **Plug the XIAO into the Pi** and get this repository onto it:
    ```bash
    git clone https://github.com/babular-24365/heimdallr.git ~/heimdallr
