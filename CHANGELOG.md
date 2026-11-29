@@ -9,6 +9,17 @@ Bridge versions before 0.5.0 are reconstructed from the history: the bridge
 itself reported `0.1.0` until 0.5.0, so a report saying `0.1.0` means "older
 than 0.5.0". Ragnar patches before 0.5.0 show as "applied (before 0.5.0)".
 
+## Bridge 0.8.2, Ragnar patch 0.11.0 (2026-11-29)
+
+- **Clear** on Findings: hides the findings listed now from the list, the
+  Findings tile and the Dashboard's Wi-Fi sensor section, like Watchtower's
+  Clear. "show cleared" brings them back, greyed out, and the Dashboard block
+  says how many were cleared, so a cleared list never looks like a quiet day.
+  Nothing is deleted: the findings file, Watchtower, Explain and the timeline
+  keep everything, and new findings appear as usual.
+- The bridge accepts the new `findings_cleared_at` setting without logging an
+  "unknown config key" warning. An older bridge works too, with that warning.
+
 ## Bridge 0.8.1 (2026-11-29)
 
 - The evil-twin finding said to trust a new AP "in Heimdallr settings"; Trust

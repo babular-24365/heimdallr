@@ -118,6 +118,7 @@ Example findings (made-up addresses):
 | `own_ssids` | `[]` | Your networks, for evil-twin alerts and "Your networks only" |
 | `fresh_request` | `null` | Written by **Start fresh**: `{"at"}`. Carried out once (the bridge remembers `at` in the trust file): forgets APs, PMF readiness, the timeline and learned trust, and reopens the 15-minute learning window. |
 | `forget_request` | `null` | Written by **Forget old radios**: `{"older_than_s", "at"}`. Radios not heard for `older_than_s` before `at` are forgotten (at least 10 minutes). |
+| `findings_cleared_at` | `null` | Written by **Clear** on Findings: the time (Unix seconds). Display only: Ragnar hides findings up to it; the bridge keeps it and doesn't use it. |
 | `trusted_bssids`, `distrusted_bssids` | `[]` | Radios you marked as yours or not yours |
 | `focus_own_channels` | `false` | Listen only on your networks' channels |
 | `trust_file` | `/var/lib/heimdallr/trusted.json` | Your radios, as learned by the bridge |

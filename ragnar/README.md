@@ -12,7 +12,7 @@ It modifies Ragnar's own source, so it is under **Ragnar's licence**, not this r
 |---|---|
 | `heimdallr_view.py` (new) | Reads the files the Heimdallr bridge already writes: `/var/lib/heimdallr/status.json`, `aps.json`, `clients.json`, `trusted.json`, `timeline.json`, and the last findings in `/var/log/ragnar/heimdallr.jsonl`. Works out PMF readiness per device and network. Its only write is the bridge config, from the Settings section. Costs nothing when Heimdallr isn't installed. |
 | `watchtower.py` | Adds Heimdallr to Watchtower's known sources, so its findings are labelled "Heimdallr (2.4/5 GHz deauth sensor)" like the CYD's. |
-| `webapp_modern.py` | Routes behind Ragnar's normal login: `GET /api/heimdallr/nodes` and `GET /api/heimdallr/timeline?mac=` (read-only); `POST /api/heimdallr/settings`, which validates and saves the Settings section, device names (`known`) and one-time Forget old radios requests (`forget_request`) into `/etc/ragnar/heimdallr.json`, keeping any other keys (the bridge applies it within a few seconds); `POST /api/ai/heimdallr-explain`, which sends one finding's or one device's evidence to Ragnar's AI; and `POST /api/ai/heimdallr-pmf-plan`, which asks it for a plan to require PMF on one network. `_build_ai_posture()` and `/api/ai/wifidef-analyze` add a compact Heimdallr block (`heimdallr_view.posture_summary()`) to the Dashboard's AI posture data. Also two read-only chat tools in the route table (`get_heimdallr`, `get_heimdallr_device`). |
+| `webapp_modern.py` | Routes behind Ragnar's normal login: `GET /api/heimdallr/nodes` and `GET /api/heimdallr/timeline?mac=` (read-only); `POST /api/heimdallr/settings`, which validates and saves the Settings section, device names (`known`) one-time Forget old radios and Start fresh requests (`forget_request`, `fresh_request`) and the Findings Clear time (`findings_cleared_at`) into `/etc/ragnar/heimdallr.json`, keeping any other keys (the bridge applies it within a few seconds); `POST /api/ai/heimdallr-explain`, which sends one finding's or one device's evidence to Ragnar's AI; and `POST /api/ai/heimdallr-pmf-plan`, which asks it for a plan to require PMF on one network. `_build_ai_posture()` and `/api/ai/wifidef-analyze` add a compact Heimdallr block (`heimdallr_view.posture_summary()`) to the Dashboard's AI posture data. Also two read-only chat tools in the route table (`get_heimdallr`, `get_heimdallr_device`). |
 | `ai_service.py` | `analyze_heimdallr()` explains a finding or a device's history and `analyze_pmf_plan()` writes a PMF rollout plan for one network, under Readiness and Blockers sections Heimdallr writes itself; `analyze_security_posture()` (the Dashboard's *Passive Monitoring & Wi-Fi Defense* card) gains a **Wi-Fi sensor** section when a Heimdallr block is present, and is unchanged otherwise; `analyze_wifi_defense()` (Analyze with AI on the Wi-Fi Defense page) gains a **Heimdallr sensor** section the same way; written like Ragnar's other analyses (cached, same language setting, works with OpenAI or a self-hosted model). Heimdallr's calls use Ragnar's own AI timeout (3 minutes, one retry), long enough for a self-hosted model busy with Ragnar's other AI requests. |
 | `ai_chat.py` | The two chat tools and their result shaping, sized for small local models. MAC addresses are shortened to their last three bytes. |
 | `docs/heimdallr.md` (new) | What Heimdallr is, its sections and findings, so the chat's documentation search can answer questions about it. |
@@ -26,9 +26,9 @@ The tab has two boxes:
    - bubble buttons for **Findings**, **Access Points**, **PMF Readiness**, **Timeline** and **Settings**, with count badges (red for devices at risk or untrusted radios)
    - the description
    - each node's status: status dot, name, port, firmware, last heard, and tiles for management frames and deauths ("since" the sensor started), APs, findings in the last 24 hours, channel and alert profile
-   - a version line: `Heimdallr: tab 0.10.0 · bridge 0.8.1 · firmware 0.4.0` ("not reported" when the bridge or sensor hasn't said)
+   - a version line: `Heimdallr: tab 0.11.0 · bridge 0.8.2 · firmware 0.4.0` ("not reported" when the bridge or sensor hasn't said)
 2. **The selected section:**
-   - **Findings:** recent findings with severity, each with an **Explain** button when Ragnar's AI is on.
+   - **Findings:** recent findings with severity, each with an **Explain** button when Ragnar's AI is on. **Clear** hides the ones listed now (from the list, the Findings tile and the Dashboard block, which says how many were cleared); "show cleared" brings them back. It only records the time in `findings_cleared_at`: the findings file, Watchtower and Explain keep everything.
    - **Access Points:** the learned AP list with a filter (network, band, channel, security, PMF, signal, BSSID).
    - **PMF Readiness:** devices seen joining, by network, with tiles for ready / would lose Wi-Fi / unknown / open, an "at risk only" filter, and **Plan with AI** for the picked network.
    - Unnamed devices (in PMF Readiness and Timeline) get an ⓘ hint on identifying them, and a **Name** button for devices Ragnar hasn't found; the name is saved in Heimdallr's config and shows at once. A name from Ragnar's Asset Inventory takes over once Ragnar finds the device.
@@ -62,7 +62,7 @@ To confirm the changed files hold only this patch:
 git diff --stat web/index_modern.html web/scripts/ragnar_modern.js webapp_modern.py watchtower.py ai_service.py ai_chat.py
 ```
 
-Expect about 164, 13 and 139 changed lines, 251 in `ai_service.py`, 91 in `ai_chat.py` and 5 in `watchtower.py`. Much larger numbers mean the files had other local edits.
+Expect about 167, 13 and 139 changed lines, 251 in `ai_service.py`, 91 in `ai_chat.py` and 5 in `watchtower.py`. Much larger numbers mean the files had other local edits.
 
 If `git apply` says "Permission denied", put `sudo` in front of it.
 

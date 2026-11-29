@@ -134,6 +134,7 @@ Only after 4.2 passed.
 | 5.1 Within about a minute, a **high** finding "Unknown AP broadcasting your network '...'" | It says the security differs, e.g. "open, no PMF (yours: wpa2, PMF optional)" |
 | 5.2 The same finding in Watchtower and on the Dashboard | High findings reach both |
 | 5.3 Access Points (your networks only) lists the phone first, as **untrusted** | The Settings badge shows 1 |
+| 5.4 After the phone's hotspot is off: **Clear** on Recent findings, confirm | The list says "Cleared …: N older findings hidden", the Findings tile shows 0, **show cleared** brings them back greyed out, and Watchtower still lists them |
 
 The phone stays listed as untrusted until it hasn't been heard for 30 days;
 that's expected.

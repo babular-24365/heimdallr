@@ -121,9 +121,14 @@ access point restarted near the finding.
 | Tool | Where | What it does | Use it when |
 |---|---|---|---|
 | **Last heard** | Access Points | When each radio was last reported. The sensor re-reports radios it still hears at least every 10 minutes, so anything older than about 15 minutes has gone quiet. | Checking whether a network is still on air |
+| **Clear** | Findings | Hides the findings listed now from the list, the Findings tile and the Dashboard's Wi-Fi sensor section, which says how many were cleared. **show cleared** brings them back. Nothing is deleted: Watchtower, Explain and the timeline keep them. | You've dealt with what's listed and want new findings to stand out |
 | **Forget old radios** | Access Points | Removes radios not heard for 15 minutes, an hour or a day. Learned trust, settings and names stay. | You switched networks off and want them out of the list |
 | **Start fresh** | Settings | Forgets the learned access points, PMF readiness, the timeline and which radios were learned as yours, then learns your networks' radios again for 15 minutes. Settings, Trust / Untrust choices and device names stay. | After re-provisioning or replacing access points (their radios can come back with new addresses, which raise evil-twin alerts every hour until trusted), other big changes to your network, or to start over |
 | *(automatic)* | | Radios not heard for 30 days are forgotten | |
+
+**Clearing can't silence a problem that's still going on:** a radio still
+impersonating your network raises a new finding within the hour, and a new
+finding shows as usual.
 
 **Radios that are still on air always come back**, within about 10 minutes.
 Forgetting them doesn't stop them broadcasting; if one keeps returning, it's

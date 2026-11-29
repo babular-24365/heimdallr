@@ -435,10 +435,10 @@ index 54018f2..dd9b9f3 100755
      # ===================================================================
 diff --git a/docs/heimdallr.md b/docs/heimdallr.md
 new file mode 100644
-index 0000000..2ed261a
+index 0000000..60b4c36
 --- /dev/null
 +++ b/docs/heimdallr.md
-@@ -0,0 +1,112 @@
+@@ -0,0 +1,115 @@
 +# Heimdallr — passive 2.4/5 GHz deauth sensor
 +
 +Heimdallr is a **passive Wi-Fi sensor**: a Seeed XIAO ESP32-C5 cabled to the Pi
@@ -452,7 +452,10 @@ index 0000000..2ed261a
 +It appears under **Mesh → Heimdallr Nodes**, with these sections:
 +
 +- **Findings** — the latest findings, also in Watchtower. Each has an
-+  **Explain** button when Ragnar's AI is on.
++  **Explain** button when Ragnar's AI is on. **Clear** hides the ones listed
++  now, for example once they're dealt with, from the list, the Findings tile
++  and the Dashboard; "show cleared" brings them back, and new findings appear
++  as usual. Watchtower has its own Clear.
 +- **Access Points** — every AP radio heard. "Your networks only" hides the
 +  neighbours; the **Yours?** column shows which radios are trusted, with
 +  Trust / Untrust buttons, and hints when an untrusted or hidden radio looks
@@ -553,10 +556,10 @@ index 0000000..2ed261a
 +three bytes before they reach the AI.
 diff --git a/heimdallr_view.py b/heimdallr_view.py
 new file mode 100644
-index 0000000..a3e451d
+index 0000000..878011d
 --- /dev/null
 +++ b/heimdallr_view.py
-@@ -0,0 +1,1236 @@
+@@ -0,0 +1,1271 @@
 +#!/usr/bin/env python3
 +"""heimdallr_view.py — read-only view of Heimdallr sensor nodes for the Mesh tab.
 +
@@ -585,7 +588,7 @@ index 0000000..a3e451d
 +import time
 +
 +# Version of this Heimdallr patch to Ragnar (heimdallr_bridge --report reads it).
-+VERSION = '0.10.0'
++VERSION = '0.11.0'
 +
 +STATUS_PATH = '/var/lib/heimdallr/status.json'
 +APS_PATH = '/var/lib/heimdallr/aps.json'
@@ -739,7 +742,20 @@ index 0000000..a3e451d
 +        'profile': alerts.get('profile') if alerts.get('profile') in PROFILES else 'alert',
 +        'watch': lst(alerts.get('watch')),
 +        'ignore': lst(alerts.get('ignore')),
++        'findings_cleared_at': _cleared_at(cfg),
 +    }
++
++
++def _cleared_at(cfg):
++    """When Findings were last cleared (the tab's Clear), or None. Findings at
++    or before it are hidden from the list, the tile and the Dashboard block;
++    the findings file itself is never changed (Watchtower tails it)."""
++    v = cfg.get('findings_cleared_at') if isinstance(cfg, dict) else None
++    return v if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0 else None
++
++
++def _after_clear(f, cleared):
++    return cleared is None or (isinstance(f.get('ts'), (int, float)) and f['ts'] > cleared)
 +
 +
 +def _trust_state(bssid, ssid, settings, learned):
@@ -871,6 +887,15 @@ index 0000000..a3e451d
 +        if payload['profile'] not in PROFILES:
 +            raise ValueError('profile must be one of: %s' % ', '.join(PROFILES))
 +        alerts['profile'] = payload['profile']
++    if 'clear_findings' in payload:
++        # "Clear" on Findings: hide what's there now; new findings show as usual.
++        # false undoes it. Display only: the findings file is left as it is.
++        if payload['clear_findings'] is True:
++            cfg['findings_cleared_at'] = round(time.time(), 3)
++        elif payload['clear_findings'] is False:
++            cfg.pop('findings_cleared_at', None)
++        else:
++            raise ValueError('clear_findings must be true or false')
 +    if payload.get('fresh') is True:
 +        # "Start fresh": one request the bridge carries out once (it remembers `at`).
 +        cfg['fresh_request'] = {'at': round(time.time())}
@@ -1474,6 +1499,11 @@ index 0000000..a3e451d
 +    day = [f for f in _tail_jsonl(FINDINGS_PATH, 5000, 1024 * 1024)
 +           if isinstance(f.get('ts'), (int, float)) and f['ts'] >= now - 86400
 +           and f.get('detector') != 'heimdallr_test']
++    # Findings the user cleared as dealt with stay out of the Dashboard, but it
++    # says so: a hidden finding should never look like a quiet day.
++    cleared = settings['findings_cleared_at']
++    n_cleared = sum(1 for f in day if not _after_clear(f, cleared))
++    day = [f for f in day if _after_clear(f, cleared)]
 +    by_detector, by_sev = {}, {}
 +    for f in day:
 +        by_detector[f.get('detector') or '?'] = by_detector.get(f.get('detector') or '?', 0) + 1
@@ -1532,6 +1562,9 @@ index 0000000..a3e451d
 +                  ('focused on your channels' if status.get('focus_channels') else 'hopping all channels') +
 +                  ', alert profile ' + str(node.get('profile') or settings['profile']),
 +        'findings_last_24h': len(day),
++        **({'findings_cleared': '%d earlier finding(s) were cleared by the user at %s as dealt with and are not '
++                                'counted here.' % (n_cleared, time.strftime('%H:%M', time.localtime(cleared)))}
++           if n_cleared else {}),
 +        'by_severity': by_sev,
 +        'by_detector': by_detector,
 +        'top_findings': top_findings,
@@ -1752,12 +1785,17 @@ index 0000000..a3e451d
 +    # The node's own findings counter restarts with the bridge; count the saved
 +    # findings of the last 24 hours instead, so the tile matches the list.
 +    day_ago = now - 24 * 3600
++    # After a Clear, the tile counts only what came since.
++    cleared = settings['findings_cleared_at']
 +    findings_24h = sum(1 for f in _tail_jsonl(FINDINGS_PATH, 5000, 1024 * 1024)
-+                       if isinstance(f.get('ts'), (int, float)) and f['ts'] >= day_ago)
++                       if isinstance(f.get('ts'), (int, float)) and f['ts'] >= day_ago
++                       and _after_clear(f, cleared))
 +    for n in nodes:
 +        n['counts']['findings_24h'] = findings_24h
 +    for f in _tail_jsonl(FINDINGS_PATH, MAX_FINDINGS):
-+        findings.append({k: f.get(k) for k in ('ts', 'severity', 'detector', 'summary', 'src', 'target', 'ch')})
++        row = {k: f.get(k) for k in ('ts', 'severity', 'detector', 'summary', 'src', 'target', 'ch')}
++        row['cleared'] = not _after_clear(f, cleared)     # shown only with "show cleared"
++        findings.append(row)
 +
 +    raw_clients = _read_json(CLIENTS_PATH)
 +    clients, networks = _pmf_report(raw_clients if isinstance(raw_clients, dict) else {},
@@ -1810,7 +1848,7 @@ index 7b1553c..9c83376 100755
  
  # Directories globbed for `*.jsonl`; the basename becomes the source name. This is
 diff --git a/web/index_modern.html b/web/index_modern.html
-index dd7ea11..b731487 100644
+index dd7ea11..6d23e42 100644
 --- a/web/index_modern.html
 +++ b/web/index_modern.html
 @@ -4441,6 +4441,7 @@
@@ -1821,7 +1859,7 @@ index dd7ea11..b731487 100644
                  </div>
              </div>
  
-@@ -4819,6 +4820,169 @@
+@@ -4819,6 +4820,172 @@
                  </div>
              </div><!-- /mesh-view-cyd -->
  
@@ -1861,7 +1899,10 @@ index dd7ea11..b731487 100644
 +                    </div>
 +
 +                    <div id="heimdallr-pane-findings">
-+                        <h4 class="font-semibold mb-2">Recent findings <span class="text-xs text-gray-500 font-normal">— also in Watchtower</span></h4>
++                        <div class="flex items-center justify-between gap-2 mb-2">
++                            <h4 class="font-semibold">Recent findings <span class="text-xs text-gray-500 font-normal">— also in Watchtower</span></h4>
++                            <button id="heimdallr-findings-clear" onclick="heimdallrClearFindings(this)" class="bg-slate-700 hover:bg-slate-600 disabled:opacity-40 text-gray-200 px-3 py-1 rounded text-xs" title="Hide the findings shown now, for example once they're dealt with. New findings appear as usual, and 'show cleared' brings these back. Watchtower has its own Clear.">Clear</button>
++                        </div>
 +                        <div id="heimdallr-findings" class="bg-slate-800/40 border border-slate-700 rounded-lg divide-y divide-slate-700/50"><p class="text-gray-500 text-sm p-4">None yet.</p></div>
 +                    </div>
 +
@@ -1986,17 +2027,17 @@ index dd7ea11..b731487 100644
 +                    </div>
 +                </div>
 +            </div><!-- /mesh-view-heimdallr -->
-+            <script src="/web/scripts/heimdallr.js?v=0.10.0" defer></script>
++            <script src="/web/scripts/heimdallr.js?v=0.11.0" defer></script>
 +
              <!-- File Transfer view -->
              <div id="mesh-view-transfer" class="hidden">
                  <div class="glass rounded-xl p-6">
 diff --git a/web/scripts/heimdallr.js b/web/scripts/heimdallr.js
 new file mode 100644
-index 0000000..6c66e0c
+index 0000000..360579d
 --- /dev/null
 +++ b/web/scripts/heimdallr.js
-@@ -0,0 +1,612 @@
+@@ -0,0 +1,648 @@
 +// Heimdallr Nodes tab (Ragnar Mesh → Heimdallr Nodes): passive 2.4/5 GHz deauth
 +// sensors on USB, read through the Heimdallr bridge's files by heimdallr_view.py.
 +// Kept in its own file, like skyview.js, so Ragnar's own script and its cache
@@ -2010,6 +2051,7 @@ index 0000000..6c66e0c
 +let _heimdallrData = null;
 +let _heimdallrAps = [];
 +let _heimdallrPane = 'findings';
++let _heimdallrShowCleared = false;        // Findings: show the ones hidden by Clear
 +try { _heimdallrPane = localStorage.getItem('heimdallrPane') || 'findings'; } catch (e) { /* storage off */ }
 +
 +function _heimdallrStartPolling() {
@@ -2124,7 +2166,7 @@ index 0000000..6c66e0c
 +        box.insertAdjacentHTML('beforeend', _heimdallrVersions(_heimdallrData));
 +        _heimdallrAps = _heimdallrData.aps || [];
 +        const atRisk = (_heimdallrData.pmf_networks || []).reduce((s, n) => s + (n.at_risk || 0), 0);
-+        _heimdallrBadge('heimdallr-badge-findings', (_heimdallrData.findings || []).length);
++        _heimdallrBadge('heimdallr-badge-findings', (_heimdallrData.findings || []).filter(f => !f.cleared).length);
 +        _heimdallrBadge('heimdallr-badge-aps', _heimdallrData.aps_total || 0);
 +        _heimdallrBadge('heimdallr-badge-pmf', atRisk);
 +        _heimdallrBadge('heimdallr-badge-settings', (_heimdallrData.own || {}).untrusted || 0);
@@ -2146,10 +2188,25 @@ index 0000000..6c66e0c
 +    }
 +}
 +
-+function _renderHeimdallrFindings(list) {
++function _renderHeimdallrFindings(all) {
 +    const box = document.getElementById('heimdallr-findings');
 +    if (!box) return;
-+    if (!list.length) { box.innerHTML = '<p class="text-gray-500 text-sm p-4">None yet.</p>'; return; }
++    const fresh = all.filter(f => !f.cleared);
++    const nCleared = all.length - fresh.length;
++    const clearBtn = document.getElementById('heimdallr-findings-clear');
++    if (clearBtn) clearBtn.disabled = !fresh.length;
++    const at = ((_heimdallrData || {}).settings || {}).findings_cleared_at;
++    const atText = at ? new Date(at * 1000).toLocaleString() : '';
++    // A note whenever Clear has hidden something, so a quiet list is never mistaken for a quiet day.
++    const note = nCleared
++        ? `<div class="flex items-center gap-2 p-2 text-xs text-gray-500">Cleared ${escapeHtml(atText)}: ${nCleared} older finding${nCleared === 1 ? '' : 's'} hidden ·
++               <button onclick="heimdallrToggleCleared()" class="text-sky-400 hover:text-sky-300 underline">${_heimdallrShowCleared ? 'hide cleared' : 'show cleared'}</button></div>`
++        : '';
++    const list = _heimdallrShowCleared ? all : fresh;
++    if (!list.length) {
++        box.innerHTML = note + `<p class="text-gray-500 text-sm p-4">${nCleared ? 'Nothing new since you cleared.' : 'None yet.'}</p>`;
++        return;
++    }
 +    const sevCls = { critical: 'bg-red-600', high: 'bg-red-500', medium: 'bg-amber-500', low: 'bg-sky-600', info: 'bg-slate-600' };
 +    box.innerHTML = list.map(f => {
 +        const when = f.ts ? new Date(f.ts * 1000).toLocaleString() : '';
@@ -2157,15 +2214,35 @@ index 0000000..6c66e0c
 +        const explain = (_heimdallrData || {}).ai_enabled && f.ts && f.detector
 +            ? `<button data-ts="${escapeAttr(f.ts)}" data-detector="${escapeAttr(f.detector)}" onclick="heimdallrExplain({kind:'finding', ts:Number(this.dataset.ts), detector:this.dataset.detector}, this)" class="ml-auto flex-shrink-0 text-xs text-purple-300 hover:text-white border border-purple-500/40 hover:bg-purple-600 rounded px-2 py-0.5" title="Ask Ragnar's AI what this finding means">Explain</button>`
 +            : '';
-+        return `<div class="flex items-start gap-3 p-3">
++        return `<div class="flex items-start gap-3 p-3${f.cleared ? ' opacity-50' : ''}">
 +            <span class="text-xs px-1.5 py-0.5 rounded ${sevCls[sev] || 'bg-slate-600'} text-white uppercase flex-shrink-0">${escapeHtml(sev)}</span>
 +            <div class="min-w-0">
 +                <div class="text-sm break-words">${escapeHtml(f.summary || '')}</div>
-+                <div class="text-xs text-gray-500">${escapeHtml(when)}${f.detector ? ' · ' + escapeHtml(f.detector) : ''}</div>
++                <div class="text-xs text-gray-500">${escapeHtml(when)}${f.detector ? ' · ' + escapeHtml(f.detector) : ''}${f.cleared ? ' · cleared' : ''}</div>
 +            </div>
 +            ${explain}
 +        </div>`;
 +    }).join('');
++    box.insertAdjacentHTML('afterbegin', note);
++}
++
++function heimdallrToggleCleared() {
++    _heimdallrShowCleared = !_heimdallrShowCleared;
++    _renderHeimdallrFindings((_heimdallrData || {}).findings || []);
++}
++
++// "Clear" on Findings: hides what's listed now (display only; the findings file,
++// Watchtower and Explain keep everything). New findings appear as usual.
++function heimdallrClearFindings(btn) {
++    if (!window.confirm("Clear the findings shown here?\n\nThey're hidden from this list, the Findings tile and the Dashboard's Wi-Fi sensor section; 'show cleared' brings them back. New findings appear as usual, and a problem that's still going on raises a new one.\n\nWatchtower's alerts aren't touched: it has its own Clear.")) return;
++    if (btn) btn.disabled = true;
++    postAPI('/api/heimdallr/settings', { clear_findings: true }).then(() => {
++        _heimdallrShowCleared = false;
++        loadHeimdallrNodes();
++    }).catch(err => {
++        if (btn) btn.disabled = false;
++        window.alert('Not cleared: ' + (err && err.message ? err.message : err));
++    });
 +}
 +
 +function heimdallrOwnOnlyChanged() {

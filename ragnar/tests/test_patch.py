@@ -185,6 +185,42 @@ class PatchTest(unittest.TestCase):
         self.assertIn("last_seen", v.snapshot(self.now)["aps"][0], "for the Last heard column")
 
 
+    def test_clear_findings_hides_without_losing_them(self):
+        before = Path(v.FINDINGS_PATH).read_text(encoding="utf-8")
+        cfg = json.loads(Path(v.CONFIG_PATH).read_text(encoding="utf-8"))
+        cfg["findings_cleared_at"] = self.twin["ts"]                  # both findings are at or before it
+        self.write(v.CONFIG_PATH, cfg)
+        s = v.snapshot(self.now)
+        self.assertEqual(s["nodes"][0]["counts"]["findings_24h"], 0, "the tile counts from the Clear")
+        self.assertEqual([f["cleared"] for f in s["findings"]], [True, True], "still listed, for 'show cleared'")
+        self.assertEqual(s["settings"]["findings_cleared_at"], self.twin["ts"])
+        h = v.posture_summary(self.now)
+        self.assertEqual(h["findings_last_24h"], 0)
+        self.assertIn("2 earlier finding(s) were cleared by the user", h["findings_cleared"],
+                      "the Dashboard says findings were cleared, so it never looks like a quiet day")
+        # A new finding after the Clear counts again.
+        later = dict(self.twin, ts=self.twin["ts"] + 60)
+        with open(v.FINDINGS_PATH, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(later) + "\n")
+        s = v.snapshot(self.now)
+        self.assertEqual(s["nodes"][0]["counts"]["findings_24h"], 1)
+        self.assertEqual([f["cleared"] for f in s["findings"]], [False, True, True], "newest first")
+        # Explain still sees cleared findings; the file is only ever appended to.
+        self.assertTrue(v.ai_context("finding", ts=self.flood["ts"], detector="deauth_flood", now=self.now))
+        self.assertTrue(Path(v.FINDINGS_PATH).read_text(encoding="utf-8").startswith(before))
+        # The button sets the time; false undoes it; anything else is refused.
+        v.update_settings({"clear_findings": True})
+        cfg = json.loads(Path(v.CONFIG_PATH).read_text(encoding="utf-8"))
+        self.assertLessEqual(abs(cfg["findings_cleared_at"] - time.time()), 5)
+        self.assertEqual(cfg["own_ssids"], ["Office WiFi"], "other settings are kept")
+        v.update_settings({"clear_findings": False})
+        self.assertNotIn("findings_cleared_at", json.loads(Path(v.CONFIG_PATH).read_text(encoding="utf-8")))
+        with self.assertRaises(ValueError):
+            v.update_settings({"clear_findings": "yes"})
+        self.assertNotIn("findings_cleared", v.posture_summary(self.now))
+        from heimdallr_bridge import service
+        self.assertIn("findings_cleared_at", service.DEFAULTS, "the bridge accepts it without a warning")
+
     def test_first_byte_variants_are_your_ap_too(self):
         self.assertTrue(v._likely_sibling("0a:11:22:33:44:55", "86:11:22:33:44:55"), "last five bytes equal, LA bit set")
         self.assertTrue(v._likely_sibling("0c:11:22:30:44:55", "0e:11:22:10:44:55"), "the fourth-byte pattern still matches")

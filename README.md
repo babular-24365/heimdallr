@@ -12,7 +12,7 @@ You need a Seeed XIAO ESP32-C5, a USB-C **data** cable and a Raspberry Pi runnin
 
 | | |
 |---|---|
-| Current versions | Firmware 0.4.0 · bridge 0.8.1 · Ragnar patch 0.10.0 |
+| Current versions | Firmware 0.4.0 · bridge 0.8.2 · Ragnar patch 0.11.0 |
 | Tested on hardware | Ragnar `3e1688f` (2026-11-29) on a Raspberry Pi 4 (4 GB, clean install) and `e8ff478` (2026-11-28) on a Raspberry Pi 5 (8 GB), each with a XIAO ESP32-C5 |
 | Checked daily | [![Ragnar compatibility](https://github.com/babular-24365/heimdallr/actions/workflows/ragnar-compat.yml/badge.svg)](https://github.com/babular-24365/heimdallr/actions/workflows/ragnar-compat.yml) Every day CI applies the patch to Ragnar's newest `main` and runs the tests; the run names the Ragnar commit it checked. Green: the patch fits the newest Ragnar. Red: hold off updating Ragnar until the patch is updated. |
 

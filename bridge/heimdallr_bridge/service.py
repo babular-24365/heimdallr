@@ -63,6 +63,7 @@ DEFAULTS = {
     "silence_s": 90,                                # reconnect if the node goes quiet this long
     "forget_request": None,                         # {"older_than_s", "at"}: the tab's "Forget old radios"
     "fresh_request": None,                          # {"at"}: the tab's "Start fresh"
+    "findings_cleared_at": None,                    # the tab's "Clear" on Findings (display only; the bridge doesn't use it)
 }
 
 

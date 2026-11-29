@@ -65,6 +65,13 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(cfg["port"], "/dev/ttyACM3")
         self.assertNotIn("bogus", cfg)
 
+    def test_findings_cleared_at_is_a_known_key(self):
+        p = self.root / "h.json"
+        p.write_text(json.dumps({"findings_cleared_at": 1764400000}))
+        with self.assertNoLogs("heimdallr", level="WARNING"):
+            cfg = service.load_config(str(p))
+        self.assertEqual(cfg["findings_cleared_at"], 1764400000)
+
     def test_frames_logged_and_findings_written(self):
         b = self.bridge()
         b.connected("/dev/ttyACM0", {"node": "c5-lobby", "ver": "0.1.0", "chip": "esp32c5"})
