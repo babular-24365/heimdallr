@@ -135,6 +135,8 @@ class BridgeOwnNetworksTest(unittest.TestCase):
         f = self.findings.items[-1]
         self.assertEqual((f["severity"], f["detector"], f["src"], f["target"]), ("high", "evil_twin", TWIN, "Office WiFi"))
         self.assertIn("open, PMF optional (yours: wpa2, PMF optional)", f["summary"])
+        self.assertIn("click Trust on it in Heimdallr Nodes > Access Points", f["summary"])   # not Settings
+        self.assertIn("If you can't account for it, treat it as an impersonator", f["summary"])
         b.handle(ap("0e:99:88:77:66:56", pmf=0))
         self.assertIn("wpa2, no PMF (yours: wpa2, PMF optional)", self.findings.items[-1]["summary"])
         b.handle(ap(MINE_B))

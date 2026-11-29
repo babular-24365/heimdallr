@@ -26,7 +26,7 @@ The tab has two boxes:
    - bubble buttons for **Findings**, **Access Points**, **PMF Readiness**, **Timeline** and **Settings**, with count badges (red for devices at risk or untrusted radios)
    - the description
    - each node's status: status dot, name, port, firmware, last heard, and tiles for management frames and deauths ("since" the sensor started), APs, findings in the last 24 hours, channel and alert profile
-   - a version line: `Heimdallr: tab 0.10.0 · bridge 0.8.0 · firmware 0.4.0` ("not reported" when the bridge or sensor hasn't said)
+   - a version line: `Heimdallr: tab 0.10.0 · bridge 0.8.1 · firmware 0.4.0` ("not reported" when the bridge or sensor hasn't said)
 2. **The selected section:**
    - **Findings:** recent findings with severity, each with an **Explain** button when Ragnar's AI is on.
    - **Access Points:** the learned AP list with a filter (network, band, channel, security, PMF, signal, BSSID).

@@ -295,4 +295,5 @@ def finding_text(kind: str, rec: dict, own: Optional[tuple] = None, like: str = 
     text = "Unknown AP broadcasting your network '%s': %s on %s, %s" % (ssid, bssid, where, profile_text(sec, pmf))
     if own and (own[0] != sec or (pmf is not None and own[1] is not None and own[1] != pmf)):
         text += " (yours: %s)" % profile_text(*own)
-    return text + ". If it's a new AP of yours, trust it in Heimdallr settings."
+    return text + (". If it's a new AP of yours, click Trust on it in Heimdallr Nodes > Access Points. "
+                   "If you can't account for it, treat it as an impersonator.")

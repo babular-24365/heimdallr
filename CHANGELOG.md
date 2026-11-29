@@ -9,6 +9,15 @@ Bridge versions before 0.5.0 are reconstructed from the history: the bridge
 itself reported `0.1.0` until 0.5.0, so a report saying `0.1.0` means "older
 than 0.5.0". Ragnar patches before 0.5.0 show as "applied (before 0.5.0)".
 
+## Bridge 0.8.1 (2026-11-29)
+
+- The evil-twin finding said to trust a new AP "in Heimdallr settings"; Trust
+  is in **Access Points**, so it now says where. It also says to treat a radio
+  you can't account for as an impersonator.
+- Docs: the README has a **Compatibility** section (tested versions and a daily
+  CI badge), and the patch steps explain the harmless "has type 100755"
+  warnings on a freshly installed Ragnar.
+
 ## Firmware 0.4.0, bridge 0.8.0, Ragnar patch 0.10.0 (2026-11-27)
 
 - **AP restarts:** the sensor reports when a radio stops beaconing (`gone`)

@@ -74,9 +74,10 @@ cd ~/heimdallr/bridge && sudo bash install.sh
 
 ## 3. Apply the Ragnar patch (10 min)
 
-The patch is made against Ragnar **`313ee7e`** (it also applies to `6d60234`) and checked daily against the newest Ragnar.
-If your Ragnar is newer and `git apply --check` complains, tell us your
-version and skip to 4 with what works.
+The patch is tested on Ragnar **`e8ff478`** and checked daily against the newest Ragnar
+(see [Compatibility](../README.md#compatibility)). If `git apply --check` prints
+`error:` lines, tell us your Ragnar version (`git log --oneline -1`) and skip to 4
+with what works.
 
 ```bash
 cp ~/heimdallr/ragnar/heimdallr-nodes.patch ~/
@@ -85,6 +86,17 @@ git apply --check ~/heimdallr-nodes.patch      # no error: lines
 git apply ~/heimdallr-nodes.patch
 sudo systemctl restart ragnar
 ```
+
+On a freshly installed Ragnar, `git apply --check` (and `git apply`) may print:
+
+```
+warning: web/index_modern.html has type 100755, expected 100644
+warning: web/scripts/ragnar_modern.js has type 100755, expected 100644
+```
+
+These are harmless: Ragnar's installer marks every file executable, and the
+patch expects them as plain files. Apply the patch anyway. Only `error:` lines
+mean the patch doesn't fit.
 
 Then reload the web UI with **Ctrl+F5**.
 
