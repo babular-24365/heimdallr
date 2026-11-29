@@ -27,10 +27,10 @@ It starts and stops with Ragnar (`ragnar.service`). It works with no config file
 
 ### Install on the Ragnar Pi
 
-Copy the `bridge` folder to the Pi, then from inside it:
+With this repository cloned to `~/heimdallr` on the Pi (see the [Quick start](../README.md#quick-start)):
 
 ```bash
-sudo bash install.sh
+cd ~/heimdallr/bridge && sudo bash install.sh
 ```
 
 The installer:
@@ -49,7 +49,7 @@ tail -f /var/log/ragnar/heimdallr.jsonl  # findings as Watchtower sees them
 sudo bash install.sh uninstall           # remove (keeps config and logs)
 ```
 
-To update, copy the new `bridge` folder over and run `sudo bash install.sh` again.
+To update: `cd ~/heimdallr && git pull`, then run `sudo bash install.sh` in `bridge` again. Config, trust and history are kept.
 
 ### Try it without installing
 

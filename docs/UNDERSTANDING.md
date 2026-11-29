@@ -122,7 +122,7 @@ access point restarted near the finding.
 |---|---|---|---|
 | **Last heard** | Access Points | When each radio was last reported. The sensor re-reports radios it still hears at least every 10 minutes, so anything older than about 15 minutes has gone quiet. | Checking whether a network is still on air |
 | **Forget old radios** | Access Points | Removes radios not heard for 15 minutes, an hour or a day. Learned trust, settings and names stay. | You switched networks off and want them out of the list |
-| **Start fresh** | Settings | Forgets the learned access points, PMF readiness, the timeline and which radios were learned as yours, then learns your networks' radios again for 15 minutes. Settings, Trust / Untrust choices and device names stay. | After big changes to your network, or to start over |
+| **Start fresh** | Settings | Forgets the learned access points, PMF readiness, the timeline and which radios were learned as yours, then learns your networks' radios again for 15 minutes. Settings, Trust / Untrust choices and device names stay. | After re-provisioning or replacing access points (their radios can come back with new addresses, which raise evil-twin alerts every hour until trusted), other big changes to your network, or to start over |
 | *(automatic)* | | Radios not heard for 30 days are forgotten | |
 
 **Radios that are still on air always come back**, within about 10 minutes.

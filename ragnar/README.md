@@ -4,7 +4,7 @@
 
 It modifies Ragnar's own source, so it is under **Ragnar's licence**, not this repository's MIT licence, and it is an unofficial proposal, not official Ragnar. See [NOTICE.md](NOTICE.md).
 
-**Made against:** Ragnar `313ee7e` (main, 2026-11-27, "Merge pull request #1114 … zram-swap-everywhere"), and it also applies unchanged to `6d60234`. It needs Ragnar's 3-minute AI timeout (from `9675d5c`), so it doesn't target older Ragnar; patch 0.6.0 for `b983b12` is in this repository's history (commit `26d8cb8`). Tested on hardware with Ragnar `e8ff478` (2026-11-28); CI checks it against Ragnar's newest `main` daily (see Compatibility in the [main README](../README.md#compatibility)). On a newer Ragnar, `git apply --check` tells you whether it still fits.
+**Made against:** Ragnar `313ee7e` (main, 2026-11-27, "Merge pull request #1114 … zram-swap-everywhere"), and it also applies unchanged to `6d60234`. It needs Ragnar's 3-minute AI timeout (from `9675d5c`), so it doesn't target older Ragnar; patch 0.6.0 for `b983b12` is in this repository's history (commit `26d8cb8`). Tested on hardware with Ragnar `3e1688f` (2026-11-29) and `e8ff478`; CI checks it against Ragnar's newest `main` daily (see Compatibility in the [main README](../README.md#compatibility)). On a newer Ragnar, `git apply --check` tells you whether it still fits.
 
 ## What it changes
 
@@ -42,15 +42,10 @@ Nothing about the CYD changes, and Heimdallr's alerts still go to Watchtower as 
 
 ## Apply on the Pi
 
-From this PC (PowerShell):
-
-```powershell
-pscp D:\ClaudeProjects\ragnar-heimdall\ragnar\heimdallr-nodes.patch <pi-user>@<pi-ip>:
-```
-
-On the Pi (PuTTY):
+With this repository cloned to `~/heimdallr` on the Pi (see the [Quick start](../README.md#quick-start)), keep a copy of the patch in your home folder, so it can be undone later:
 
 ```bash
+cp ~/heimdallr/ragnar/heimdallr-nodes.patch ~/
 cd /home/ragnar/Ragnar
 git apply --check ~/heimdallr-nodes.patch       # no error: lines
 git apply ~/heimdallr-nodes.patch
@@ -77,15 +72,11 @@ Then, in the browser, do a hard refresh (**Ctrl+F5**) and open **Ragnar Mesh →
 
 ## Upgrade from an earlier version of the patch
 
-Keep the patch that's applied now, so it can be undone first. Copy the new one under a different name (PowerShell):
-
-```powershell
-pscp D:\ClaudeProjects\ragnar-heimdall\ragnar\heimdallr-nodes.patch <pi-user>@<pi-ip>:heimdallr-nodes-new.patch
-```
-
-Then on the Pi:
+Only needed when [CHANGELOG.md](../CHANGELOG.md) lists a new Ragnar patch. `~/heimdallr-nodes.patch` is the one applied now; it's needed to undo it first. Get the new one under a different name:
 
 ```bash
+cd ~/heimdallr && git pull
+cp ~/heimdallr/ragnar/heimdallr-nodes.patch ~/heimdallr-nodes-new.patch
 cd /home/ragnar/Ragnar
 git apply -R ~/heimdallr-nodes.patch            # undo the old version
 git apply --check ~/heimdallr-nodes-new.patch   # no error: lines
@@ -148,7 +139,7 @@ Then reload the web UI with Ctrl+F5. If `git apply --check` complains, the updat
 
 ## Regenerating the patch
 
-The working copy is `D:\ClaudeProjects\Ragnar`, branch `feat/heimdallr-nodes`, now at `313ee7e` with the changes uncommitted on top:
+In a Ragnar clone at `313ee7e` with the changes on top, uncommitted:
 
 ```bash
 git add -N heimdallr_view.py docs/heimdallr.md web/scripts/heimdallr.js

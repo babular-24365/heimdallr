@@ -74,7 +74,7 @@ cd ~/heimdallr/bridge && sudo bash install.sh
 
 ## 3. Apply the Ragnar patch (10 min)
 
-The patch is tested on Ragnar **`e8ff478`** and checked daily against the newest Ragnar
+The patch is tested on Ragnar **`3e1688f`** and checked daily against the newest Ragnar
 (see [Compatibility](../README.md#compatibility)). If `git apply --check` prints
 `error:` lines, tell us your Ragnar version (`git log --oneline -1`) and skip to 4
 with what works.

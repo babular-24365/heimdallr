@@ -13,7 +13,7 @@ You need a Seeed XIAO ESP32-C5, a USB-C **data** cable and a Raspberry Pi runnin
 | | |
 |---|---|
 | Current versions | Firmware 0.4.0 · bridge 0.8.1 · Ragnar patch 0.10.0 |
-| Tested on hardware | Ragnar `e8ff478` (2026-11-28) on a Raspberry Pi 5 (8 GB) and a Raspberry Pi 4 (4 GB, clean install), each with a XIAO ESP32-C5 |
+| Tested on hardware | Ragnar `3e1688f` (2026-11-29) on a Raspberry Pi 4 (4 GB, clean install) and `e8ff478` (2026-11-28) on a Raspberry Pi 5 (8 GB), each with a XIAO ESP32-C5 |
 | Checked daily | [![Ragnar compatibility](https://github.com/babular-24365/heimdallr/actions/workflows/ragnar-compat.yml/badge.svg)](https://github.com/babular-24365/heimdallr/actions/workflows/ragnar-compat.yml) Every day CI applies the patch to Ragnar's newest `main` and runs the tests; the run names the Ragnar commit it checked. Green: the patch fits the newest Ragnar. Red: hold off updating Ragnar until the patch is updated. |
 
 1. **Flash the sensor.** Open the [web flasher](https://babular-24365.github.io/heimdallr/flasher/) in Chrome or Edge, click **Install Heimdallr** and pick the XIAO's port. (Or build with ESP-IDF: see [Building the firmware](#building-the-firmware).)
@@ -34,6 +34,20 @@ You need a Seeed XIAO ESP32-C5, a USB-C **data** cable and a Raspberry Pi runnin
    sudo systemctl restart ragnar
    ```
 5. **Tell it which networks are yours.** Reload Ragnar's web UI with **Ctrl+F5**, open **Ragnar Mesh → Heimdallr Nodes → Settings** and tick your networks.
+
+### Updating Heimdallr
+
+[CHANGELOG.md](CHANGELOG.md) says which parts each release changes. Get it onto the Pi, then update only those:
+
+```bash
+cd ~/heimdallr && git pull
+cd bridge && sudo bash install.sh     # bridge: settings, trust and history are kept
+```
+
+- **Ragnar patch** changed: undo the old one, then apply the new one, as in [ragnar/README.md](ragnar/README.md#upgrade-from-an-earlier-version-of-the-patch).
+- **Firmware** changed: flash the XIAO again with the web flasher (leave **Erase everything first** unticked).
+
+`python3 -m heimdallr_bridge --report` (in `~/heimdallr/bridge`) shows the versions running.
 
 If you have the AI integration set up in Ragnar, or plan to, read [Heimdallr - AI Insights Integration](#heimdallr---ai-insights-integration) first.
 

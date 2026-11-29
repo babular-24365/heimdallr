@@ -16,7 +16,9 @@ than 0.5.0". Ragnar patches before 0.5.0 show as "applied (before 0.5.0)".
   you can't account for as an impersonator.
 - Docs: the README has a **Compatibility** section (tested versions and a daily
   CI badge), and the patch steps explain the harmless "has type 100755"
-  warnings on a freshly installed Ragnar.
+  warnings on a freshly installed Ragnar. New **Updating Heimdallr** steps
+  (`git pull`, then only the parts a release changes); the bridge and patch
+  READMEs now install from the cloned repository. Tested on Ragnar `3e1688f`.
 
 ## Firmware 0.4.0, bridge 0.8.0, Ragnar patch 0.10.0 (2026-11-27)
 
