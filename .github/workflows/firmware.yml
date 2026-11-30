@@ -12,8 +12,9 @@ name: Firmware
 # - A tag fw-<version> (matching PROJECT_VER): build, then publish a GitHub
 #   Release with the images, manifest.json and SHA256SUMS.
 # - The web flasher on GitHub Pages: the page from main, with the images of
-#   the latest Release. Redeployed after each release, when the page changes,
-#   or by hand (Run workflow). Needs Settings > Pages > Source: GitHub Actions.
+#   the latest Release. Redeployed on pushes to main that touch it, by hand
+#   (Run workflow), and after each release (the release job starts a run on
+#   main). Needs Settings > Pages > Source: GitHub Actions.
 
 on:
   push:
@@ -80,6 +81,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      actions: write
     steps:
       - uses: actions/download-artifact@v4
         with:
@@ -106,14 +108,18 @@ jobs:
             --title "Firmware $ver" --notes-file notes.md \
             out/firmware/heimdallr-*.bin out/firmware/SHA256SUMS out/manifest.json
 
+      # The github-pages environment only lets the default branch deploy, so
+      # the new release reaches the flasher through a run on main.
+      - name: Redeploy the web flasher from main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run firmware.yml --repo "$GITHUB_REPOSITORY" --ref main
+
   pages:
-    needs: [build, release]
-    # After a release, or on a push to main / by hand when there's no release to make.
-    if: >-
-      always() && needs.build.result == 'success' &&
-      (needs.release.result == 'success' ||
-       (needs.release.result == 'skipped' && github.event_name != 'pull_request' &&
-        (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch')))
+    needs: build
+    # Runs on main only (a push or Run workflow): the github-pages environment
+    # doesn't accept tags. A release triggers one from its last step.
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     permissions:
       contents: read
