@@ -17,11 +17,24 @@ What it does:
    - `trusted_bssids` and `distrusted_bssids` (the Trust and Untrust buttons) override the learning
    - the evil-twin finding names any security or PMF difference from your network, e.g. `wpa2, no PMF (yours: wpa2, PMF optional)`
    - your trusted radios are watched for setting changes: a radio that switches back to settings it had within 10 minutes is two transmitters sharing its address (`own_ap_clone`, `high`); weaker security or PMF than before is `own_ap_downgrade` (`high`); any other security/PMF change is `own_ap_settings` (`low`). A channel change on its own is normal and not reported. Clone and downgrade repeat at most hourly per radio.
+   - with firmware 0.5.0, **WPS** or **TKIP** turned on on one of your radios is a downgrade too ("now advertises weaker protection: WPS turned on"). Pressing the WPS button isn't. Moving from older firmware, which didn't report them, never reads as a change.
    Learned trust is kept in `/var/lib/heimdallr/trusted.json`.
+   **Attacks beyond deauth** (firmware 0.5.0, `attacks.py`), written as findings unless the profile is Off:
+   - `karma_ap` (high): one radio used 3 or more network names within a minute (the sensor sends the count, never the names)
+   - `beacon_flood` (medium; high when a fake uses your network name): 30 or more radios first heard in a minute, 3 times the usual rate, half or more with random addresses; quiet for 10 minutes after the sensor starts or the slow sweep starts
+   - `own_ap_channel_switch` (low) when one of your APs announces a channel switch; `csa_spoof` (high) when it stays on the old channel 10 s after the switch was due, or the announcement's signal is far from its usual one
+   - `join_flood` (high for your APs, medium for others): 50 or more join requests from 20 or more devices in 10 s; restart notes apply
 8. **Keeps a timeline per device** in `/var/lib/heimdallr/timeline.json`: when it joined which AP, roamed (and from where), was disconnected by the AP or left, with the reason in plain English. Repeats within a minute are merged with a count; 40 events per device, 300 devices, 7 days. Shown in the Timeline section of Ragnar's Heimdallr Nodes tab, or `python3 -m heimdallr_bridge.timeline [mac]`. The sensor hops channels, so it catches part of each device's story; channel focus catches far more.
-9. **Can focus the sensor on your channels** (`focus_own_channels`). Deauth attacks on your network happen on your APs' channels, so listening only there catches far more. Turning it off restores the sensor's previous channel list.
+9. **Can focus the sensor on your channels** (`focus_own_channels`). Deauth attacks on your network happen on your APs' channels, so listening only there catches far more. Turning it off restores the sensor's previous channel list. While focused, the **slow sweep** (`focus_sweep`, on by default) has the sensor visit one other channel every 10 seconds, so an impersonator of your network on another channel is still heard within a few minutes. It needs firmware 0.5.0 or later, and `--report` says when it's off or unavailable.
 10. **Applies config changes live.** The bridge checks its config file every few seconds and applies changes to the alert profile, thresholds, AP names, your networks, trust and channel focus without a restart. The port, Ragnar's folder and file paths still need `sudo systemctl restart heimdallr-bridge`.
 11. **Keeps a status file,** `/var/lib/heimdallr/status.json`: connected or searching, the port, the node name, firmware version and its latest heartbeat.
+12. **Runs Wi-Fi Defense captures** (firmware 0.6.0, `capture.py`). With the Ragnar patch, Wi-Fi Defense can use the sensor instead of a USB monitor adapter. How it works:
+    - Ragnar writes `capture-request.json` into `/run/heimdallr` (in memory; systemd creates the folder).
+    - The bridge asks the sensor for the capture and writes its frame lines to `capture-<id>.jsonl`, then a closing `fdone` line.
+    - Ragnar reads the file and deletes it.
+    - If anything goes wrong (no sensor, older firmware, another capture running, a timeout, a disconnect), the file still ends with an `fdone` line carrying an `error`, so Ragnar shows why.
+    - Frame lines carry neighbours' addresses and network names, so they never go to the frames log, the findings or `aps.json`. Files Ragnar never collected are removed after 10 minutes.
+    - `status.json` keeps a summary of the last capture (`last_capture`).
 
 It starts and stops with Ragnar (`ragnar.service`). It works with no config file at all.
 
@@ -121,10 +134,12 @@ Example findings (made-up addresses):
 | `findings_cleared_at` | `null` | Written by **Clear** on Findings: the time (Unix seconds). Display only: Ragnar hides findings up to it; the bridge keeps it and doesn't use it. |
 | `trusted_bssids`, `distrusted_bssids` | `[]` | Radios you marked as yours or not yours |
 | `focus_own_channels` | `false` | Listen only on your networks' channels |
+| `focus_sweep` | `true` | While focused, still visit one other channel every 10 s (firmware 0.5.0 or later) |
 | `trust_file` | `/var/lib/heimdallr/trusted.json` | Your radios, as learned by the bridge |
 | `timeline_file` | `/var/lib/heimdallr/timeline.json` | Per-device join / roam / disconnect history |
 | `aps_file` | `/var/lib/heimdallr/aps.json` | AP radios learned from beacons |
 | `clients_file` | `/var/lib/heimdallr/clients.json` | Devices seen joining, with PMF support |
+| `capture_dir` | `/run/heimdallr` | Wi-Fi Defense capture requests and files (in memory) |
 | `rescan_s`, `silence_s` | 5, 90 | How often to look for the sensor; reconnect after this long without hearing from it |
 
 Most changes apply within a few seconds without a restart (see point 9 above); the port, `ragnar_dir` and file paths need `sudo systemctl restart heimdallr-bridge`.
@@ -218,7 +233,7 @@ python -m unittest discover -s tests -v
 They use made-up MAC addresses, fake serial ports and a fake Ragnar data folder with the same layout. Two tests need Linux and are skipped elsewhere.
 
 The bridge service tests cover:
-- your networks: learning, same-AP radios, evil twins and repeats, PMF mismatches, clones and downgrades, Trust and Untrust, removal, persistence, live config reload, channel focus and restore
+- your networks: learning, same-AP radios, evil twins and repeats, PMF mismatches, clones and downgrades, Trust and Untrust, removal, persistence, live config reload, channel focus and restore, the slow sweep
 - PMF readiness: the four states, joins and roams, naming, saving and forgetting, and the report
 - device timeline: joins, roams, kicks and leaves, merging repeats, skipping broadcasts, naming, limits, persistence and expiry
 - the setup report: versions, settings and counts, no identifying data, USB devices without serial numbers, and log masking

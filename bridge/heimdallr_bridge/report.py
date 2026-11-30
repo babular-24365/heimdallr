@@ -172,6 +172,14 @@ def build_report(cfg: dict, now: Optional[float] = None, run: Runner = _run,
         focus = status.get("focus_channels")
         add("  Listening:       %s" % ("focused on %d of your channel(s)" % len(focus) if focus
                                        else "hopping %s channel(s)" % hb.get("n_channels", "?")))
+        if focus:
+            sweep = status.get("sweep_s")
+            if sweep is None:
+                add("  Sweep:           not in this firmware (0.5.0 or later): other channels go unheard")
+            elif sweep:
+                add("  Sweep:           one other channel every %d s, %s visit(s) so far" % (sweep, hb.get("sweeps", "?")))
+            else:
+                add("  Sweep:           off: other channels go unheard")
     else:
         add("  No status file yet: the bridge hasn't run, or can't write %s" % cfg.get("status_file"))
 
@@ -182,7 +190,8 @@ def build_report(cfg: dict, now: Optional[float] = None, run: Runner = _run,
     add("  Your networks:   %d" % len(cfg.get("own_ssids") or []))
     add("  Trusted/untrusted by hand: %d / %d" % (len(cfg.get("trusted_bssids") or []),
                                                   len(cfg.get("distrusted_bssids") or [])))
-    add("  Channel focus:   %s" % ("on" if cfg.get("focus_own_channels") else "off"))
+    add("  Channel focus:   %s" % (("on, sweep " + ("on" if cfg.get("focus_sweep", True) else "off"))
+                                     if cfg.get("focus_own_channels") else "off"))
     add("  Watch/ignore/known entries: %d / %d / %d" % (len(alerts.get("watch") or []),
                                                        len(alerts.get("ignore") or []),
                                                        len(cfg.get("known") or {})))
@@ -201,6 +210,12 @@ def build_report(cfg: dict, now: Optional[float] = None, run: Runner = _run,
     add("  Security:        %s" % _counts(Counter(a.get("sec") or "?" for a in vals)))
     add("  PMF:             %s" % _counts(Counter(PMF_WORD.get(a.get("pmf"), "?") for a in vals)))
     add("  Hidden:          %d" % sum(1 for a in vals if a.get("hidden")))
+    if any("wps" in a for a in vals):
+        add("  WPS on:          %d, TKIP allowed: %d, 802.11r: %d" % (
+            sum(1 for a in vals if (a.get("wps") or 0) > 0), sum(1 for a in vals if a.get("tkip")),
+            sum(1 for a in vals if a.get("ft"))))
+    else:
+        add("  WPS/TKIP:        not reported by this firmware (0.5.0 or later)")
     add("  Your radios:     %d (%d trusted)" % (len(own_radios), sum(1 for b in own_radios if b in trusted)))
 
     clients = _read_json(cfg.get("clients_file"))

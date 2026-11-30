@@ -139,6 +139,66 @@ learning window (one on a channel the sensor rarely visits, for example) will
 raise an evil-twin alert when it turns up later. Check it, then click
 **Trust**.
 
+## The report card
+
+The **Your networks** card at the top of Access Points grades each network of
+yours by its **weakest radio**: one forgotten AP with WPS on makes the whole
+network weak.
+
+| Grade | When |
+|---|---|
+| **weak** | Open (not Enhanced Open), WEP, WPA1, TKIP allowed, or WPS on |
+| **fair** | WPA2/WPA3 transition mode, or WPA2-Personal with PMF off |
+| **good** | WPA2-Personal with PMF on, Enterprise with PMF not required, or Enhanced Open |
+| **strong** | WPA3, or Enterprise with PMF required |
+
+- **Transition mode** is often needed while older devices remain: PMF
+  Readiness shows which ones. It's "fair", not a failure.
+- **WPS active** means someone pressed the WPS button: for about two
+  minutes, any device can join. If nobody did, find out who.
+- **WPS locked** means the AP stopped accepting WPS PINs, usually after
+  failed guesses. Turn WPS off.
+- **Hidden** and **802.11r** don't change the grade. Hiding a network's name
+  adds no security; fast roaming is fine on its own.
+- **What a grade can't see:** the Wi-Fi password's strength, or which login
+  method an Enterprise network uses. "Strong" doesn't mean nothing to check.
+
+Turning WPS or TKIP on, like weaker security or PMF, also raises a high
+"now advertises weaker protection" finding, in case it wasn't you.
+
+## Attacks beyond deauth
+
+| Finding | What it means | Innocent cause |
+|---|---|---|
+| `karma_ap` | One radio used several network names within a minute: a rogue AP answering as whatever network devices ask for | None known: real access points give each network its own address |
+| `beacon_flood` | Dozens of new networks in a minute, mostly with made-up addresses | A busy event nearby brings many new radios, but with real addresses |
+| `own_ap_channel_switch` (low) | Your AP announced it's moving channel | Radar on a DFS channel (52 to 144), or auto-channel |
+| `csa_spoof` | That announcement was fake: the AP stayed put, or the signal wasn't your AP's | An AP that cancels a switch, which is rare |
+| `join_flood` | An AP flooded with join requests from made-up devices | After an AP restart every device rejoins, but those are your own devices |
+
+Each finding says which of these applies. If you can't account for one,
+treat it as an attack: find the transmitter by its signal strength.
+
+## Wi-Fi Defense with the sensor
+
+With the Ragnar patch, Ragnar's Wi-Fi Defense tab can use the Heimdallr
+sensor instead of a USB adapter in monitor mode. Its detectors work the same
+way. A few things differ from an adapter:
+
+- **It hears what the sensor is listening to.** With the channel box on
+  `hop`, the scan follows the sensor's own channel plan. With channel focus
+  on, that's only your networks' channels, plus the slow sweep, so a short
+  scan won't see much else. The status line lists the channels heard. Type a
+  channel number to scan one channel; the sensor goes back to its plan
+  afterwards.
+- **Counts can be a lower bound.** The sensor sends at most 400 frames a
+  second over USB. In very busy air it drops some beacons, and the status
+  line says how many it dropped. A flood is still a flood.
+- **No 6 GHz,** and no Airtime, Client isolation or deep scan: those need
+  data frames, which the sensor doesn't send.
+- **The same attack can show up twice:** once in Wi-Fi Defense and once in
+  Heimdallr's Findings, because both are watching. That's expected.
+
 ## Unnamed devices
 
 In **PMF Readiness** and the **Timeline**, a device without a name shows as

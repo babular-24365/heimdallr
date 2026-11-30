@@ -37,6 +37,9 @@ void hd_report_err(const char *msg);
 void hd_report_count_mgmt(void);
 uint32_t hd_report_mgmt_count(void);
 
+/* Counts sweep visits to channels outside the plan (heartbeat "sweeps"). */
+void hd_report_count_sweep(void);
+
 /* Debug mode adds the raw frame bytes to df lines. Not saved; off after reboot. */
 void hd_report_set_debug(bool on);
 bool hd_report_debug(void);

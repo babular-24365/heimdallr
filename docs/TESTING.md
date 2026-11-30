@@ -139,6 +139,29 @@ Only after 4.2 passed.
 The phone stays listed as untrusted until it hasn't been heard for 30 days;
 that's expected.
 
+### 5b. Network report card (5 min, longer if you change an AP)
+
+1. Open **Access Points**. The **Your networks** card is at the top.
+2. Click **show radios** on one network, then **show all**.
+3. *(Optional, on equipment you own)* Turn WPS on for one of your APs, wait
+   two minutes, then turn it off again.
+
+| Check | Pass |
+|---|---|
+| 5.5 One line per network of yours, with a grade, its security and the issues behind the grade; hovering an issue explains it | Grades match what you know of your setup (for example "fair" for WPA2/WPA3 transition mode) |
+| 5.6 **show radios** narrows the list to that network, the radios behind the grade first; **show all** brings everything back | The header says "… only" while narrowed |
+| 5.7 Badges in the Security column (WPS on, TKIP, Transition, …) on your radios and the neighbours' | Neighbours get badges but no card line |
+| 5.8 *(optional)* WPS turned on gives a **high** `own_ap_downgrade` "now advertises weaker protection: WPS turned on", the card turns **weak**, and it recovers after you turn WPS off | Within two minutes |
+
+With firmware 0.4.0 the card grades only security and PMF and says to update
+the firmware for the WPS and TKIP checks.
+
+Karma, beacon floods, join floods and fake channel switches need an attack
+tool to trigger: don't try them unless you run one in a lab, on equipment and
+networks you own. During the 24-hour run (step 8), none of them should appear.
+If one does, report it with its summary: it's either a real event or a false
+alarm we need to tune.
+
 ## 6. PMF readiness and timeline (15 min)
 
 1. Turn Wi-Fi off and on, on two or three devices on your network.
@@ -158,12 +181,60 @@ If every device already has a name, skip 6.4–6.6 and note that in your report.
 ## 7. Channel focus (5 min)
 
 1. **Settings** → tick **Listen only on your networks' channels** → Save.
-2. Wait a minute, then untick it and Save again.
+   Leave **Still sweep the other channels, slowly** ticked.
+2. Wait two minutes. On the Pi, run this, then again a minute later (it must
+   run from the bridge's folder; use `~/heimdallr/bridge` if you run the
+   bridge from the clone):
+
+   ```
+   cd /opt/heimdallr/bridge && python3 -m heimdallr_bridge --report
+   ```
+3. Untick the sweep, Save, and look at Settings again.
+4. Tick the sweep again, then untick channel focus and Save.
 
 | Check | Pass |
 |---|---|
 | 7.1 While on, Settings shows the channels it's listening on | They're your APs' channels |
-| 7.2 After turning it off, the Channel tile goes back to changing | Hopping restored |
+| 7.2 Under the sweep, Settings says "Sweeping: one other channel every 10 s" | Sweep running (firmware 0.5.0 or later) |
+| 7.3 The report's `Sweep:` line counts visits, and the count grows on the second run | The sensor leaves your channels now and then |
+| 7.4 With the sweep off, Settings warns in amber that an impersonator on another channel would go unheard | The gap is shown, not hidden |
+| 7.5 After turning focus off, the Channel tile goes back to changing and the sweep tick box is greyed out | Hopping restored |
+
+With firmware 0.4.0, 7.2 says the firmware can't sweep yet: that's expected
+until you reflash.
+
+### 7b. Wi-Fi Defense with the sensor (10 min)
+
+Needs firmware 0.6.0, bridge 0.10.0 and patch 0.13.0. Reload the web UI with
+**Ctrl+F5** first: Wi-Fi Defense's script is cached.
+
+1. Open Ragnar's **Wi-Fi Defense** tab and look at **Monitor adapter**.
+2. Choose **Heimdallr sensor (XIAO)**, leave the channel on `hop`, 15 s, and
+   press **Scan**.
+3. Type the channel of one of your APs into the channel box, set 60 s, Scan
+   again, and watch the Heimdallr Nodes tab's Channel tile during the scan and
+   after it (it updates every 30 s).
+4. Press **Enable monitor** with the sensor chosen.
+5. Look at the adapter lists under **Airtime & link quality** and **Client
+   isolation**.
+6. Tick **Continuous** for 2 minutes, then Stop.
+7. *(If you have a USB adapter in monitor mode)* Scan the same pinned channel
+   with each, one after the other.
+
+| Check | Pass |
+|---|---|
+| 7b.1 The list shows **Heimdallr sensor (XIAO)** | Listed and selectable. With older firmware: greyed out with "update its firmware to 0.6.0" |
+| 7b.2 The hop scan finishes and the status line reads "N frames · time · Heimdallr sensor · ch …" | Your APs are in **Access Points seen**; the channels listed are the sensor's channel plan |
+| 7b.3 The pinned scan lists only that channel; the Channel tile shows it during the scan and goes back to changing afterwards | The sensor returns to its plan |
+| 7b.4 Enable monitor says "No need: the Heimdallr sensor is always listening" | Nothing breaks |
+| 7b.5 The sensor is greyed out there, with "needs a USB adapter here" | Those tools stay with the USB adapter |
+| 7b.6 Continuous runs without errors, and the Heimdallr Nodes tab keeps counting frames | Both jobs run side by side |
+| 7b.7 *(USB adapter)* Both scans list about the same APs | Note the frame counts of each |
+| 7b.8 A hop scan in a busy place with enterprise APs (guest networks) doesn't say **Under Attack** for a beacon flood | Access Points seen has a Band column. Any beacon-flood card lists each band and how many guest/IoT BSSIDs it left out |
+| 7b.9 After one **Trust current APs**, a neighbour's network heard from a new radio shows as **Untrusted radio on a network that isn't yours** (a warning), not an evil twin | Needs your networks set in the Heimdallr Nodes tab. An untrusted radio on one of *your* networks is still a critical evil twin |
+
+If the status line ever says "the sensor dropped N frames", note N and where
+you were: it tells us how busy the air was for the sensor's USB link.
 
 ## 8. Leave it running for a day
 
@@ -173,6 +244,7 @@ Leave everything as it is (profile **Alert**) for 24 hours, then look at
 | Check | Pass |
 |---|---|
 | 8.1 The node is still green, frames still counting | No crashes or stalls |
+| 8.1b No `karma_ap`, `beacon_flood`, `join_flood` or `csa_spoof` findings, unless you know of an attack | Report any you get, with the summary |
 | 8.2 Note each **high** finding | Was it a real problem, a misbehaving AP of yours, or a false alarm? Your judgement is the most useful part of this test. |
 
 ## 9. AI features (optional, 15 min)
@@ -195,7 +267,7 @@ That isn't a failure.
 | 9.5 With "All networks" selected | The button reads "Pick a network to plan" |
 | 9.6 Chat assistant: "what has Heimdallr seen today?" | It uses the Heimdallr tool and the answer matches the tab |
 | 9.7 Dashboard → *Passive Monitoring & Wi-Fi Defense* → Show More | A **Wi-Fi sensor** section; the title includes "Heimdallr: N in 24 h" |
-| 9.8 *(only with a monitor-mode adapter)* Wi-Fi Defense scan → **Analyze with AI** | A **Heimdallr sensor** section; status says "covers ... + Heimdallr sensor" |
+| 9.8 Wi-Fi Defense scan (a USB adapter or the Heimdallr sensor) → **Analyze with AI** | A **Heimdallr sensor** section; status says "covers ... + Heimdallr sensor" |
 
 For each, note whether the answer was **right**, **partly right** or
 **wrong**, and how long it took. Wrong answers are as useful as right ones.

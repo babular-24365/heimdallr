@@ -55,6 +55,13 @@ typedef struct {
     int8_t  rssi;
     uint8_t sec;          /* hd_sec_t */
     uint8_t pmf;          /* 0 = no PMF, 1 = PMF capable, 2 = PMF required */
+    uint8_t wps;          /* 0 off, 1 on, 2 on and accepting a device now (Selected Registrar) */
+    bool    wps_locked;   /* WPS AP Setup Locked */
+    bool    tkip;         /* TKIP allowed (pairwise or group cipher) */
+    bool    ft;           /* 802.11r fast roaming (FT key management) */
+    uint8_t csa_to;       /* channel switch announced: the new channel, else 0 */
+    uint8_t csa_count;    /* beacons until the switch (0 = now or unknown) */
+    bool    csa_action;   /* from an action frame: only bssid, ch, rssi and csa_* are set */
 } hd_beacon_t;
 
 /*
@@ -65,6 +72,25 @@ bool hd_parse_beacon(const uint8_t *payload, uint32_t len, hd_beacon_t *out);
 
 /* "open", "wpa2", "wpa3", ... */
 const char *hd_sec_name(uint8_t sec);
+
+/*
+ * A beacon or probe response that announces a channel switch (elements 37 or
+ * 60): fills *to and *count and returns true. Cheap: only walks the elements.
+ */
+bool hd_beacon_csa(const uint8_t *payload, uint32_t len, uint8_t *to, uint8_t *count);
+
+/*
+ * A channel switch announced in an action frame (spectrum management or public
+ * extended channel switch). Fills `out` (bssid = sender, csa_*, csa_action) and
+ * returns true.
+ */
+bool hd_parse_csa_action(const uint8_t *payload, uint32_t len, hd_beacon_t *out);
+
+/*
+ * An authentication or (re)association request from a device to an AP: fills
+ * the AP's address and the sender's and returns true. For join-flood counting.
+ */
+bool hd_parse_join(const uint8_t *payload, uint32_t len, uint8_t bssid[6], uint8_t sender[6]);
 
 /* What a device says about itself when it joins or roams (association request). */
 typedef struct {

@@ -1,16 +1,17 @@
 diff --git a/ai_chat.py b/ai_chat.py
-index 9f8996a..6119d49 100755
+index 9f8996a..50dce9a 100755
 --- a/ai_chat.py
 +++ b/ai_chat.py
-@@ -99,6 +99,21 @@ TOOLS: Dict[str, Dict[str, Any]] = {
+@@ -99,6 +99,22 @@ TOOLS: Dict[str, Dict[str, Any]] = {
          "args": {},
          "action": False,
      },
 +    "get_heimdallr": {
 +        "desc": "Heimdallr Wi-Fi sensor (2.4/5 GHz deauth sensor): whether it is "
 +                "connected, recent deauth/evil-twin findings, the owner's networks "
-+                "and any untrusted radios using their names, and PMF readiness per "
-+                "network (which devices would lose Wi-Fi if PMF were required).",
++                "and any untrusted radios using their names, PMF readiness per "
++                "network (which devices would lose Wi-Fi if PMF were required), and "
++                "a security grade per network (weak / fair / good / strong, with why).",
 +        "args": {"network": "optional network name to list PMF readiness for"},
 +        "action": False,
 +    },
@@ -24,7 +25,7 @@ index 9f8996a..6119d49 100755
      # ---- actions -----------------------------------------------------------
      "run_network_scan": {
          "desc": "Sweep the local network with ARP + nmap and return the hosts found.",
-@@ -310,6 +325,78 @@ def _compact_scan(data: Dict) -> Dict:
+@@ -310,6 +326,83 @@ def _compact_scan(data: Dict) -> Dict:
              "all_rows_shown": len(rows) == len(items), "hosts": rows}
  
  
@@ -64,7 +65,12 @@ index 9f8996a..6119d49 100755
 +    out = {"installed": data.get("installed"), "nodes": node_rows,
 +           "findings_total": len(findings), "all_findings_shown": len(rows) == len(findings), "findings": rows,
 +           "your_networks": settings.get("own_ssids") or [], "untrusted_radios": untrusted[:10],
-+           "pmf_by_network": pmf[:12]}
++           "pmf_by_network": pmf[:12],
++           "network_grades": [f"{_clean(n.get('ssid'), 32)}: {n.get('grade') or 'not graded'}"
++                              + (" (" + "; ".join(_clean(i.get('label'), 16) + " on " + str(i.get('radios')) + " radio(s)"
++                                                  for i in n.get('issues') or [] if i.get('grade')) + ")"
++                                 if any(i.get('grade') for i in n.get('issues') or []) else "")
++                              for n in ((data.get("report_card") or {}).get("networks") or []) if n.get("radios")][:8]}
 +    wanted = str(args.get("network") or "").strip().lower()
 +    if wanted:
 +        devs = [c for c in data.get("clients") or [] if str(c.get("ssid") or "").lower() == wanted]
@@ -103,7 +109,7 @@ index 9f8996a..6119d49 100755
  def compact_result(tool: str, data: Any, args: Optional[Dict] = None) -> Any:
      """Reduce an endpoint response to what the model needs for ``tool``."""
      args = args or {}
-@@ -326,6 +413,10 @@ def compact_result(tool: str, data: Any, args: Optional[Dict] = None) -> Any:
+@@ -326,6 +419,10 @@ def compact_result(tool: str, data: Any, args: Optional[Dict] = None) -> Any:
              return _compact_insights(data)
          if tool == "run_network_scan" and isinstance(data, dict):
              return _compact_scan(data)
@@ -115,7 +121,7 @@ index 9f8996a..6119d49 100755
              return {**data, "note": "current state only; past scans are not recorded here"}
      except Exception:  # pragma: no cover - shaping is best-effort
 diff --git a/ai_service.py b/ai_service.py
-index 54018f2..dd9b9f3 100755
+index 54018f2..a64f422 100755
 --- a/ai_service.py
 +++ b/ai_service.py
 @@ -1065,16 +1065,25 @@ If the environment is healthy, say so plainly. Keep it tight and practical."""
@@ -145,7 +151,7 @@ index 54018f2..dd9b9f3 100755
          system = (
              "You are a professional security operations analyst. Summarize the "
              "current passive-monitoring posture from the alert data. Watchtower "
-@@ -1083,6 +1092,33 @@ If the environment is healthy, say so plainly. Keep it tight and practical."""
+@@ -1083,6 +1092,34 @@ If the environment is healthy, say so plainly. Keep it tight and practical."""
              "(ndpwatch, arp_guard, …). Use a neutral, professional tone. Base "
              "every statement on the data; do not invent alerts. Be concise."
          )
@@ -174,12 +180,13 @@ index 54018f2..dd9b9f3 100755
 +
 +**Wi-Fi sensor** — from the Heimdallr Wi-Fi sensor data: what it saw in the last 24 hours,
 +whether any of it looks like an attack (using its key facts), any untrusted
-+radios using the owner's network names, and the PMF readiness that matters.
-+Two to four bullets."""
++radios using the owner's network names, the PMF readiness that matters, and
++any network graded weak or fair in `report_card` (with its reason), plus any
++`coverage_gap`. Two to five bullets."""
          user = f"""Summarize this passive security-monitoring posture.
  
  Data (JSON):
-@@ -1096,7 +1132,7 @@ active incidents), grounded in the alert counts.
+@@ -1096,7 +1133,7 @@ active incidents), grounded in the alert counts.
  **Top concerns** — the most important active findings (by severity and source),
  naming the finding codes/summaries present.
  
@@ -188,17 +195,19 @@ index 54018f2..dd9b9f3 100755
  
  If there are no alerts, state that the monitored surface is currently clean and
  note which watchers are reporting. Keep it short."""
-@@ -1130,6 +1166,9 @@ note which watchers are reporting. Keep it short."""
+@@ -1130,6 +1167,11 @@ note which watchers are reporting. Keep it short."""
              "at": len(airtime.get('findings') or []),
              "iso": [(b.get('bssid'), b.get('verdict')) for b in (isolation.get('bss') or [])[:12]],
              "frames": wids.get('frames'),
 +            "heimdallr": [((context or {}).get('heimdallr') or {}).get('findings_last_24h'),
 +                          ((context or {}).get('heimdallr') or {}).get('by_severity')]
 +                         if (context or {}).get('heimdallr') else None,
++            "sensor": [wids.get('capture_source'), wids.get('channels_heard'), wids.get('frames_dropped')]
++                      if wids.get('capture_source') else None,
          })
          cached = self._cache_get(key)
          if cached:
-@@ -1142,8 +1181,16 @@ note which watchers are reporting. Keep it short."""
+@@ -1142,8 +1184,16 @@ note which watchers are reporting. Keep it short."""
              present.append("airtime/link-quality")
          if isolation:
              present.append("client-isolation")
@@ -217,10 +226,17 @@ index 54018f2..dd9b9f3 100755
          system = (
              "You are a professional wireless security operations analyst reviewing "
              "a single passive 802.11 monitor-mode capture through three lenses: an "
-@@ -1162,6 +1209,27 @@ note which watchers are reporting. Keep it short."""
+@@ -1162,6 +1212,34 @@ note which watchers are reporting. Keep it short."""
              "airspace looks clean, say so plainly. Neutral professional tone, no "
              "personas. Use short markdown sections and bullet points."
          )
++        if wids.get('capture_source'):
++            system += (
++                " This WIDS capture was made by the Heimdallr sensor, not a monitor-mode "
++                "adapter: it covers only the channels in `channels_heard`, so a clean "
++                "result says nothing about other channels (say which were covered); when "
++                "`frames_dropped` is above 0, the counts are a lower bound."
++            )
 +        heimdallr_ask = ""
 +        if heimdallr:
 +            system += (
@@ -245,7 +261,7 @@ index 54018f2..dd9b9f3 100755
          user = f"""Review this WiFi Defense capture ({', '.join(present) or 'no modules'} present).
  
  Data (JSON):
-@@ -1185,13 +1253,186 @@ data is present.
+@@ -1185,9 +1263,228 @@ data is present.
  items. If the capture is too short/hopping to be sure, say so and name the one
  capture (fixed channel, longer dwell) that would confirm it.
  
@@ -314,6 +330,8 @@ index 54018f2..dd9b9f3 100755
 +            "Neutral professional tone, no personas. Short markdown sections and "
 +            "bullet points."
 +        )
++        if kind == 'report_card':
++            return self._report_card(context, key)
 +        if kind == 'device':
 +            ask = """**What happened** — the device's story in a few bullets, oldest to newest
 +(joins, roams, disconnects with their reasons and signal).
@@ -345,14 +363,58 @@ index 54018f2..dd9b9f3 100755
 +Provide:
 +
 +{ask}
-+
+ 
 +Keep it tight and practical: about 200 words in total."""
- 
++
++        resp = self._ask(system, user)
++        if resp:
++            self._cache_set(key, resp)
++        return resp
++
++    def _report_card(self, context: Dict, key: str):
++        """A short assessment of the owner's Wi-Fi networks from Heimdallr's
++        report card. Heimdallr grades (the Grades section is written here); the
++        model words the fixes, in Heimdallr's order."""
++        data_json = json.dumps(context, indent=2, default=str, ensure_ascii=False)[:5000]
++        system = (
++            "You are a professional wireless security assessor. The data is Heimdallr's "
++            "report card for the owner's own Wi-Fi networks, graded from what their "
++            "access points advertise (security type, PMF, WPS, TKIP). The grades and "
++            "`key_facts` are verified: never change a grade. `fix_order` is the order "
++            "to fix things in: follow it, one step per item, and say how to do it on "
++            "a typical access point or controller. A grade can't see password "
++            "strength or the Enterprise login method; say so once at the end. Never "
++            "mention the data's field names. Neutral professional tone, no personas. "
++            "Format: each section starts on its own line with its bold name and an "
++            "em dash, exactly like '**Fix first** —'. No # headings, no nested lists."
++        )
++        user = f"""Assess these Wi-Fi networks.
++
++Data (JSON):
++{data_json}
++
++Provide only these sections (Grades is written separately):
++
++**Fix first** — one numbered line per `fix_order` item, in that order.
++
++**Also check** — one or two bullets: what the grade can't see.
++
++Keep it tight and practical: about 150 words in total."""
          resp = self._ask(system, user)
-         if resp:
-             self._cache_set(key, resp)
-         return resp
- 
++        if not resp:
++            return None
++        nets = context.get('networks') or []
++        head = "**Grades** —\n" + "".join(
++            "- %s: **%s**%s\n" % (n.get('network'), n.get('grade'),
++                                 (' (' + '; '.join(i.split(':')[0] for i in n.get('issues') or []) + ')')
++                                 if n.get('issues') else '')
++            for n in nets) + "\n"
++        if not context.get('fix_order'):
++            head += "**Fix first** — Nothing to fix: no weak or fair settings were seen.\n\n"
++        out = head + resp
++        self._cache_set(key, out)
++        return out
++
 +    def analyze_pmf_plan(self, context: Dict):
 +        """A plan to require PMF (802.11w) on one network, from Heimdallr's PMF
 +        readiness data: which devices would be refused, what to do about each,
@@ -426,19 +488,15 @@ index 54018f2..dd9b9f3 100755
 +            else:
 +                head += "**Blockers** — None: no device seen would lose Wi-Fi.\n\n"
 +            resp = head + resp.lstrip()
-+        if resp:
-+            self._cache_set(key, resp)
-+        return resp
-+
-     # ===================================================================
-     #   PARALLEL BATCH PREP (FUTURE SUPPORT)
-     # ===================================================================
+         if resp:
+             self._cache_set(key, resp)
+         return resp
 diff --git a/docs/heimdallr.md b/docs/heimdallr.md
 new file mode 100644
-index 0000000..60b4c36
+index 0000000..4ad72aa
 --- /dev/null
 +++ b/docs/heimdallr.md
-@@ -0,0 +1,115 @@
+@@ -0,0 +1,171 @@
 +# Heimdallr — passive 2.4/5 GHz deauth sensor
 +
 +Heimdallr is a **passive Wi-Fi sensor**: a Seeed XIAO ESP32-C5 cabled to the Pi
@@ -456,7 +514,13 @@ index 0000000..60b4c36
 +  now, for example once they're dealt with, from the list, the Findings tile
 +  and the Dashboard; "show cleared" brings them back, and new findings appear
 +  as usual. Watchtower has its own Clear.
-+- **Access Points** — every AP radio heard. "Your networks only" hides the
++- **Access Points** — a **Your networks** report card on top grades each
++  network of yours by its weakest radio (weak / fair / good / strong), with
++  the issues behind the grade (WPS on, TKIP, transition mode, PMF off, ...).
++  **Show radios** narrows the list to that network, and **Explain with AI**
++  writes the fixes in order. A grade can't see the Wi-Fi password's strength
++  or an Enterprise network's login method. Below it, every AP radio heard,
++  with the same issues as badges in the Security column. "Your networks only" hides the
 +  neighbours; the **Yours?** column shows which radios are trusted, with
 +  Trust / Untrust buttons, and hints when an untrusted or hidden radio looks
 +  like another network of your own AP. **Forget old radios** removes radios
@@ -474,7 +538,10 @@ index 0000000..60b4c36
 +  name with **Name** (saved in Heimdallr's config). A device you can't
 +  account for should be treated as possibly unauthorized.
 +- **Settings** — your networks, the alert profile, channel focus, and the
-+  watch / ignore lists. Saved to `/etc/ragnar/heimdallr.json`; the bridge
++  watch / ignore lists. While focused, the **slow sweep** (on unless you turn
++  it off) still visits one other channel every 10 seconds, so an impersonator
++  of your network on another channel is heard within a few minutes; it needs
++  firmware 0.5.0 or later. Saved to `/etc/ragnar/heimdallr.json`; the bridge
 +  applies changes within a few seconds. **Start fresh** forgets what the
 +  bridge learned (access points, PMF readiness, timeline, which radios are
 +  yours) and learns your networks' radios again for 15 minutes; settings,
@@ -496,8 +563,13 @@ index 0000000..60b4c36
 +| `deauth_ap_handshake` | medium | An AP repeatedly dropping devices for handshake or timeout reasons: usually the AP or a wrong password, not an attack |
 +| `evil_twin` | high | A radio that isn't yours broadcasting one of your network names |
 +| `own_ap_clone` | high | One of your AP radios switching back and forth between two sets of settings: two transmitters share its address |
-+| `own_ap_downgrade` | high | One of your AP radios now offers weaker security or PMF |
++| `own_ap_downgrade` | high | One of your AP radios now offers weaker security or PMF, or turned WPS or TKIP on |
 +| `own_ap_new_radio`, `own_ap_settings` | low | A new radio on one of your APs, or an upgrade of its settings |
++| `karma_ap` | high | One radio using several network names within a minute: a rogue AP answering as whatever network devices ask for |
++| `beacon_flood` | medium–high | Dozens of new networks in a minute, mostly with made-up addresses; high when a fake uses your network name |
++| `own_ap_channel_switch` | low | Your AP announced a channel switch: usually radar on a DFS channel, or auto-channel |
++| `csa_spoof` | high | A fake channel switch: your AP stayed on its channel, or the announcement's signal wasn't your AP's |
++| `join_flood` | medium–high | An AP flooded with join requests from made-up devices; high for your own APs |
 +| `heimdallr_disconnect`, `heimdallr_watch` | low–medium | Single disconnects, in the Troubleshoot profile or for watched devices |
 +
 +## Alert profiles
@@ -515,7 +587,8 @@ index 0000000..60b4c36
 +PMF is in use, so anyone can forge one "from" an AP; requiring PMF on a network
 +stops that, which is what PMF Readiness helps plan. The sensor hops channels
 +unless "Listen only on your networks' channels" is on, so it sees part of the
-+traffic.
++traffic. Focused, it hears most of your channels' traffic, and the slow sweep
++keeps an ear on the rest.
 +
 +## Hidden and system networks from your own access points
 +
@@ -548,18 +621,279 @@ index 0000000..60b4c36
 +nobody touched anything, or a downgrade that persists, are worth
 +investigating.
 +
++## Using the sensor in Wi-Fi Defense
++
++Ragnar's Wi-Fi Defense tab normally needs a USB adapter in monitor mode,
++because the Pi's own Wi-Fi can't do monitor mode. With Heimdallr installed
++(firmware 0.6.0 or newer), the sensor can stand in:
++
++- choose **Heimdallr sensor (XIAO)** under **Monitor adapter** and press
++  **Scan**; there's no monitor mode to turn on
++- every Wi-Fi Defense detector works the same way, and so do the HaleHound
++  verdict, the Report, Analyze with AI, Continuous and the 24/7 watch
++- with the channel box on `hop`, the scan follows the sensor's channel plan;
++  type a channel number to scan just that channel
++- the status line lists the channels heard, and says if the sensor dropped
++  frames (it sends at most 400 a second), which makes the counts a lower
++  bound
++- Airtime & link quality, Client isolation and the deep scan still need a
++  USB adapter, and the sensor can't hear 6 GHz
++- the sensor keeps doing its own job meanwhile, so an attack can show up in
++  Wi-Fi Defense and in Heimdallr's Findings
++
++The sensor hears both bands in one scan, so it often lists more access
++points than a USB adapter. A few things to know when reading the results:
++
++- **Beacon flood** counts randomized BSSIDs. The guest and IoT networks of
++  an access point heard in the same scan aren't counted (the card says how
++  many it left out), and each band is checked on its own and listed with
++  its busiest channel. If it still says flood, treat it as one: look for
++  dozens of unfamiliar network names on that band.
++- **Duplicate SSID** cards are information, not an alarm. Press **Trust
++  current APs** a few times over a few minutes: each scan hears different
++  channels, and the trusted list adds them up. After that, one of your
++  network names from an address that isn't trusted shows as an evil twin.
++  A network that isn't yours (as set under your networks in the Heimdallr
++  Nodes tab) shows as **Untrusted radio on a network that isn't yours**
++  instead: a warning, usually a neighbour's radio the trusted list hasn't
++  heard yet. If you can't identify it, treat it as an evil twin.
++- **Open Wi-Fi lure** (a common free-Wi-Fi name such as a cable company's
++  hotspot) is information too. It stays even when you know the network,
++  because the same name is what a fake portal would use. If you can't
++  identify the access point, use **Probe captive portal**.
++
 +## Asking the assistant
 +
 +The chat assistant can read Heimdallr directly: ask "what has Heimdallr seen?",
 +"which devices would lose Wi-Fi if PMF were required on <network>?", or
 +"why does <device> keep dropping?". MAC addresses are shortened to their last
 +three bytes before they reach the AI.
+diff --git a/heimdallr_capture.py b/heimdallr_capture.py
+new file mode 100644
+index 0000000..993ec7c
+--- /dev/null
++++ b/heimdallr_capture.py
+@@ -0,0 +1,214 @@
++"""Heimdallr sensor as a capture source for WiFi Defense (Heimdallr patch).
++
++WiFi Defense normally needs a USB adapter in monitor mode. The Heimdallr sensor
++(a XIAO ESP32-C5 on USB, run by the Heimdallr bridge) is always listening on
++2.4 and 5 GHz, so it can stand in: choose "Heimdallr sensor" as the monitor
++adapter and Scan as usual.
++
++How it works: this module writes a capture request into the bridge's capture
++folder (/run/heimdallr, in memory). The bridge asks the sensor for a capture,
++and the sensor prints one short line per management frame for the window. When
++it's done the bridge renames the file to capture-<id>.jsonl; this module reads
++it, deletes it, turns each line into the same event dict
++``wifi_defense._frame_to_event()`` makes, and runs ``wifi_defense.analyze()``
++unchanged.
++
++What it can't do: Airtime & link quality, Client isolation and the deep scan
++need data frames, which the sensor doesn't send; and the sensor has no 6 GHz.
++"""
++
++import json
++import os
++import secrets
++import time
++
++IFACE = "heimdallr"
++LABEL = "Heimdallr sensor (XIAO)"
++CAPTURE_DIR = "/run/heimdallr"
++STATUS_PATH = "/var/lib/heimdallr/status.json"
++REQUEST = "capture-request.json"
++WAIT_EXTRA_S = 20          # on top of the window: the bridge's own timeout is 10 s
++POLL_S = 0.25
++BEACON_EXPAND_MAX = 50     # a line stands for at most this many beacons in the counts
++
++MONITOR_NOTE = ("No need: the Heimdallr sensor is always listening. Choose it and press Scan.")
++DATA_FRAMES_NOTE = ("This needs a USB adapter in monitor mode: the Heimdallr sensor only "
++                    "sends management frames.")
++DEEP_NOTE = "deep scan not available with the Heimdallr sensor (it needs EAPOL frames)"
++
++_KINDS = {0: "assoc_req", 2: "reassoc_req", 5: "probe_resp", 8: "beacon",
++          10: "disassoc", 11: "auth", 12: "deauth"}
++_SECURITY = {"open": "Open", "wep": "WEP", "wpa": "WPA"}   # anything else with RSN is "WPA2/3"
++
++
++def _read_status():
++    try:
++        with open(STATUS_PATH, encoding="utf-8") as fh:
++            data = json.load(fh)
++        return data if isinstance(data, dict) else None
++    except (OSError, ValueError):
++        return None
++
++
++def adapter():
++    """WiFi Defense's adapter-list entry for the sensor, or None if Heimdallr isn't installed."""
++    status = _read_status()
++    if status is None:
++        return None
++    connected = status.get("state") == "connected"
++    capable = (status.get("node_config") or {}).get("capture") is True
++    if not connected:
++        why = " (not connected)"
++    elif not capable:
++        why = " (update its firmware to 0.6.0)"
++    else:
++        why = ""
++    return {"iface": IFACE, "phy": None, "type": "sensor", "label": LABEL + why,
++            "monitor_capable": connected and capable, "is_monitor": False, "sensor": True}
++
++
++def line_to_events(rec, t0):
++    """One sensor frame line -> WiFi Defense event dicts (a beacon line may stand for several)."""
++    kind = _KINDS.get(rec.get("k"))
++    if kind is None:
++        return []
++    ms = rec.get("ms")
++    rc = rec.get("rc")
++    ev = {
++        "kind": kind,
++        "src": (rec.get("s") or "").lower() or None,
++        "dst": (rec.get("d") or "").lower() or None,
++        "bssid": (rec.get("b") or "").lower() or None,
++        "ssid": rec.get("ss") if isinstance(rec.get("ss"), str) else None,
++        "channel": rec.get("ch") if isinstance(rec.get("ch"), int) else None,
++        "rssi": rec.get("r") if isinstance(rec.get("r"), int) else None,
++        "reason": rc if isinstance(rc, int) else None,
++        "protected": bool(rec.get("p")),
++        "ts": t0 + (ms / 1000.0 if isinstance(ms, (int, float)) else 0.0),
++    }
++    if kind in ("beacon", "probe_resp"):
++        ev["security"] = _SECURITY.get(rec.get("sec"), "WPA2/3")
++    n = rec.get("n")
++    copies = min(n, BEACON_EXPAND_MAX) if kind == "beacon" and isinstance(n, int) and n > 1 else 1
++    return [ev] + [dict(ev) for _ in range(copies - 1)]
++
++
++def read_capture(path, t0):
++    """Parse a finished capture file -> (events, done-line dict)."""
++    events, done = [], {}
++    with open(path, encoding="utf-8") as fh:
++        for line in fh:
++            try:
++                rec = json.loads(line)
++            except ValueError:
++                continue
++            if not isinstance(rec, dict):
++                continue
++            if rec.get("t") == "f":
++                events.extend(line_to_events(rec, t0))
++            elif rec.get("t") == "fdone":
++                done = rec
++    return events, done
++
++
++def capture(seconds, channel=None, directory=None, sleep=time.sleep, clock=time.monotonic):
++    """Ask the bridge for a capture and wait for it -> (events, done) or {"error": ...}."""
++    directory = directory or CAPTURE_DIR
++    if not os.path.isdir(directory):
++        return {"error": "The Heimdallr bridge isn't running (no %s). Start it with "
++                         "sudo systemctl start heimdallr-bridge." % directory}
++    cap_id = secrets.token_hex(6)
++    req = {"id": cap_id, "seconds": int(seconds), "channel": int(channel or 0)}
++    tmp = os.path.join(directory, ".request-%s.tmp" % cap_id)
++    final = os.path.join(directory, "capture-%s.jsonl" % cap_id)
++    t0 = time.time()
++    try:
++        with open(tmp, "w", encoding="utf-8") as fh:
++            json.dump(req, fh)
++        os.replace(tmp, os.path.join(directory, REQUEST))
++    except OSError as exc:
++        return {"error": "Couldn't send the capture request to the Heimdallr bridge: %s" % exc}
++    deadline = clock() + seconds + WAIT_EXTRA_S
++    while not os.path.exists(final):
++        if clock() > deadline:
++            return {"error": "The Heimdallr bridge didn't answer the capture request. "
++                             "Check it with: journalctl -u heimdallr-bridge -n 30"}
++        sleep(POLL_S)
++    try:
++        events, done = read_capture(final, t0)
++    finally:
++        try:
++            os.remove(final)
++        except OSError:
++            pass
++    if done.get("error"):
++        return {"error": done["error"]}
++    return events, done
++
++
++def source_note(done, channel=None):
++    """One line for the scan's status: source, channels heard, frames dropped."""
++    parts = ["Heimdallr sensor"]
++    chs = [c for c in (done.get("chs") or []) if isinstance(c, int)]
++    if chs:
++        parts.append("ch " + ", ".join(str(c) for c in chs))
++    elif not channel:
++        parts.append("no frames heard")
++    dropped = done.get("dropped")
++    if isinstance(dropped, int) and dropped > 0:
++        parts.append("the sensor dropped %d frames, so counts are a lower bound" % dropped)
++    return " · ".join(parts)
++
++
++def _own_ssids():
++    """Your networks from Heimdallr's settings (the Nodes tab), or [] when unset."""
++    try:
++        import heimdallr_view
++        return heimdallr_view._settings(heimdallr_view._read_json(heimdallr_view.CONFIG_PATH))["own_ssids"]
++    except Exception:
++        return []
++
++
++def mark_neighbour_twins(result, own_ssids=None):
++    """Wi-Fi Defense trusts every network it heard, so a neighbour's new radio
++    reads as an evil twin. With Heimdallr's list of your networks set, an evil
++    twin on a network that isn't yours becomes a warning ("neighbour_twin"):
++    still shown, no longer critical. Your networks, and Ragnar without the list,
++    are unchanged."""
++    if not isinstance(result, dict) or not isinstance(result.get("detections"), list):
++        return result
++    own = set(_own_ssids() if own_ssids is None else own_ssids)
++    if not own:
++        return result
++    changed = False
++    for d in result["detections"]:
++        if d.get("type") == "rogue_ap" and d.get("severity") == "evil_twin" and d.get("ssid") not in own:
++            d["severity"] = "neighbour_twin"
++            d["detail"] = ("SSID '%s' isn't one of your networks and was seen from untrusted BSSID(s) %s: "
++                           "most likely a neighbour's radio the trusted list hasn't heard yet. "
++                           "Press Trust current APs to add it. If you can't identify it, treat it "
++                           "as an evil twin." % (d.get("ssid"), ", ".join(d.get("rogue_bssids") or [])))
++            changed = True
++    if changed:
++        import wifi_defense
++        result["threat"] = wifi_defense._threat_level(result["detections"])
++    return result
++
++
++def do_scan(seconds, channel=None, deep=False):
++    """WiFi Defense's do_scan() for the sensor: same result shape, same analyze()."""
++    import wifi_defense
++    got = capture(seconds, channel)
++    if isinstance(got, dict):
++        return got
++    events, done = got
++    result = wifi_defense.analyze(events, baseline=wifi_defense.get_baseline(), window_secs=seconds,
++                                  thresholds=wifi_defense.get_thresholds())
++    result["deep"] = False
++    result.update({
++        "interface": IFACE, "monitor": None, "seconds": seconds, "channel": channel,
++        "timestamp": int(time.time()), "source": "heimdallr",
++        "channels_heard": done.get("chs") or [], "dropped": done.get("dropped") or 0,
++        "sensor_note": source_note(done, channel) + ("; " + DEEP_NOTE if deep else ""),
++    })
++    return mark_neighbour_twins(result)
 diff --git a/heimdallr_view.py b/heimdallr_view.py
 new file mode 100644
-index 0000000..878011d
+index 0000000..cc4ce01
 --- /dev/null
 +++ b/heimdallr_view.py
-@@ -0,0 +1,1271 @@
+@@ -0,0 +1,1477 @@
 +#!/usr/bin/env python3
 +"""heimdallr_view.py — read-only view of Heimdallr sensor nodes for the Mesh tab.
 +
@@ -588,7 +922,7 @@ index 0000000..878011d
 +import time
 +
 +# Version of this Heimdallr patch to Ragnar (heimdallr_bridge --report reads it).
-+VERSION = '0.11.0'
++VERSION = '0.13.0'
 +
 +STATUS_PATH = '/var/lib/heimdallr/status.json'
 +APS_PATH = '/var/lib/heimdallr/aps.json'
@@ -730,6 +1064,24 @@ index 0000000..878011d
 +    return clients[:MAX_CLIENTS], networks
 +
 +
++def _sweep_s(status):
++    """The sensor's sweep interval in seconds (0 = off), or None if its
++    firmware (or the bridge) can't sweep."""
++    v = status.get('sweep_s') if isinstance(status, dict) else None
++    return v if isinstance(v, int) and not isinstance(v, bool) else None
++
++
++def _listening(status):
++    """How the sensor listens, in words, for the AI."""
++    if not status.get('focus_channels'):
++        return 'hopping across all channels'
++    sweep = _sweep_s(status)
++    return 'focused on your channels %s, %s' % (
++        status.get('focus_channels'),
++        'visiting one other channel every %d s (radios elsewhere are heard within minutes)' % sweep if sweep
++        else 'not hearing other channels')
++
++
 +def _settings(cfg):
 +    cfg = cfg if isinstance(cfg, dict) else {}
 +    alerts = cfg.get('alerts') if isinstance(cfg.get('alerts'), dict) else {}
@@ -739,6 +1091,7 @@ index 0000000..878011d
 +        'trusted_bssids': lst(cfg.get('trusted_bssids')),
 +        'distrusted_bssids': lst(cfg.get('distrusted_bssids')),
 +        'focus_own_channels': bool(cfg.get('focus_own_channels')),
++        'focus_sweep': cfg.get('focus_sweep', True) is not False,
 +        'profile': alerts.get('profile') if alerts.get('profile') in PROFILES else 'alert',
 +        'watch': lst(alerts.get('watch')),
 +        'ignore': lst(alerts.get('ignore')),
@@ -756,6 +1109,120 @@ index 0000000..878011d
 +
 +def _after_clear(f, cleared):
 +    return cleared is None or (isinstance(f.get('ts'), (int, float)) and f['ts'] > cleared)
++
++
++# -- the network report card -------------------------------------------------------
++# Each radio's grade comes from the worst thing it advertises; a network's grade is
++# its worst radio's. Grading happens here, from aps.json, so the rules change with
++# the patch alone. wps / tkip / ft need firmware 0.5.0.
++
++GRADES = ('weak', 'fair', 'good', 'strong')
++# code: (grade it caps the radio at, or None for information only; badge; hover text)
++ISSUES = {
++    'open': ('weak', 'Open', 'Anyone nearby can join, and traffic isn\'t encrypted. Use WPA2 or WPA3, '
++             'or Enhanced Open (OWE) for a guest network.'),
++    'wep': ('weak', 'WEP', 'Broken encryption: can be cracked in minutes. Change to WPA2 or WPA3.'),
++    'wpa1': ('weak', 'WPA1', 'Broken encryption: can be cracked. Change to WPA2 or WPA3.'),
++    'tkip': ('weak', 'TKIP', 'Old encryption still allowed for devices that ask for it. Allow AES (CCMP) only.'),
++    'wps': ('weak', 'WPS on', 'Its PIN can often be guessed, which gives away the Wi-Fi password. '
++            'Turn WPS off on this AP.'),
++    'wps_active': ('weak', 'WPS active', 'Someone pressed the WPS button: for about two minutes, any device '
++                   'can join. If nobody here did, find out who.'),
++    'transition': ('fair', 'Transition', 'Accepts both WPA2 and WPA3, so an attacker can push devices down '
++                   'to WPA2. Needed while older devices remain; PMF Readiness shows which.'),
++    'pmf_off': ('fair', 'PMF off', 'Devices can be knocked off with forged deauths. See PMF Readiness.'),
++    'wps_locked': (None, 'WPS locked', 'The AP has locked WPS PIN entry, usually after failed attempts: '
++                   'someone may have tried to guess the PIN. Turn WPS off.'),
++    'ft': (None, '802.11r', 'Fast roaming. Fine on its own; noted because some older devices fail to join '
++           'with it on.'),
++    'hidden': (None, 'Hidden', 'Hiding the name adds no security, and devices ask for it by name wherever '
++               'they go.'),
++}
++CARD_LIMITS = ("A grade can't see the Wi-Fi password's strength, or which login method an Enterprise "
++               "network uses: check those too.")
++
++
++def _radio_grade(a):
++    """(grade or None if it can't be graded, [issue codes]) for one aps.json entry."""
++    sec, pmf = a.get('sec') or '', a.get('pmf')
++    issues = []
++    issues += {'open': ['open'], 'wep': ['wep'], 'wpa': ['wpa1']}.get(sec, [])
++    if a.get('tkip'):
++        issues.append('tkip')
++    wps = a.get('wps') or 0
++    if wps:
++        issues.append('wps_active' if wps == 2 else 'wps')
++    if a.get('wps_locked'):
++        issues.append('wps_locked')
++    if sec == 'wpa2/wpa3':
++        issues.append('transition')
++    if sec == 'wpa2' and pmf == 0:
++        issues.append('pmf_off')
++    if a.get('ft'):
++        issues.append('ft')
++    if a.get('hidden'):
++        issues.append('hidden')
++    caps = [ISSUES[i][0] for i in issues if ISSUES[i][0]]
++    if caps:
++        return min(caps, key=GRADES.index), issues
++    if sec == 'wpa3' or (sec == 'enterprise' and pmf == 2):
++        return 'strong', issues
++    if sec in ('wpa2', 'enterprise', 'owe'):
++        return 'good', issues
++    return None, issues
++
++
++def _report_card(raw_aps, settings, learned):
++    """One row per network of yours, from its trusted radios (untrusted ones are
++    evil-twin findings, not part of your network)."""
++    rows = []
++    newer = any(isinstance(a, dict) and 'wps' in a for a in raw_aps.values())
++    for ssid in settings['own_ssids']:
++        radios = []
++        for b, a in raw_aps.items():
++            if not isinstance(a, dict) or a.get('ssid') != ssid or a.get('gone_since'):
++                continue
++            if _trust_state(b, ssid, settings, learned) not in ('manual', 'learned', 'same_ap'):
++                continue
++            grade, issues = _radio_grade(a)
++            radios.append({'bssid': b, 'grade': grade, 'issues': issues, 'sec': a.get('sec') or '',
++                           'pmf': a.get('pmf')})
++        if not radios:
++            rows.append({'ssid': ssid, 'radios': 0, 'grade': None, 'issues': [], 'summary': 'not heard yet'})
++            continue
++        graded = [r['grade'] for r in radios if r['grade']]
++        grade = min(graded, key=GRADES.index) if graded else None
++        counts = {}
++        for r in radios:
++            for i in r['issues']:
++                counts[i] = counts.get(i, 0) + 1
++        issues = [{'code': i, 'radios': n, 'label': ISSUES[i][1], 'why': ISSUES[i][2],
++                   'grade': ISSUES[i][0]} for i, n in counts.items()]
++        issues.sort(key=lambda x: (GRADES.index(x['grade']) if x['grade'] else 9, x['code']))
++        secs = sorted({r['sec'] for r in radios if r['sec']})
++        pmfs = sorted({r['pmf'] for r in radios if isinstance(r['pmf'], int)})
++        summary = ' / '.join(secs) or '?'
++        if len(pmfs) == 1:
++            summary += ' · PMF ' + PMF_WORD.get(pmfs[0], '?')
++        # Only differences that matter for security: 802.11r on one radio, or a
++        # hidden network next to a named one, isn't an inconsistency.
++        profiles = {(r['sec'], r['pmf'], tuple(sorted(i for i in r['issues'] if ISSUES[i][0])))
++                    for r in radios}
++        differs = None
++        if len(profiles) > 1:
++            worst = [r for r in radios if r['grade'] == grade] if grade else []
++            if worst and len(worst) < len(radios):
++                odd = sorted({ISSUES[i][1] for r in worst for i in r['issues'] if ISSUES[i][0] == grade})
++                differs = '%d of %d radios differ%s' % (len(worst), len(radios), (': ' + ', '.join(odd)) if odd else '')
++            else:
++                differs = 'its radios have different settings'
++        rows.append({'ssid': ssid, 'radios': len(radios), 'grade': grade, 'issues': issues,
++                     'summary': summary, 'differs': differs,
++                     'worst': [r['bssid'] for r in radios if grade and r['grade'] == grade]})
++    return {'networks': rows, 'limits': CARD_LIMITS,
++            'firmware_note': None if newer or not raw_aps else
++            'Update the sensor firmware to 0.5.0 or later for the WPS and TKIP checks: the grades now see '
++            'only security and PMF.'}
 +
 +
 +def _trust_state(bssid, ssid, settings, learned):
@@ -857,7 +1324,7 @@ index 0000000..878011d
 +
 +def update_settings(payload, path=None):
 +    """Validate and merge settings into the bridge config; returns the new settings.
-+    Keys (all optional): own_ssids, profile, focus_own_channels, watch, ignore,
++    Keys (all optional): own_ssids, profile, focus_own_channels, focus_sweep, watch, ignore,
 +    and the single actions trust / untrust (one BSSID). Other config keys are
 +    kept as they are. Raises ValueError for invalid input."""
 +    path = path or CONFIG_PATH
@@ -909,6 +1376,8 @@ index 0000000..878011d
 +        cfg['forget_request'] = {'older_than_s': older, 'at': round(time.time())}
 +    if 'focus_own_channels' in payload:
 +        cfg['focus_own_channels'] = bool(payload['focus_own_channels'])
++    if 'focus_sweep' in payload:
++        cfg['focus_sweep'] = bool(payload['focus_sweep'])
 +    if 'watch' in payload:
 +        alerts['watch'] = _clean_macs(payload['watch'], prefixes=True)
 +    if 'ignore' in payload:
@@ -1156,6 +1625,39 @@ index 0000000..878011d
 +    return _ai_name(name) or IP_ONLY_NAME
 +
 +
++def report_card_context():
++    """Evidence for an AI assessment of your networks' report card: the grades
++    and their reasons, worked out here (the model only words them). None when
++    no network of yours is set."""
++    cfg = _read_json(CONFIG_PATH)
++    settings = _settings(cfg)
++    if not settings['own_ssids']:
++        return None
++    aps = _read_json(APS_PATH)
++    aps = aps if isinstance(aps, dict) else {}
++    trust = _read_json(TRUST_PATH)
++    learned = trust.get('learned') if isinstance(trust, dict) and isinstance(trust.get('learned'), dict) else {}
++    card = _report_card(aps, settings, learned)
++    nets, facts, fixes = [], [], []
++    for n in card['networks']:
++        if not n['radios']:
++            facts.append("'%s' hasn't been heard yet: no grade." % n['ssid'])
++            continue
++        nets.append({'network': n['ssid'], 'grade': n['grade'] or 'not graded', 'radios': n['radios'],
++                     'security': n['summary'],
++                     'issues': ['%s on %d of %d radio(s): %s' % (i['label'], i['radios'], n['radios'], i['why'])
++                                for i in n['issues']]})
++        facts.append("'%s' is graded %s%s." % (n['ssid'], n['grade'] or 'not graded',
++                                               ' (%s)' % n['differs'] if n.get('differs') else ''))
++        for i in n['issues']:
++            if i['grade']:
++                fixes.append((GRADES.index(i['grade']), "'%s': %s" % (n['ssid'], i['why'])))
++    fixes.sort(key=lambda x: x[0])
++    return {'kind': 'report_card', 'subject': nets, 'key_facts': facts, 'networks': nets,
++            'fix_order': [f for _, f in fixes][:8], 'limits': card['limits'],
++            'firmware_note': card['firmware_note']}
++
++
 +def ai_context(kind, ts=None, detector=None, mac=None, now=None):
 +    """Evidence for an AI explanation of one finding (kind='finding', matched by
 +    its ts and detector) or one device (kind='device', by MAC). MAC addresses
@@ -1235,8 +1737,7 @@ index 0000000..878011d
 +
 +    sensor = {
 +        'profile': settings.get('profile'),
-+        'listening': ('focused on your channels %s' % status.get('focus_channels'))
-+                     if status.get('focus_channels') else 'hopping across all channels',
++        'listening': _listening(status),
 +        'your_networks': settings.get('own_ssids'),
 +    }
 +
@@ -1324,6 +1825,7 @@ index 0000000..878011d
 +            'related_findings': related, 'sensor': sensor}
 +
 +
++NEW_DETECTORS = ('karma_ap', 'beacon_flood', 'join_flood', 'csa_spoof', 'own_ap_channel_switch')
 +RESTART_NEAR_S = 300      # a restart this close to a finding is mentioned in its facts
 +
 +
@@ -1412,6 +1914,28 @@ index 0000000..878011d
 +                         % (' (%d frames in %s s)' % (n, win) if isinstance(n, int) and win else ''))
 +    elif det == 'deauth_flood':
 +        facts.append('The frames were addressed to individual devices (%s of them), not broadcast.' % (f.get('targets') or 'several'))
++    elif det == 'karma_ap':
++        facts.append('This one radio used %s different network names within a minute. A real access point uses one '
++                     'name per radio address, so this is the signature of a rogue AP answering as whatever network '
++                     'devices ask for (Karma / MANA). No innocent cause is known.' % (f.get('names') or 'several'))
++    elif det == 'beacon_flood':
++        facts.append('%s radios were heard for the first time within one minute, %s of them with random '
++                     "(locally administered) addresses. Real access points almost always use their maker's "
++                     'addresses; a crowd arriving nearby brings real addresses.'
++                     % (f.get('new_aps') or 'Many', f.get('random') or 'many'))
++    elif det == 'join_flood':
++        facts.append('%s join requests from %s devices (%s with random addresses) arrived within 10 s. An AP '
++                     "restart makes every device rejoin at once, but those are the owner's own devices, not "
++                     'dozens of new ones.' % (f.get('frames') or 'Many', f.get('senders') or 'many', f.get('random') or '?'))
++    elif det == 'csa_spoof':
++        facts.append('A channel switch announcement for this AP was judged FAKE by the sensor: %s'
++                     % ('the AP kept beaconing on its old channel after the switch was due.'
++                        if 'still beaconing' in (f.get('summary') or '') else
++                        "its signal did not match the AP's usual signal."))
++    elif det == 'own_ap_channel_switch':
++        facts.append('The AP announced a move to ch %s. Access points do this after detecting radar on a DFS '
++                     'channel (52-144) or when auto-channel picks a better one.' % (f.get('to') or '?'))
++    new_kind = det in NEW_DETECTORS
 +    if isinstance(f.get('reasons'), dict):
 +        facts.append('Reason codes: %s.' % '; '.join('%s x%s' % (_reason(k), n) for k, n in f['reasons'].items()))
 +    elif f.get('reason') is not None:
@@ -1424,7 +1948,9 @@ index 0000000..878011d
 +    beacon = sap.get('rssi')
 +    frame = f.get('rssi')
 +    base_n, base_avg, base_dev = sap.get('rssi_n'), sap.get('rssi_avg'), sap.get('rssi_dev')
-+    if (isinstance(base_n, int) and base_n >= 5 and isinstance(base_avg, (int, float))
++    if new_kind:
++        pass                      # not deauths: the signal check below is about deauth senders
++    elif (isinstance(base_n, int) and base_n >= 5 and isinstance(base_avg, (int, float))
 +            and isinstance(base_dev, (int, float)) and isinstance(frame, (int, float))):
 +        # Firmware 0.4.0+: the AP's usual beacon signal and how much it varies,
 +        # from many beacons, instead of one noisy sample.
@@ -1457,7 +1983,7 @@ index 0000000..878011d
 +    restart = _restart_near(aps, [src, bssid], ts)
 +    if restart:
 +        facts.append(restart)
-+    pmf = ap.get('pmf') if isinstance(ap, dict) else None
++    pmf = ap.get('pmf') if isinstance(ap, dict) and not new_kind else None
 +    if pmf == 2:
 +        facts.append('PMF is REQUIRED on this network, so forged deauths are ignored by its devices.')
 +    elif pmf == 1:
@@ -1559,7 +2085,7 @@ index 0000000..878011d
 +    return {
 +        'what': 'Heimdallr, a passive 2.4/5 GHz sensor recording deauth/disassoc frames, AP radios and device joins',
 +        'sensor': ('connected' if node['connected'] else 'not reporting') + ', ' +
-+                  ('focused on your channels' if status.get('focus_channels') else 'hopping all channels') +
++                  _listening(status) +
 +                  ', alert profile ' + str(node.get('profile') or settings['profile']),
 +        'findings_last_24h': len(day),
 +        **({'findings_cleared': '%d earlier finding(s) were cleared by the user at %s as dealt with and are not '
@@ -1570,6 +2096,15 @@ index 0000000..878011d
 +        'top_findings': top_findings,
 +        'your_networks': own,
 +        'untrusted_radios_using_your_names': untrusted[:5],
++        'report_card': ["'%s': %s%s" % (n['ssid'], n['grade'] or 'not graded',
++                                        (' (' + ', '.join('%s on %d radio(s)' % (i['label'], i['radios'])
++                                                          for i in n['issues'] if i['grade']) + ')')
++                                        if any(i['grade'] for i in n['issues']) else '')
++                        for n in _report_card(aps, settings, learned)['networks'] if n['radios']][:6],
++        **({'coverage_gap': "Channel focus is on without the slow sweep, so the sensor can't hear an impersonator "
++                            'of your network on another channel. Recommend turning the sweep on in Heimdallr '
++                            'Settings (needs firmware 0.5.0 or later).'}
++           if status.get('focus_channels') and not _sweep_s(status) else {}),
 +        'pmf_readiness': pmf,
 +    }
 +
@@ -1777,6 +2312,8 @@ index 0000000..878011d
 +                'trust': _trust_state(bssid, a.get('ssid') or '', settings, learned),
 +                'gone_since': a.get('gone_since'),
 +                'last_restart': (a.get('restarts') or [None])[-1],
++                'grade': _radio_grade(a)[0],
++                'issues': _radio_grade(a)[1],
 +            })
 +        aps.sort(key=lambda a: ((a['ssid'] or '~').lower(), a['ch'] or 0, a['bssid']))
 +        _mark_siblings(aps)
@@ -1811,6 +2348,7 @@ index 0000000..878011d
 +    own = {
 +        'learning': (status or {}).get('learning') or {} if isinstance(status, dict) else {},
 +        'focus_channels': (status or {}).get('focus_channels') if isinstance(status, dict) else None,
++        'sweep_s': _sweep_s(status),
 +        'last_forget': (status or {}).get('last_forget') if isinstance(status, dict) else None,
 +        'last_fresh': (status or {}).get('last_fresh') if isinstance(status, dict) else None,
 +        'untrusted': sum(1 for a in aps if a['trust'] in ('untrusted', 'distrusted')),
@@ -1830,7 +2368,39 @@ index 0000000..878011d
 +        'aps': aps[:MAX_APS],
 +        'aps_total': len(aps),
 +        'findings': findings,
++        'report_card': _report_card(raw if isinstance(raw, dict) else {}, settings, learned),
++        'issue_text': {k: {'label': v[1], 'why': v[2], 'grade': v[0]} for k, v in ISSUES.items()},
 +    }
+diff --git a/pineap_watch.py b/pineap_watch.py
+index dc48b98..d63b19f 100755
+--- a/pineap_watch.py
++++ b/pineap_watch.py
+@@ -103,6 +103,7 @@ _RF_WEIGHTS = {
+     ("rogue_ap", "xbssid_pool"): 20,      # same pool smeared across many BSSIDs
+     ("rogue_ap", "evil_twin"): 16,
+     ("rogue_ap", "duplicate_ssid"): 8,
++    ("rogue_ap", "neighbour_twin"): 8,    # Heimdallr patch: as duplicate_ssid
+     ("rogue_ap", "spoofed_bssid"): 14,    # LA/multicast BSSID = randomized rig
+     ("deauth", "flood"): 12,              # reaping clients into the pool
+     ("deauth", "seen"): 3,
+diff --git a/report_common.py b/report_common.py
+index 9356cd1..29df004 100755
+--- a/report_common.py
++++ b/report_common.py
+@@ -270,11 +270,13 @@ _DEF_TYPE_LABEL = {
+ _DEF_SEV_LABEL = {
+     'flood': 'FLOOD', 'evil_twin': 'EVIL TWIN', 'karma': 'KARMA',
+     'duplicate_ssid': 'DUPLICATE SSID', 'beacon_warn': 'WARNING',
++    'neighbour_twin': 'NOT YOUR NETWORK',  # Heimdallr patch
+     'seen': 'OBSERVED',
+ }
+ _DEF_SEV_COLOR = {
+     'flood': '#dc2626', 'evil_twin': '#dc2626', 'karma': '#dc2626',
+     'duplicate_ssid': '#ea580c', 'beacon_warn': '#ea580c', 'seen': '#64748b',
++    'neighbour_twin': '#ea580c',  # Heimdallr patch
+ }
+ 
+ 
 diff --git a/watchtower.py b/watchtower.py
 index 7b1553c..9c83376 100755
 --- a/watchtower.py
@@ -1848,9 +2418,21 @@ index 7b1553c..9c83376 100755
  
  # Directories globbed for `*.jsonl`; the basename becomes the source name. This is
 diff --git a/web/index_modern.html b/web/index_modern.html
-index dd7ea11..6d23e42 100644
+index dd7ea11..8920314 100644
 --- a/web/index_modern.html
 +++ b/web/index_modern.html
+@@ -4084,9 +4084,9 @@
+                 <div class="overflow-x-auto">
+                     <table class="w-full text-sm">
+                         <thead><tr class="text-left text-gray-400 border-b border-slate-800">
+-                            <th class="py-1 pr-2">SSID</th><th class="py-1 pr-2">BSSID</th><th class="py-1 pr-2">Ch</th><th class="py-1 pr-2">RSSI</th><th class="py-1 pr-2">Beacons</th>
++                            <th class="py-1 pr-2">SSID</th><th class="py-1 pr-2">BSSID</th><th class="py-1 pr-2">Band</th><th class="py-1 pr-2">Ch</th><th class="py-1 pr-2">RSSI</th><th class="py-1 pr-2">Beacons</th>
+                         </tr></thead>
+-                        <tbody id="wifidef-ap-tbody"><tr><td colspan="5" class="py-4 text-center text-gray-500">Enable monitor mode and press <span class="text-gray-300">Scan</span>.</td></tr></tbody>
++                        <tbody id="wifidef-ap-tbody"><tr><td colspan="6" class="py-4 text-center text-gray-500">Enable monitor mode and press <span class="text-gray-300">Scan</span>.</td></tr></tbody>
+                     </table>
+                 </div>
+             </div>
 @@ -4441,6 +4441,7 @@
                      <button id="mesh-nav-transfer" onclick="showMeshView('transfer')" class="px-3 py-1.5 rounded-lg text-sm bg-slate-700 text-gray-300 hover:text-white transition-colors">File Transfer<span id="mesh-inbox-badge" class="hidden ml-1.5 text-xs bg-amber-500 text-slate-900 font-bold px-1.5 rounded-full">0</span></button>
                      <button id="mesh-nav-share" onclick="showMeshView('share')" class="px-3 py-1.5 rounded-lg text-sm bg-slate-700 text-gray-300 hover:text-white transition-colors">Mesh Share</button>
@@ -1859,7 +2441,7 @@ index dd7ea11..6d23e42 100644
                  </div>
              </div>
  
-@@ -4819,6 +4820,172 @@
+@@ -4819,6 +4820,183 @@
                  </div>
              </div><!-- /mesh-view-cyd -->
  
@@ -1907,6 +2489,14 @@ index dd7ea11..6d23e42 100644
 +                    </div>
 +
 +                    <div id="heimdallr-pane-aps" class="hidden">
++                        <div id="heimdallr-card" class="hidden mb-4 bg-slate-800/40 border border-slate-700 rounded-lg p-3">
++                            <div class="flex items-center justify-between gap-2 mb-2 flex-wrap">
++                                <h4 class="font-semibold text-sm">Your networks <span class="text-xs text-gray-500 font-normal">— graded by their weakest radio</span></h4>
++                                <button id="heimdallr-card-ai" onclick="heimdallrExplainCard(this)" class="hidden text-xs px-2 py-1 rounded bg-purple-700/60 hover:bg-purple-600 text-white">Explain with AI</button>
++                            </div>
++                            <div id="heimdallr-card-rows" class="divide-y divide-slate-700/50"></div>
++                            <p id="heimdallr-card-note" class="text-xs text-gray-500 mt-2"></p>
++                        </div>
 +                        <div class="flex items-center justify-between gap-2 mb-2 flex-wrap">
 +                            <h4 class="font-semibold">Learned APs <span id="heimdallr-aps-count" class="text-xs text-gray-500 font-normal"></span></h4>
 +                            <div class="flex items-center gap-3 flex-wrap">
@@ -1993,8 +2583,11 @@ index dd7ea11..6d23e42 100644
 +
 +                        <div class="mt-4">
 +                            <label class="flex items-start gap-2 text-sm cursor-pointer"><input id="heimdallr-set-focus" type="checkbox" class="mt-1 rounded bg-slate-900 border-slate-700">
-+                                <span><span class="text-gray-200">Listen only on your networks' channels</span> <span class="text-gray-500">— deauth attacks on your network happen on your APs' channels, so the sensor catches far more of them. It stops hearing other channels; turning this off restores its previous channel list.</span></span></label>
++                                <span><span class="text-gray-200">Listen only on your networks' channels</span> <span class="text-gray-500">— deauth attacks on your network happen on your APs' channels, so the sensor catches far more of them. Other channels are only heard by the sweep below; turning this off restores its previous channel list.</span></span></label>
 +                            <p id="heimdallr-set-focus-now" class="text-xs text-gray-500 mt-1 ml-6"></p>
++                            <label class="flex items-start gap-2 text-sm cursor-pointer mt-2 ml-6"><input id="heimdallr-set-sweep" type="checkbox" class="mt-1 rounded bg-slate-900 border-slate-700">
++                                <span><span class="text-gray-200">Still sweep the other channels, slowly</span> <span class="text-gray-500">— while focused, visit one other channel every 10 seconds, so an impersonator of your network on another channel is still heard, within a few minutes. Costs your channels about 2.5% of listening time. Turn it off only while chasing a problem on your channels.</span></span></label>
++                            <p id="heimdallr-set-sweep-now" class="text-xs text-gray-500 mt-1 ml-12"></p>
 +                        </div>
 +
 +                        <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mt-4">
@@ -2027,17 +2620,17 @@ index dd7ea11..6d23e42 100644
 +                    </div>
 +                </div>
 +            </div><!-- /mesh-view-heimdallr -->
-+            <script src="/web/scripts/heimdallr.js?v=0.11.0" defer></script>
++            <script src="/web/scripts/heimdallr.js?v=0.13.0" defer></script>
 +
              <!-- File Transfer view -->
              <div id="mesh-view-transfer" class="hidden">
                  <div class="glass rounded-xl p-6">
 diff --git a/web/scripts/heimdallr.js b/web/scripts/heimdallr.js
 new file mode 100644
-index 0000000..360579d
+index 0000000..1d266c2
 --- /dev/null
 +++ b/web/scripts/heimdallr.js
-@@ -0,0 +1,648 @@
+@@ -0,0 +1,731 @@
 +// Heimdallr Nodes tab (Ragnar Mesh → Heimdallr Nodes): passive 2.4/5 GHz deauth
 +// sensors on USB, read through the Heimdallr bridge's files by heimdallr_view.py.
 +// Kept in its own file, like skyview.js, so Ragnar's own script and its cache
@@ -2345,9 +2938,68 @@ index 0000000..360579d
 +    }
 +}
 +
++// -- Network report card (top of Access Points) ------------------------------------
++
++const _HEIMDALLR_GRADE_CLS = { weak: 'text-red-400', fair: 'text-amber-400', good: 'text-sky-300', strong: 'text-green-400' };
++let _heimdallrCardNet = null;      // "Show radios": the network the list is narrowed to
++
++function _heimdallrBadges(codes) {
++    const text = ((_heimdallrData || {}).issue_text) || {};
++    return (codes || []).map(c => {
++        const t = text[c] || { label: c, why: '' };
++        const cls = t.grade === 'weak' ? 'bg-red-900/60 text-red-200' : t.grade === 'fair' ? 'bg-amber-900/50 text-amber-200' : 'bg-slate-700 text-gray-300';
++        return `<span class="ml-1 px-1.5 rounded text-[11px] whitespace-nowrap ${cls}" title="${escapeAttr(t.why || '')}">${escapeHtml(t.label || c)}</span>`;
++    }).join('');
++}
++
++function _renderHeimdallrCard() {
++    const box = document.getElementById('heimdallr-card');
++    const rowsBox = document.getElementById('heimdallr-card-rows');
++    if (!box || !rowsBox) return;
++    const card = (_heimdallrData || {}).report_card || {};
++    const nets = card.networks || [];
++    box.classList.toggle('hidden', !nets.length);
++    if (!nets.length) return;
++    rowsBox.innerHTML = nets.map(n => {
++        const grade = n.grade
++            ? `<span class="font-semibold ${_HEIMDALLR_GRADE_CLS[n.grade] || ''}">${escapeHtml(n.grade)}</span>`
++            : `<span class="text-gray-500">${n.radios ? 'not graded' : '–'}</span>`;
++        const issues = (n.issues || []).map(i => {
++            const t = (((_heimdallrData || {}).issue_text) || {})[i.code] || {};
++            const cls = i.grade === 'weak' ? 'text-red-300' : i.grade === 'fair' ? 'text-amber-300' : 'text-gray-400';
++            return `<span class="${cls}" title="${escapeAttr(i.why || t.why || '')}">${escapeHtml(i.label)}${n.radios > 1 ? ` (${i.radios} of ${n.radios})` : ''}</span>`;
++        }).join('<span class="text-gray-600"> · </span>');
++        const shown = _heimdallrCardNet === n.ssid;
++        return `<div class="py-1.5 flex items-center gap-3 flex-wrap text-sm">
++            <span class="font-medium min-w-[8rem] truncate">${escapeHtml(n.ssid)}</span>
++            <span class="text-gray-500 text-xs whitespace-nowrap">${n.radios ? n.radios + ' radio' + (n.radios === 1 ? '' : 's') : 'not heard yet'}</span>
++            <span class="text-gray-300 text-xs">${escapeHtml(n.summary || '')}</span>
++            <span class="text-xs flex-1 min-w-[10rem]">${issues}${n.differs ? `<span class="text-amber-300"> · ${escapeHtml(n.differs)}</span>` : ''}</span>
++            <span class="w-16 text-right">${grade}</span>
++            ${n.radios ? `<button onclick="heimdallrCardShow(${escapeAttr(JSON.stringify(n.ssid))})" class="text-xs text-sky-400 hover:underline whitespace-nowrap">${shown ? 'show all' : 'show radios'}</button>` : '<span class="w-[5.5rem]"></span>'}
++        </div>`;
++    }).join('');
++    const note = document.getElementById('heimdallr-card-note');
++    if (note) note.textContent = [card.firmware_note, card.limits].filter(Boolean).join(' ');
++    const ai = document.getElementById('heimdallr-card-ai');
++    if (ai) ai.classList.toggle('hidden', !(_heimdallrData || {}).ai_enabled || !nets.some(n => n.radios));
++}
++
++// "Show radios": narrow the list to one network, the radios behind its grade first.
++function heimdallrCardShow(ssid) {
++    _heimdallrCardNet = _heimdallrCardNet === ssid ? null : ssid;
++    renderHeimdallrAps();
++    if (_heimdallrCardNet) document.getElementById('heimdallr-aps-body')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
++}
++
++function heimdallrExplainCard(btn) {
++    return _heimdallrAiRun('/api/ai/heimdallr-explain', { kind: 'report_card' }, 'AI assessment: your networks', btn);
++}
++
 +function renderHeimdallrAps() {
 +    const body = document.getElementById('heimdallr-aps-body');
 +    if (!body) return;
++    _renderHeimdallrCard();
 +    const q = ((document.getElementById('heimdallr-aps-filter') || {}).value || '').trim().toLowerCase();
 +    const pmfText = { 0: 'off', 1: 'optional', 2: 'required' };
 +    const hasOwn = (((_heimdallrData || {}).settings || {}).own_ssids || []).length > 0;
@@ -2362,15 +3014,20 @@ index 0000000..360579d
 +    }
 +    const ownOnly = hasOwn && ownCb && ownCb.checked;
 +    const order = { untrusted: 0, distrusted: 1 };
++    const net = _heimdallrCardNet;
++    const worst = new Set(((((_heimdallrData || {}).report_card || {}).networks || []).find(n => n.ssid === net) || {}).worst || []);
 +    const rows = _heimdallrAps
-+        .filter(a => !ownOnly || a.trust)
++        .filter(a => net === null ? (!ownOnly || a.trust) : a.ssid === net)
 +        .filter(a => !q || [a.ssid, a.bssid, String(a.ch), a.sec, a.band].some(v => String(v || '').toLowerCase().includes(q)))
-+        .sort((x, y) => (order[x.trust] ?? 2) - (order[y.trust] ?? 2));
++        .sort((x, y) => net !== null
++            ? (worst.has(y.bssid) - worst.has(x.bssid))
++            : (order[x.trust] ?? 2) - (order[y.trust] ?? 2));
 +    const count = document.getElementById('heimdallr-aps-count');
 +    if (count) {
 +        // "19 of 80 radios" while a filter hides some, so the hidden neighbours are obvious.
 +        const total = (_heimdallrData || {}).aps_total || _heimdallrAps.length;
-+        count.textContent = (!total ? '' : (rows.length < total ? `— ${rows.length} of ${total} radios` : `— ${total} radios`)) + _heimdallrForgetNote();
++        count.textContent = (!total ? '' : (rows.length < total ? `— ${rows.length} of ${total} radios` : `— ${total} radios`))
++            + (net !== null ? ` · ${net} only` : '') + _heimdallrForgetNote();
 +    }
 +    if (!rows.length) {
 +        body.innerHTML = `<tr><td colspan="9" class="py-3 text-gray-500">${_heimdallrAps.length ? 'No matches.' : 'No APs learned yet.'}</td></tr>`;
@@ -2381,7 +3038,7 @@ index 0000000..360579d
 +        <td class="py-1.5 pr-3 whitespace-nowrap">${_heimdallrTrustCell(a)}</td>
 +        <td class="py-1.5 pr-3 text-gray-400 whitespace-nowrap">${escapeHtml(a.band || '')}</td>
 +        <td class="py-1.5 pr-3">${escapeHtml(String(a.ch ?? ''))}</td>
-+        <td class="py-1.5 pr-3">${escapeHtml(a.sec || '')}</td>
++        <td class="py-1.5 pr-3">${escapeHtml(a.sec || '')}${_heimdallrBadges((a.issues || []).filter(c => !(c === 'pmf_off' || c === 'hidden')))}</td>
 +        <td class="py-1.5 pr-3 ${a.pmf === 0 ? 'text-amber-400' : 'text-gray-300'}">${escapeHtml(pmfText[a.pmf] ?? '')}</td>
 +        <td class="py-1.5 pr-3 text-gray-400 whitespace-nowrap">${a.rssi != null ? escapeHtml(String(a.rssi)) + ' dBm' : ''}</td>
 +        <td class="py-1.5 pr-3 whitespace-nowrap ${_heimdallrHeardCls(a.last_seen)}">${a.last_seen ? escapeHtml(_cydAgo(Math.max(0, Math.round(Date.now() / 1000 - a.last_seen)))) : ''}${_heimdallrRestartNote(a)}</td>
@@ -2635,6 +3292,18 @@ index 0000000..360579d
 +    const fp = document.getElementById('heimdallr-set-focus-now');
 +    if (fp) fp.textContent = s.focus_own_channels && own.focus_channels && own.focus_channels.length
 +        ? 'Listening on channels ' + own.focus_channels.join(', ') : '';
++    const sp = document.getElementById('heimdallr-set-sweep-now');
++    if (sp) {
++        let t = '';
++        if (s.focus_own_channels) {
++            if (own.sweep_s === null || own.sweep_s === undefined) t = "This sensor can't sweep yet: update the firmware to 0.5.0 or later with the web flasher. Until then, other channels go unheard.";
++            else if (own.sweep_s) t = `Sweeping: one other channel every ${own.sweep_s} s.`;
++            else if (s.focus_sweep) t = 'Starting the sweep…';
++            else t = 'Sweep off: an impersonator on another channel would go unheard.';
++        }
++        sp.textContent = t;
++        sp.className = 'text-xs mt-1 ml-12 ' + (s.focus_own_channels && !own.sweep_s ? 'text-amber-400' : 'text-gray-500');
++    }
 +    const ro = d.settings_writable === false;
 +    document.getElementById('heimdallr-settings-readonly')?.classList.toggle('hidden', !ro);
 +    const save = document.getElementById('heimdallr-set-save');
@@ -2657,6 +3326,12 @@ index 0000000..360579d
 +    document.querySelectorAll('input[name="heimdallr-set-profile"]').forEach(r => { r.checked = r.value === (s.profile || 'alert'); });
 +    const focus = document.getElementById('heimdallr-set-focus');
 +    if (focus) focus.checked = !!s.focus_own_channels;
++    const sweep = document.getElementById('heimdallr-set-sweep');
++    if (sweep) {
++        sweep.checked = s.focus_sweep !== false;
++        sweep.disabled = !s.focus_own_channels;
++        if (focus) focus.onchange = () => { sweep.disabled = !focus.checked; };
++    }
 +    const w = document.getElementById('heimdallr-set-watch');
 +    if (w) w.value = (s.watch || []).join('\n');
 +    const ig = document.getElementById('heimdallr-set-ignore');
@@ -2672,6 +3347,7 @@ index 0000000..360579d
 +        own_ssids: Array.from(document.querySelectorAll('.heimdallr-set-net:checked')).map(cb => cb.value),
 +        profile,
 +        focus_own_channels: !!(document.getElementById('heimdallr-set-focus') || {}).checked,
++        focus_sweep: !!(document.getElementById('heimdallr-set-sweep') || {}).checked,
 +        watch: lines('heimdallr-set-watch'),
 +        ignore: lines('heimdallr-set-ignore'),
 +    };
@@ -2687,7 +3363,7 @@ index 0000000..360579d
 +    });
 +}
 diff --git a/web/scripts/ragnar_modern.js b/web/scripts/ragnar_modern.js
-index 4b0c0e1..d6ef550 100644
+index 4b0c0e1..502b38e 100644
 --- a/web/scripts/ragnar_modern.js
 +++ b/web/scripts/ragnar_modern.js
 @@ -5356,7 +5356,7 @@ async function wifidefAnalyzeAI() {
@@ -2699,7 +3375,72 @@ index 4b0c0e1..d6ef550 100644
          if (status) status.textContent = mods ? 'covers ' + mods : '';
      } catch (e) {
          content.innerHTML = '<span class="text-red-400">AI analysis failed.</span>';
-@@ -28990,8 +28990,8 @@ let _xferPollTimer = null;
+@@ -5404,7 +5404,7 @@ function _wifidefFillIfaces() {
+         if (!ifs.length) { sel.innerHTML = '<option value="">No wireless adapter</option>'; }
+         else {
+             sel.innerHTML = ifs.map(i =>
+-                `<option value="${i.iface}"${i.monitor_capable ? '' : ' disabled'}>${i.iface}${i.monitor_capable ? '' : ' (no monitor)'}${i.is_monitor ? ' • MONITOR' : ''}</option>`).join('');
++                `<option value="${i.iface}"${i.monitor_capable ? '' : ' disabled'}>${i.sensor ? _esc(i.label || i.iface) : i.iface + (i.monitor_capable ? '' : ' (no monitor)')}${i.is_monitor ? ' • MONITOR' : ''}</option>`).join('');
+             const cap = ifs.find(i => i.monitor_capable) || ifs[0];
+             // Never let the base selection be our own monitor vif; base_iface is
+             // only trusted if it's actually in the (vif-excluded) adapter list.
+@@ -5443,12 +5443,13 @@ function _wifidefFillPanelIface(id, ifs) {
+     const prev = sel.value;
+     if (!wlans.length) { sel.innerHTML = '<option value="">No wireless adapter</option>'; return; }
+     sel.innerHTML = wlans.map(i =>
+-        `<option value="${i.iface}"${i.monitor_capable ? '' : ' disabled'}>${i.iface}${i.monitor_capable ? '' : ' (no monitor)'}${i.is_monitor ? ' • MONITOR' : ''}</option>`).join('');
++        `<option value="${i.iface}"${i.monitor_capable && !i.sensor ? '' : ' disabled'}>${i.sensor ? _esc(i.label || i.iface) + ' (needs a USB adapter here)' : i.iface + (i.monitor_capable ? '' : ' (no monitor)')}${i.is_monitor ? ' • MONITOR' : ''}</option>`).join('');
+     // Keep the prior choice if still present, else fall back to the shared iface
+     // or the first monitor-capable adapter.
+     const has = v => wlans.some(i => i.iface === v);
+-    sel.value = has(prev) ? prev
+-        : (has(_wifidef.iface) ? _wifidef.iface : (wlans.find(i => i.monitor_capable) || wlans[0]).iface);
++    const usable = v => wlans.some(i => i.iface === v && !i.sensor);
++    sel.value = usable(prev) ? prev
++        : (usable(_wifidef.iface) ? _wifidef.iface : (wlans.find(i => i.monitor_capable && !i.sensor) || wlans[0]).iface);
+ }
+ 
+ function _wifidefUpdateMonBtn() {
+@@ -5566,6 +5567,7 @@ function wifidefScan() {
+             // embedded into a report describing a different capture window.
+             _wifidef.ai = null;
+             st.textContent = `${d.frames} frames · ${new Date(d.timestamp * 1000).toLocaleTimeString()}`
++                + (d.sensor_note ? ' · ' + d.sensor_note : '')
+                 + (_wifidef.continuous ? ' · live' : '');
+             wifidefRender();
+             // Fold the ESP32 attack-tool correlation into the same scan. SubGHz
+@@ -5878,6 +5880,9 @@ function wifidefRender() {
+                 title = x.severity === 'flood' ? '📡 Beacon flood (fake APs)' : '📡 Dense airspace (beacon)';
+                 const laTag = (x.la_ratio != null) ? ` · <span class="${x.la_ratio >= 0.5 ? 'text-red-300' : 'text-gray-500'}">${Math.round(x.la_ratio * 100)}% randomized MACs</span>` : '';
+                 body = `<div>${x.ssids} SSIDs from ${x.bssids} BSSIDs${laTag}.</div>`;
++                // Heimdallr patch: guest/IoT networks of a radio heard here aren't counted; per-band breakdown.
++                if (x.vap_bssids) body += `<div class="text-[11px] text-gray-500">${x.vap_bssids} more randomized BSSIDs belong to a radio heard here (guest/IoT networks) and aren't counted.</div>`;
++                if ((x.bands || []).length) body += (x.bands || []).filter(b => b.band !== '?').map(b => `<div class="text-[11px] ${b.burst ? 'text-red-300' : 'text-gray-400'}">${_esc(String(b.band))} GHz: ${b.ssids} SSIDs from ${b.bssids} BSSIDs · ${Math.round(b.la_ratio * 100)}% randomized${b.top_channel != null ? ' · busiest channel ' + b.top_channel : ''}</div>`).join('');
+             } else if (x.type === 'karma') {
+                 title = '🎣 KARMA / MANA rogue AP';
+                 body = `<div class="font-mono text-[11px] text-gray-400">${_wifidefMacLink(x.bssid)}</div><div>answered ${x.ssid_count} SSIDs: ${(x.ssids || []).join(', ')}</div>`;
+@@ -5885,6 +5890,7 @@ function wifidefRender() {
+                 title = x.severity === 'attack_tool_ssid' ? '☠️ Attack-tool SSID (EvilPortal/Marauder/Ghost ESP class)'
+                     : x.severity === 'esp32_open_ap' ? '🛰️ ESP32 open soft-AP (Espressif radio — name-independent)'
+                     : x.severity === 'evil_twin' ? '👿 Evil twin (untrusted BSSID)'
++                    : x.severity === 'neighbour_twin' ? '🏘️ Untrusted radio on a network that isn\'t yours' // Heimdallr patch
+                     : x.severity === 'spoofed_bssid' ? '🚫 Spoofed BSSID (multicast/group bit set)'
+                     : x.severity === 'rogue_lure' ? '🎣 Open Wi-Fi lure — possible evil-twin portal'
+                     : x.severity === 'band_steering' ? '📶 Band-steering / mesh (benign)'
+@@ -5940,10 +5946,11 @@ function wifidefRender() {
+     document.getElementById('wifidef-ap-count').textContent = `(${(d.aps || []).length})`;
+     const body = document.getElementById('wifidef-ap-tbody');
+     const trusted = null;
+-    if (!d.aps || !d.aps.length) body.innerHTML = '<tr><td colspan="5" class="py-4 text-center text-gray-500">No beacons captured (wrong channel? try “hop”).</td></tr>';
++    if (!d.aps || !d.aps.length) body.innerHTML = '<tr><td colspan="6" class="py-4 text-center text-gray-500">No beacons captured (wrong channel? try “hop”).</td></tr>';
+     else body.innerHTML = d.aps.map(a => `<tr class="border-b border-slate-800/50 cursor-pointer hover:bg-slate-800/40" title="Open in Signal Intelligence" onclick="wifiPivotFromDefense('${a.bssid}','${encodeURIComponent(a.ssid || '').replace(/'/g, '%27')}', false)">
+         <td class="py-1 pr-2">${a.ssid || '<span class=\'text-gray-500 italic\'>hidden</span>'}</td>
+         <td class="py-1 pr-2 font-mono text-[11px]">${a.bssid}</td>
++        <td class="py-1 pr-2">${a.band ? _esc(String(a.band)) + ' GHz' : '—'}</td>
+         <td class="py-1 pr-2">${a.channel == null ? '—' : a.channel}</td>
+         <td class="py-1 pr-2">${a.rssi == null ? '—' : a.rssi + ' dBm'}</td>
+         <td class="py-1 pr-2">${a.beacons}</td></tr>`).join('');
+@@ -28990,8 +28997,8 @@ let _xferPollTimer = null;
  
  // Toggle the Ragnar Mesh sub-views (Overview / File Transfer / Mesh Share).
  function showMeshView(view) {
@@ -2710,7 +3451,7 @@ index 4b0c0e1..d6ef550 100644
      Object.entries(views).forEach(([k, id]) => document.getElementById(id)?.classList.toggle('hidden', k !== view));
      Object.entries(navs).forEach(([k, id]) => {
          const el = document.getElementById(id);
-@@ -29006,6 +29006,10 @@ function showMeshView(view) {
+@@ -29006,6 +29013,10 @@ function showMeshView(view) {
      else _xferStopPolling();
      if (view === 'share') loadMeshShare();
      if (view === 'cyd') { loadCydNodes(); loadCydTokens(); }
@@ -2721,7 +3462,7 @@ index 4b0c0e1..d6ef550 100644
  }
  
  // ── CYD hybrid nodes ─────────────────────────────────────────────────────────
-@@ -33387,7 +33391,8 @@ function displayAIInsights(insights) {
+@@ -33387,7 +33398,8 @@ function displayAIInsights(insights) {
                  const bs = pd.by_severity || {};
                  postureStat.textContent = `— ${pd.total_alerts || 0} alert(s)`
                      + (bs.critical ? ` · ${bs.critical} critical` : '')
@@ -2732,7 +3473,7 @@ index 4b0c0e1..d6ef550 100644
              postureSection.style.display = 'block';
          } else if (postureSection) {
 diff --git a/webapp_modern.py b/webapp_modern.py
-index de28a63..1c5fe12 100755
+index de28a63..be27ce0 100755
 --- a/webapp_modern.py
 +++ b/webapp_modern.py
 @@ -64,6 +64,7 @@ import cyd_node
@@ -2808,7 +3549,21 @@ index de28a63..1c5fe12 100755
      except Exception as exc:
          logger.debug(f"[ai] posture build failed: {exc}")
          return None
-@@ -31790,6 +31830,15 @@ def ai_wifidef_analyze():
+@@ -31745,6 +31785,13 @@ def _wifidef_ai_context(wids, airtime, isolation):
+                  'detail': d.get('detail')}
+                 for d in (wids.get('detections') or [])[:20]],
+         }
++        if wids.get('source') == 'heimdallr':    # Heimdallr patch: the sensor did the capture
++            ctx['wids'].update({
++                'capture_source': 'Heimdallr sensor (XIAO ESP32-C5): management frames only, '
++                                  '2.4/5 GHz, follows its own channel plan unless a channel was given',
++                'channels_heard': wids.get('channels_heard') or [],
++                'frames_dropped': wids.get('dropped') or 0,
++            })
+     if isinstance(airtime, dict) and (airtime.get('aps') or airtime.get('findings')):
+         ctx['airtime'] = {
+             'frames': airtime.get('frames'),
+@@ -31790,6 +31837,15 @@ def ai_wifidef_analyze():
          if not context:
              return jsonify({'enabled': True, 'analysis': None,
                              'message': 'Run a WiFi Defense scan first, then Analyze with AI.'})
@@ -2824,7 +3579,7 @@ index de28a63..1c5fe12 100755
          analysis = ai_service.analyze_wifi_defense(context)
          return jsonify({
              'enabled': True,
-@@ -31801,6 +31850,64 @@ def ai_wifidef_analyze():
+@@ -31801,6 +31857,71 @@ def ai_wifidef_analyze():
          return jsonify({'error': str(e)}), 500
  
  
@@ -2840,6 +3595,13 @@ index de28a63..1c5fe12 100755
 +            return jsonify({'enabled': False,
 +                            'message': 'AI service is not enabled. Configure an OpenAI API token or a self-hosted model in the Config tab.'})
 +        body = request.get_json(silent=True) or {}
++        if body.get('kind') == 'report_card':
++            context = heimdallr_view.report_card_context()
++            if not context:
++                return jsonify({'enabled': True, 'analysis': None,
++                                'message': 'Tick your networks in Heimdallr Settings first.'})
++            return jsonify({'enabled': True, 'analysis': ai_service.analyze_heimdallr(context) or None,
++                            'message': "The AI didn't answer in time or sent back nothing. Try again in a minute."})
 +        kind = 'device' if body.get('kind') == 'device' else 'finding'
 +        context = heimdallr_view.ai_context(kind, ts=body.get('ts'), detector=body.get('detector'),
 +                                            mac=body.get('mac'))
@@ -2889,7 +3651,7 @@ index de28a63..1c5fe12 100755
  @app.route('/api/ai/network-summary')
  def get_ai_network_summary():
      """Get AI-generated network security summary"""
-@@ -32023,6 +32130,8 @@ _CHAT_TOOL_ROUTES = {
+@@ -32023,6 +32144,8 @@ _CHAT_TOOL_ROUTES = {
      'get_incidents':            ('GET',  '/api/net/incidents'),
      'get_scan_status':          ('GET',  '/api/scan/status'),
      'get_wifi_status':          ('GET',  '/api/wifi/scan-control'),
@@ -2898,7 +3660,7 @@ index de28a63..1c5fe12 100755
      'run_network_scan':         ('GET',  '/api/scan/combined-network'),
      'start_vulnerability_scan': ('POST', '/api/manual/scan/vulnerability'),
      'deep_scan_host':           ('POST', '/api/scan/deep'),
-@@ -32106,6 +32215,32 @@ def _chat_dispatch(tool, args, cookie):
+@@ -32106,6 +32229,32 @@ def _chat_dispatch(tool, args, cookie):
              return {'ok': False, 'error': str(exc)}
      method, path = route
      body = {}
@@ -2931,3 +3693,203 @@ index de28a63..1c5fe12 100755
      if tool == 'deep_scan_host':
          ip = str((args or {}).get('ip', '')).strip()
          if not ip:
+diff --git a/wifi_defense.py b/wifi_defense.py
+index eac6b54..7a22df2 100755
+--- a/wifi_defense.py
++++ b/wifi_defense.py
+@@ -231,6 +231,13 @@ def list_monitor_capable():
+     active = state.get("mon_iface")
+     if active and not _iface_exists(active):
+         active = None
++    try:                                    # Heimdallr patch: the sensor as a capture source
++        import heimdallr_capture
++        sensor = heimdallr_capture.adapter()
++        if sensor:
++            out.append(sensor)
++    except Exception:
++        pass
+     return {"interfaces": out, "active_monitor": active,
+             "base_iface": state.get("base_iface"),
+             "mode": state.get("mode") if active else None,
+@@ -292,6 +299,9 @@ def enable_monitor(iface):
+     drivers that allow it, e.g. mt7921u). Falls back to switching the interface
+     itself into monitor mode. Returns {mon_iface, mode, warning?} or {error}.
+     """
++    if iface == "heimdallr":                # Heimdallr patch: always listening
++        import heimdallr_capture
++        return {"error": heimdallr_capture.MONITOR_NOTE}
+     if not _valid_iface(iface):
+         return {"error": "invalid interface"}
+     # Never run monitor *on* our own monitor vif. A caller (a stale UI selection,
+@@ -635,6 +645,8 @@ def _frame_to_event(pkt):
+             freq = getattr(rt, "ChannelFrequency", None)
+             if freq:
+                 ev["channel"] = _freq_to_channel(int(freq))
++                if int(freq) >= 5955:  # Heimdallr patch: 6 GHz channel numbers collide with 2.4/5
++                    ev["band"] = "6"
+     except Exception:
+         pass
+     return ev
+@@ -652,6 +664,30 @@ def _is_locally_administered(mac):
+         return False
+ 
+ 
++# Heimdallr patch: a randomized (locally administered) BSSID that shares its
++# middle bytes (octets 2-4) with a factory (global) BSSID heard in the same
++# capture is that radio's extra network (a guest/IoT VAP derives its BSSID from
++# the radio's own address), not a fake AP. Flood tools draw random addresses,
++# which don't line up with a real radio, so only the unmatched ones count
++# towards the beacon-flood randomized share.
++def _unmatched_la(bssids, heard):
++    factory = {b.lower()[3:11] for b in heard if b and not _is_locally_administered(b)}
++    return {b for b in bssids
++            if _is_locally_administered(b) and b.lower()[3:11] not in factory}
++
++
++# Heimdallr patch: the band a frame was heard on, for the per-band flood check
++# and the Access Points table. 6 GHz is only known when the capture set "band".
++def _band(e):
++    if e.get("band"):
++        return e["band"]
++    try:
++        ch = int(e.get("channel"))
++    except (TypeError, ValueError):
++        return None
++    return "2.4" if 1 <= ch <= 14 else "5"
++
++
+ def _is_blank_ssid(ssid):
+     """True for a hidden/cloaked/wildcard SSID that isn't a real network identity.
+ 
+@@ -1813,6 +1849,9 @@ def do_isolation(interface, seconds=20, channel=None, auto_enable=True):
+     BSS's client-isolation behaviour (plus a mesh/ESS rollup). Receive-only."""
+     if not _valid_iface(interface):
+         return {"error": "invalid interface"}
++    if interface == "heimdallr":            # Heimdallr patch: needs data frames
++        import heimdallr_capture
++        return {"error": heimdallr_capture.DATA_FRAMES_NOTE}
+     seconds = max(5, min(120, int(seconds)))
+     events = _capture_recover(_capture_iso, interface, seconds, channel, auto_enable)
+     if isinstance(events, dict) and "error" in events:
+@@ -1829,6 +1868,9 @@ def do_airtime(interface, seconds=10, channel=None, auto_enable=True):
+     return per-AP airtime/retry/rate + roaming-churn diagnostics."""
+     if not _valid_iface(interface):
+         return {"error": "invalid interface"}
++    if interface == "heimdallr":            # Heimdallr patch: needs data frames
++        import heimdallr_capture
++        return {"error": heimdallr_capture.DATA_FRAMES_NOTE}
+     seconds = max(3, min(60, int(seconds)))
+     events = _capture_recover(_capture_all, interface, seconds, channel, auto_enable)
+     if isinstance(events, dict) and "error" in events:
+@@ -1850,6 +1892,7 @@ _SEV_RANK = {"flood": 3, "evil_twin": 3, "karma": 3, "spoofed_bssid": 3,
+              "attack_tool_ssid": 3, "wpa3_strip": 3, "pmkid": 3, "handshake": 3,
+              "beacon_warn": 2, "auth_warn": 2,
+              "esp32_open_ap": 2, "pnl_leak": 2,
++             "neighbour_twin": 2,  # Heimdallr patch: evil twin on a network that isn't yours
+              # duplicate_ssid is INFO, not a warning: without a baseline, any SSID
+              # on 2+ cross-OUI BSSIDs (mesh, repeaters, a phone hotspot sharing a
+              # home SSID, a travel router) trips it — "possible evil twin, set a
+@@ -1931,8 +1974,35 @@ def analyze(events, baseline=None, window_secs=None, thresholds=None):
+         la_bssid_min = int(th.get("beacon_la_bssid_min", _BEACON_LA_BSSID_MIN))
+         ssids = {e["ssid"] for e in beacons if e.get("ssid")}
+         bssids = {e["src"] for e in beacons if e.get("src")}
+-        rnd_bssids = {b for b in bssids if _is_locally_administered(b)}
++        # Heimdallr patch: guest/IoT networks of a radio heard here don't count.
++        rnd_bssids = _unmatched_la(bssids, bssids)
++        vap_bssids = {b for b in bssids if _is_locally_administered(b)} - rnd_bssids
+         la_ratio = (len(rnd_bssids) / len(bssids)) if bssids else 0.0
++        # Heimdallr patch: the same check per band. A flood tool sits on one
++        # channel, so it stands out against its own band even when a busy other
++        # band dilutes the overall share; the card also says where it is.
++        by_band = {}
++        for e in beacons:
++            if e.get("src"):
++                by_band.setdefault(_band(e) or "?", []).append(e)
++        bands = []
++        for band in sorted(by_band, key=lambda b: {"2.4": 0, "5": 1, "6": 2}.get(b, 3)):
++            evs = by_band[band]
++            b_set = {e["src"] for e in evs}
++            b_rnd = _unmatched_la(b_set, bssids)
++            per_ch = {}
++            for e in evs:
++                if e.get("channel") is not None:
++                    per_ch.setdefault(e["channel"], set()).add(e["src"])
++            ratio = len(b_rnd) / len(b_set)
++            bands.append({
++                "band": band, "ssids": len({e["ssid"] for e in evs if e.get("ssid")}),
++                "bssids": len(b_set), "random_bssids": len(b_rnd),
++                "la_ratio": round(ratio, 2),
++                "top_channel": max(per_ch, key=lambda c: len(per_ch[c])) if per_ch else None,
++                "burst": len(b_set) >= la_bssid_min and ratio >= la_ratio_min,
++            })
++        band_burst = [b for b in bands if b["burst"]]
+         reasons = []
+         if len(ssids) >= beacon_ssid_max:
+             reasons.append(f"{len(ssids)} distinct SSIDs (≥{beacon_ssid_max})")
+@@ -1947,14 +2017,21 @@ def analyze(events, baseline=None, window_secs=None, thresholds=None):
+         if la_burst:
+             reasons.append(f"{len(rnd_bssids)}/{len(bssids)} BSSIDs randomized "
+                            f"(LA ratio {la_ratio:.0%} ≥ {la_ratio_min:.0%})")
++        for b in band_burst:  # Heimdallr patch
++            if len(bands) > 1 or not la_burst:
++                where = f", busiest channel {b['top_channel']}" if b["top_channel"] is not None else ""
++                reasons.append(f"on {b['band']} GHz {b['random_bssids']}/{b['bssids']} "
++                               f"BSSIDs randomized (LA ratio {b['la_ratio']:.0%}{where})")
+         if reasons:
+             # Critical when the burst is randomized (mdk4 signature); a dense but
+             # non-randomized airspace over the absolute threshold is a warning.
+-            sev = "flood" if (la_burst or la_ratio >= la_ratio_min) else "beacon_warn"
++            sev = ("flood" if (la_burst or band_burst or la_ratio >= la_ratio_min)
++                   else "beacon_warn")
+             detections.append({
+                 "type": "beacon_flood", "severity": sev,
+                 "ssids": len(ssids), "bssids": len(bssids),
+                 "random_bssids": len(rnd_bssids), "la_ratio": round(la_ratio, 2),
++                "vap_bssids": len(vap_bssids), "bands": bands,  # Heimdallr patch
+                 "detail": "fake-AP/beacon flood — " + ", ".join(reasons),
+             })
+ 
+@@ -2191,7 +2268,7 @@ def analyze(events, baseline=None, window_secs=None, thresholds=None):
+             continue
+         ap = aps.setdefault(src, {"bssid": src, "ssid": e.get("ssid"),
+                                   "channel": e.get("channel"), "rssi": e.get("rssi"),
+-                                  "beacons": 0})
++                                  "beacons": 0, "band": _band(e)})  # Heimdallr patch: band
+         ap["beacons"] += 1
+         if e.get("rssi") is not None:
+             ap["rssi"] = e["rssi"]
+@@ -2204,10 +2281,11 @@ def analyze(events, baseline=None, window_secs=None, thresholds=None):
+     # the beacon-flood threshold (for calibration).
+     b_ssids = {e["ssid"] for e in beacons if e.get("ssid")}
+     b_bssids = {e["src"] for e in beacons if e.get("src")}
+-    _b_rnd = len({b for b in b_bssids if _is_locally_administered(b)})
++    _b_rnd = len(_unmatched_la(b_bssids, b_bssids))  # Heimdallr patch
+     airspace = {
+         "ssids": len(b_ssids), "bssids": len(b_bssids),
+         "random_bssids": _b_rnd,
++        "vap_bssids": len({b for b in b_bssids if _is_locally_administered(b)}) - _b_rnd,
+         "la_ratio": round(_b_rnd / len(b_bssids), 2) if b_bssids else 0.0,
+         "beacon_ssid_threshold": beacon_ssid_max,
+         "beacon_bssid_threshold": beacon_bssid_max,
+@@ -2289,6 +2367,9 @@ def do_scan(interface, seconds=15, channel=None, auto_enable=True, deep=False):
+     if not _valid_iface(interface):
+         return {"error": "invalid interface"}
+     seconds = max(3, min(120, int(seconds)))
++    if interface == "heimdallr":            # Heimdallr patch: the sensor as a capture source
++        import heimdallr_capture
++        return heimdallr_capture.do_scan(seconds, channel=channel, deep=deep)
+     watch = _new_wifiwatch() if deep else None
+     capfn = ((lambda m, s, channel=None: _capture(m, s, channel=channel, watch=watch))
+              if watch is not None else _capture)
+@@ -2311,6 +2392,11 @@ def do_scan(interface, seconds=15, channel=None, auto_enable=True, deep=False):
+     result.update({"interface": interface, "monitor": mon,
+                    "seconds": seconds, "channel": channel,
+                    "timestamp": int(time.time())})
++    try:  # Heimdallr patch: evil twins on networks that aren't yours become warnings
++        import heimdallr_capture
++        result = heimdallr_capture.mark_neighbour_twins(result)
++    except Exception:
++        pass
+     return result
+ 
+ 

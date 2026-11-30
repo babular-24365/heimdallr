@@ -9,6 +9,118 @@ Bridge versions before 0.5.0 are reconstructed from the history: the bridge
 itself reported `0.1.0` until 0.5.0, so a report saying `0.1.0` means "older
 than 0.5.0". Ragnar patches before 0.5.0 show as "applied (before 0.5.0)".
 
+## Firmware 0.6.0, bridge 0.10.0, Ragnar patch 0.13.0 (2026-11-30)
+
+- **Wi-Fi Defense without a USB adapter.** Ragnar's Wi-Fi Defense tab can
+  use the Heimdallr sensor instead of a USB adapter in monitor mode: choose
+  **Heimdallr sensor (XIAO)** under Monitor adapter and press Scan. Every
+  Wi-Fi Defense detector works the same as with an adapter: deauth and
+  beacon floods, evil twins, Karma, auth floods, attack-tool SSIDs, ESP32
+  soft-APs and spoofed BSSIDs. So do the HaleHound verdict, the Report,
+  Analyze with AI, Continuous, Trust current APs and the 24/7 watch. The
+  status line names the sensor, lists the channels it heard, and says if it
+  dropped any frames. Airtime & link quality, Client isolation and the deep
+  scan still need a USB adapter, and the sensor can't hear 6 GHz.
+- Firmware: `{"cmd":"capture","s":15,"ch":0,"id":"..."}` prints one short
+  line per management frame for the window:
+  - which frames: deauth, disassoc, auth, (re)association request, probe
+    response, and beacons (one per radio per second, with a count)
+  - at most 400 lines a second, with a count of any dropped
+  - given a channel, it stays on it for the window, then goes back to its
+    channel plan
+  - its own detection keeps running the whole time
+  - the cfg line says `capture: true`
+- Bridge:
+  - takes Wi-Fi Defense capture requests from Ragnar in `/run/heimdallr`
+    (in memory: a new `RuntimeDirectory` in the systemd unit) and writes the
+    frame lines there
+  - Ragnar deletes each capture after reading it
+  - frame lines never reach the frames log, the findings or `aps.json`
+  - `status.json` gets `last_capture`
+- Patch:
+  - new `heimdallr_capture.py`
+  - small hooks in `wifi_defense.py` (the adapter list, scans, and clear
+    messages for monitor mode, airtime and isolation)
+  - small hooks in `ragnar_modern.js` (the adapter's name and the status
+    line)
+  - **beacon-flood rule** (found in the first office test, applies to USB
+    adapters too): randomized BSSIDs that belong to a radio heard in the same
+    scan (enterprise guest/IoT networks) no longer count as fake APs, and the
+    randomized share is also checked per band, so a one-band flood can't
+    hide behind a busy other band. The card names the band and its busiest
+    channel, and Access Points seen gets a Band column
+  - **evil twins on networks that aren't yours** (same test): Trust current
+    APs trusts every network it hears, so a neighbour's new radio read as a
+    critical evil twin. With your networks set in the Heimdallr Nodes tab,
+    it's now a warning on networks that aren't yours ("press Trust current
+    APs to add it; if you can't identify it, treat it as an evil twin").
+    Your own networks stay critical, and nothing changes without the list
+- **Tested on hardware** (2026-11-30, a busy office, Raspberry Pi 5, Ragnar
+  `3e1688f`): the TESTING checks 5b, 7 and 7b all pass. No frames dropped
+  over 165,000 in 1.3 hours; a 60 s scan pinned to one channel sent about
+  75 lines a second, well under the 400 limit. Not yet tried: pinning a
+  5 GHz DFS channel, and a 24-hour run with this firmware.
+
+## Firmware 0.5.0, bridge 0.9.0, Ragnar patch 0.12.0 (2026-11-29)
+
+- **Network report card** at the top of Access Points: one line per network
+  of yours with a grade (weak / fair / good / strong) set by its weakest
+  radio, what caused it, and when its radios differ ("1 of 4 radios differ:
+  WPS on"). **Show radios** narrows the list to that network, the radios
+  behind the grade first. Each radio gets badges in the Security column
+  (WPS on, WPS active, TKIP, Transition, Open, WEP/WPA1, 802.11r, WPS
+  locked), each with why it matters and the fix on hover. The card says what
+  a grade can't see: the password's strength and the Enterprise login
+  method. **Explain with AI** gives a short assessment with fixes in order;
+  the Dashboard's Wi-Fi sensor section and the chat assistant get the grades.
+- The sensor now reads **WPS** (on, and whether someone just pressed the
+  button), **WPS locked**, **TKIP** and **802.11r** from beacons. WPS or TKIP
+  turned on on one of your radios raises `own_ap_downgrade`, like weaker
+  security or PMF. `--report` counts them.
+- **Four new detectors**, each a finding like the deauth ones (Watchtower,
+  Dashboard, Explain, Clear; nothing in the Off profile), each naming its
+  innocent cause:
+  - `karma_ap` (high): one radio using 3 or more network names within a
+    minute, the signature of Karma / MANA rogue APs. The names themselves are
+    never recorded: they're networks other people's devices remember.
+  - `beacon_flood` (medium, high if a fake uses your network name): 30 or
+    more new radios in a minute, 3 times the usual rate, half or more with
+    random addresses. Quiet for 10 minutes after the sensor starts and when
+    the slow sweep starts. Fakes beyond the first 30 a minute aren't added to
+    Access Points.
+  - `own_ap_channel_switch` (low) when one of your APs announces a channel
+    switch (radar on a DFS channel, auto-channel), and `csa_spoof` (high)
+    when it's fake: the AP was still beaconing on the old channel 10 s after
+    the switch was due, or the announcement's signal is far from the AP's
+    usual one.
+  - `join_flood` (high for your APs, medium for others): 50 or more join
+    requests from 20 or more devices in 10 s. While an AP is flooded, its
+    made-up devices aren't added to PMF Readiness.
+- **Tested on hardware** (2026-11-30, released together with 0.6.0): the
+  report card, badges and the sweep work as described. Karma, beacon floods,
+  join floods and fake channel switches have unit tests and gave no false
+  alarms in the first hours in a busy office, but haven't been tried against
+  a real attack tool or run for a full day yet.
+
+- **Slow sweep with channel focus:** channel focus listens only on your
+  networks' channels, so an impersonator of your network on another channel
+  went unheard. Now, while focused, the sensor visits one other channel every
+  10 seconds for one dwell, working through every 2.4 and 5 GHz channel
+  (DFS included) in turn, so it hears radios elsewhere within a few minutes.
+  It costs your channels about 2.5% of listening time. An AP of yours that
+  moves to a channel outside the focus is found the same way, and the focus
+  follows it.
+- **On unless you turn it off:** Settings has **Still sweep the other
+  channels, slowly** under channel focus (`focus_sweep` in the bridge config,
+  default on). Turn it off only while chasing a problem on your channels.
+  Settings, `--report` and the Dashboard's AI section say when focus is on
+  without the sweep, since other channels then go unheard.
+- Firmware: new `sweep_s` setting (`{"cmd":"set","sweep_s":10}`, 0 = off,
+  saved on the board) and `sweep_s` / `sweeps` in the heartbeat. A sweep
+  pauses during an auto or manual focus, and a deauth heard on a sweep visit
+  is reported but never starts an auto focus. The bridge only sends it to firmware
+  that reports `sweep_s`, so firmware 0.4.0 keeps working, without the sweep.
+
 ## Bridge 0.8.2, Ragnar patch 0.11.0 (2026-11-29)
 
 - **Clear** on Findings: hides the findings listed now from the list, the

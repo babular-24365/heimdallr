@@ -39,11 +39,11 @@ class ReportTest(unittest.TestCase):
         os.makedirs(p("ragnar"))
         Path(p("ragnar"), "heimdallr_view.py").write_text("import json\n\nVERSION = '0.5.0'\n")
         write(p("status.json"), {"state": "connected", "last_heard": NOW - 12, "fw_version": "0.3.0",
-                                 "chip": "esp32c5", "focus_channels": [36],
+                                 "chip": "esp32c5", "focus_channels": [36], "sweep_s": 10,
                                  "heartbeat": {"up_ms": 7200000, "mgmt": 5000, "frames": 42, "dropped": 0,
-                                               "n_channels": 13}})
+                                               "n_channels": 13, "sweeps": 7}})
         write(p("aps.json"), {MINE: {"ssid": "Office WiFi", "ch": 36, "sec": "wpa2", "pmf": 1},
-                              NEIGHBOUR: {"ssid": "Cafe Guest", "ch": 6, "sec": "open", "pmf": 0},
+                              NEIGHBOUR: {"ssid": "Cafe Guest", "ch": 6, "sec": "open", "pmf": 0, "wps": 1, "tkip": False, "ft": False},
                               "0e:99:88:77:66:56": {"ssid": "", "hidden": True, "ch": 11, "sec": "wpa2", "pmf": 0}})
         write(p("trusted.json"), {"learned": {MINE: {"ssid": "Office WiFi", "how": "learned"}}})
         write(p("clients.json"), {
@@ -89,8 +89,9 @@ class ReportTest(unittest.TestCase):
         for want in ("Bridge service:  active", "Ragnar:          b983b12 2026-11-25", "Ragnar patch:    0.5.0 applied",
                      "Firmware:        0.3.0 on esp32c5", "Uptime:          2.0 h",
                      "42 deauth/disassoc", "focused on 1 of your channel(s)", "Your networks:   1",
-                     "Channel focus:   on", "Watch/ignore/known entries: 1 / 0 / 1",
-                     "Radios:          3", "Hidden:          1", "Your radios:     1 (1 trusted)",
+                     "Channel focus:   on, sweep on",
+                     "Sweep:           one other channel every 10 s, 7 visit(s) so far", "Watch/ignore/known entries: 1 / 0 / 1",
+                     "Radios:          3", "Hidden:          1", "WPS on:          1, TKIP allowed: 0, 802.11r: 0", "Your radios:     1 (1 trusted)",
                      "Seen joining:    2", "would lose Wi-Fi 1", "ready 1", "Private address: 1",
                      "Timeline:        1 device(s), events: join 2, kicked 1",
                      "Last 24 h:       1 (high 1)", "Last 7 days:     2 (high 2)"):

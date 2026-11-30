@@ -300,6 +300,37 @@ class BridgeOwnNetworksTest(unittest.TestCase):
         self.assertEqual(self.sent[-1], {"cmd": "set", "channels": [1, 6, 11, 36]})
         self.assertIsNone(b.own.restore_channels)
 
+    def test_sweep_follows_focus_and_the_switch(self):
+        b = self.bridge(own_ssids=["Office WiFi"], focus_own_channels=True)
+        b.handle({"t": "cfg", "channels": [1, 6, 11, 36], "sweep_s": 0})
+        self.assertIn({"cmd": "set", "sweep_s": service.SWEEP_S}, self.sent, "focus on: sweep by default")
+        self.assertEqual(b.status["sweep_s"], service.SWEEP_S)
+        n = len(self.sent)
+        b.handle({"t": "cfg", "channels": [36], "sweep_s": service.SWEEP_S})   # node confirms
+        self.assertEqual(len(self.sent), n, "nothing more sent")
+        b.apply_config(dict(b.cfg, focus_sweep=False))
+        self.assertEqual(self.sent[-1], {"cmd": "set", "sweep_s": 0}, "the switch turns it off")
+        b.handle({"t": "cfg", "channels": [36], "sweep_s": 0})
+        b.apply_config(dict(b.cfg, focus_sweep=True))
+        self.assertEqual(self.sent[-1], {"cmd": "set", "sweep_s": service.SWEEP_S})
+        b.handle({"t": "cfg", "channels": [36], "sweep_s": service.SWEEP_S})
+        b.apply_config(dict(b.cfg, focus_own_channels=False))
+        self.assertIn({"cmd": "set", "sweep_s": 0}, self.sent[-2:], "no focus: no sweep")
+        self.assertIn({"cmd": "set", "channels": [1, 6, 11, 36]}, self.sent[-2:])
+
+    def test_no_sweep_commands_to_older_firmware(self):
+        b = self.bridge(own_ssids=["Office WiFi"], focus_own_channels=True)
+        b.handle({"t": "cfg", "channels": [1, 6, 11, 36]})          # 0.4.0: no sweep_s in cfg
+        self.assertEqual(self.sent, [{"cmd": "set", "channels": [36]}])
+        self.assertIsNone(b.status["sweep_s"])
+
+    def test_no_sweep_without_focus(self):
+        b = self.bridge(own_ssids=["Office WiFi"])
+        b.handle({"t": "cfg", "channels": [1, 6, 11, 36], "sweep_s": 0})
+        self.assertEqual(self.sent, [])
+        b.handle({"t": "cfg", "channels": [1, 6, 11, 36], "sweep_s": 10})   # left on by an earlier run
+        self.assertEqual(self.sent, [{"cmd": "set", "sweep_s": 0}])
+
     def test_no_focus_without_a_node(self):
         b = self.bridge(own_ssids=["Office WiFi"], focus_own_channels=True)
         b.send = None

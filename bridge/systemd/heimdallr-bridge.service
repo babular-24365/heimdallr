@@ -19,6 +19,10 @@ Environment=PYTHONUNBUFFERED=1
 # folder and checks which processes hold a serial port before touching it.
 # Everything else is locked down. It never transmits Wi-Fi frames.
 StateDirectory=heimdallr
+# /run/heimdallr: Wi-Fi Defense capture requests from Ragnar and the sensor's
+# frame lines for them. In memory; Ragnar deletes each capture once read.
+RuntimeDirectory=heimdallr
+RuntimeDirectoryMode=0700
 ReadWritePaths=-/var/log/ragnar
 # install.sh adds a drop-in (heimdallr-bridge.service.d/ragnar-data.conf) allowing
 # <ragnar_dir>/data/networks, where SQLite may need to create its -shm file.

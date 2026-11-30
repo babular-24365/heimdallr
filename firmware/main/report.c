@@ -8,6 +8,7 @@
 #include "config.h"
 #include "driver/usb_serial_jtag.h"
 #include "focus.h"
+#include "join.h"
 #include "esp_app_desc.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -42,11 +43,17 @@ static atomic_uint s_out_drop;  /* lines not sent because no host was reading */
 static atomic_uchar s_ch;
 static atomic_bool s_debug;
 static atomic_uint s_mgmt;      /* all management frames received cleanly */
+static atomic_uint s_sweeps;    /* sweep visits to channels outside the plan */
 static bool s_usb_ok;
 
 void hd_report_count_mgmt(void)
 {
     atomic_fetch_add(&s_mgmt, 1);
+}
+
+void hd_report_count_sweep(void)
+{
+    atomic_fetch_add(&s_sweeps, 1);
 }
 
 uint32_t hd_report_mgmt_count(void)
@@ -153,8 +160,8 @@ void hd_report_cfg(void)
     char line[LINE_LEN];
     int n = snprintf(line, sizeof(line),
                      "{\"t\":\"cfg\",\"node\":\"%s\",\"dwell_ms\":%u,\"focus_frames\":%u,\"focus_secs\":%u,"
-                     "\"channels\":[",
-                     c.node, c.dwell_ms, c.focus_frames, c.focus_secs);
+                     "\"sweep_s\":%u,\"capture\":true,\"channels\":[",
+                     c.node, c.dwell_ms, c.focus_frames, c.focus_secs, c.sweep_s);
     for (int i = 0; i < c.n_channels && n < (int)sizeof(line) - 8; i++) {
         n += snprintf(line + n, sizeof(line) - n, "%s%u", i ? "," : "", c.channels[i]);
     }
@@ -254,14 +261,18 @@ static void print_heartbeat(void)
 {
     hd_config_t c;
     hd_config_get(&c);
-    char line[LINE_LEN];
+    uint32_t new_aps, new_rand;
+    hd_ap_new_counts(&new_aps, &new_rand);
+    char line[LINE_LEN + 128];
     snprintf(line, sizeof(line),
              "{\"t\":\"hb\",\"node\":\"%s\",\"up_ms\":%lu,\"mgmt\":%u,\"frames\":%u,\"dropped\":%u,\"lines\":%u,"
-             "\"out_dropped\":%u,\"ch\":%u,\"n_channels\":%u,\"focus_ch\":%u,\"aps\":%lu,\"joins\":%lu,\"heap\":%lu}",
+             "\"out_dropped\":%u,\"ch\":%u,\"n_channels\":%u,\"focus_ch\":%u,\"sweep_s\":%u,\"sweeps\":%u,"
+             "\"aps\":%lu,\"new_aps\":%lu,\"new_aps_rand\":%lu,\"joins\":%lu,\"heap\":%lu}",
              c.node, (unsigned long)uptime_ms(), atomic_load(&s_mgmt), atomic_load(&s_frames),
              atomic_load(&s_dropped),
              atomic_load(&s_lines), atomic_load(&s_out_drop), atomic_load(&s_ch), c.n_channels,
-             hd_focus_channel(), (unsigned long)hd_ap_count(), (unsigned long)hd_sta_count(),
+             hd_focus_channel(), c.sweep_s, atomic_load(&s_sweeps), (unsigned long)hd_ap_count(),
+             (unsigned long)new_aps, (unsigned long)new_rand, (unsigned long)hd_sta_count(),
              (unsigned long)xPortGetFreeHeapSize());
     hd_out_line(line);
 }
@@ -282,6 +293,7 @@ static void report_task(void *arg)
             hd_focus_note(&f);
         }
         hd_ap_poll();
+        hd_join_poll();
         hd_sta_poll();
         now = xTaskGetTickCount();
         if ((int32_t)(now - window_end) >= 0) {

@@ -65,6 +65,19 @@ def weaker(old: Profile, new: Profile) -> bool:
     return isinstance(old[1], int) and isinstance(new[1], int) and new[1] < old[1]
 
 
+def weaker_extras(old: dict, rec: dict) -> List[str]:
+    """Weakenings beyond security and PMF (firmware 0.5.0+): WPS or TKIP
+    turned on. Only when the old record had the field, so moving from older
+    firmware (no field) to 0.5.0 never reads as a change. WPS going between
+    "on" and "accepting a device now" isn't a settings change."""
+    out = []
+    if old.get("wps") == 0 and isinstance(rec.get("wps"), int) and rec["wps"] > 0:
+        out.append("WPS turned on")
+    if old.get("tkip") is False and rec.get("tkip") is True:
+        out.append("TKIP allowed again")
+    return out
+
+
 def family(mac: str) -> str:
     first = int(mac[:2], 16) & ~0x02
     return "%02x%s" % (first, mac[2:14])
@@ -198,16 +211,24 @@ class OwnNetworks:
             return None
         was: Profile = (old.get("sec"), old.get("pmf"), old.get("ch"))
         now_p: Profile = (rec.get("sec", was[0]), rec.get("pmf", was[1]), rec.get("ch", was[2]))
-        if now_p == was:
-            return None
+        extras = weaker_extras(old, rec)
         now = self._clock()
+        if now_p == was:
+            if not extras:
+                return None
+            key = "downgrade:" + bssid
+            last = self._alerted.get(key)
+            if last is not None and now - last < self.realert_s:
+                return None
+            self._alerted[key] = now
+            return {"kind": "downgrade", "was": was, "now": now_p, "extras": extras}
         hist = [(t, p) for t, p in self._history.get(bssid, []) if now - t < self.flip_s]
         flipped_back = any(p == now_p for _, p in hist)
         hist = [(t, p) for t, p in hist if p not in (was, now_p)] + [(now, was), (now, now_p)]
         self._history[bssid] = hist[-8:]
         if flipped_back:
             kind = "clone"
-        elif weaker(was, now_p):
+        elif weaker(was, now_p) or extras:
             kind = "downgrade"
         elif was[:2] != now_p[:2]:
             kind = "settings"
@@ -219,7 +240,10 @@ class OwnNetworks:
             if last is not None and now - last < self.realert_s:
                 return None
             self._alerted[key] = now
-        return {"kind": kind, "was": was, "now": now_p}
+        out = {"kind": kind, "was": was, "now": now_p}
+        if extras and kind == "downgrade":
+            out["extras"] = extras
+        return out
 
     def profile(self, ssid: str, aps: Dict[str, dict]) -> Optional[Tuple[Optional[str], Optional[int]]]:
         """The (security, PMF) most of your trusted radios use for ``ssid``."""
@@ -272,7 +296,8 @@ class OwnNetworks:
 
 
 def finding_text(kind: str, rec: dict, own: Optional[tuple] = None, like: str = "",
-                 was: Optional[Profile] = None, now: Optional[Profile] = None) -> str:
+                 was: Optional[Profile] = None, now: Optional[Profile] = None,
+                 extras: Optional[List[str]] = None) -> str:
     """``own`` is your network's usual (security, PMF); ``was``/``now`` are the
     radio's settings before and after, for clone/downgrade/settings."""
     ssid, bssid = rec.get("ssid"), rec.get("bssid")
@@ -285,9 +310,14 @@ def finding_text(kind: str, rec: dict, own: Optional[tuple] = None, like: str = 
                 "are probably using its address, yours and an impersonator (or its settings "
                 "were changed back and forth)" % (bssid, ssid, profile_text(*was), profile_text(*now)))
     if kind == "downgrade":
-        return ("Your AP radio %s ('%s') now advertises weaker protection: %s (was %s). If nobody "
-                "changed the AP's settings, something may be impersonating it"
-                % (bssid, ssid, profile_text(*now[:2]), profile_text(*was[:2])))
+        what = []
+        if weaker(was, now):
+            what.append("%s (was %s)" % (profile_text(*now[:2]), profile_text(*was[:2])))
+        what += extras or []
+        tail = ("If nobody changed the AP's settings, something may be impersonating it"
+                if weaker(was, now) else "If nobody changed the AP's settings, find out who did")
+        return ("Your AP radio %s ('%s') now advertises weaker protection: %s. %s"
+                % (bssid, ssid, "; ".join(what), tail))
     if kind == "settings":
         return ("Your AP radio %s ('%s') changed its security settings: %s (was %s)"
                 % (bssid, ssid, profile_text(*now[:2]), profile_text(*was[:2])))

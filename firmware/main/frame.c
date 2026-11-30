@@ -94,8 +94,45 @@ bool hd_parse_deauth(const uint8_t *p, uint32_t len, hd_frame_t *out)
 #define AKM_SAE  ((1u << 8) | (1u << 9) | (1u << 24) | (1u << 25))
 #define AKM_OWE  (1u << 18)
 
+#define AKM_FT   ((1u << 3) | (1u << 4) | (1u << 9))   /* 802.11r: FT-802.1X, FT-PSK, FT-SAE */
+#define CIPHER_TKIP 2
+
 static const uint8_t RSN_OUI[3] = {0x00, 0x0F, 0xAC};
 static const uint8_t WPA_OUI[4] = {0x00, 0x50, 0xF2, 0x01};
+static const uint8_t WPS_OUI[4] = {0x00, 0x50, 0xF2, 0x04};
+static const uint8_t MS_OUI[3]  = {0x00, 0x50, 0xF2};
+
+/* Cipher suites from the start of an RSN element body or a WPA1 element body
+ * (after its 4-byte OUI+type): version (2), group cipher (4), pairwise count +
+ * list. TKIP anywhere means it's still allowed. */
+static bool has_tkip(const uint8_t *d, uint8_t n, const uint8_t oui[3])
+{
+    uint32_t i = 2;
+    if (n < i + 4) return false;
+    if (memcmp(d + i, oui, 3) == 0 && d[i + 3] == CIPHER_TKIP) return true;
+    i += 4;
+    if (n < i + 2) return false;
+    uint32_t pc = d[i] | (d[i + 1] << 8);
+    i += 2;
+    for (uint32_t k = 0; k < pc && i + 4 <= n; k++, i += 4) {
+        if (memcmp(d + i, oui, 3) == 0 && d[i + 3] == CIPHER_TKIP) return true;
+    }
+    return false;
+}
+
+/* WPS element attributes (type 2, length 2, big-endian). */
+static void parse_wps(const uint8_t *d, uint8_t n, hd_beacon_t *out)
+{
+    if (out->wps == 0) out->wps = 1;
+    for (uint32_t i = 4; i + 4 <= n;) {
+        uint16_t type = (uint16_t)((d[i] << 8) | d[i + 1]);
+        uint16_t alen = (uint16_t)((d[i + 2] << 8) | d[i + 3]);
+        if (i + 4 + alen > n) break;
+        if (type == 0x1041 && alen >= 1 && d[i + 4]) out->wps = 2;          /* Selected Registrar */
+        if (type == 0x1057 && alen >= 1 && d[i + 4]) out->wps_locked = true; /* AP Setup Locked */
+        i += 4 + alen;
+    }
+}
 
 static void parse_rsn(const uint8_t *d, uint8_t n, uint32_t *akm, uint8_t *pmf)
 {
@@ -171,9 +208,21 @@ bool hd_parse_beacon(const uint8_t *p, uint32_t len, hd_beacon_t *out)
         case 48: /* RSN */
             rsn = true;
             parse_rsn(d, n, &akm, &out->pmf);
+            if (has_tkip(d, n, RSN_OUI)) out->tkip = true;
             break;
-        case 221: /* vendor: Microsoft WPA1 */
-            if (n >= 4 && memcmp(d, WPA_OUI, 4) == 0) wpa1 = true;
+        case 37: /* Channel Switch Announcement: mode, new channel, count */
+            if (n >= 3 && d[1]) { out->csa_to = d[1]; out->csa_count = d[2]; }
+            break;
+        case 60: /* Extended Channel Switch Announcement: mode, class, new channel, count */
+            if (n >= 4 && d[2]) { out->csa_to = d[2]; out->csa_count = d[3]; }
+            break;
+        case 221: /* vendor: Microsoft WPA1, WPS */
+            if (n >= 4 && memcmp(d, WPA_OUI, 4) == 0) {
+                wpa1 = true;
+                if (has_tkip(d + 4, n - 4, MS_OUI)) out->tkip = true;
+            } else if (n >= 4 && memcmp(d, WPS_OUI, 4) == 0) {
+                parse_wps(d, n, out);
+            }
             break;
         default:
             break;
@@ -184,6 +233,7 @@ bool hd_parse_beacon(const uint8_t *p, uint32_t len, hd_beacon_t *out)
         return false; /* every beacon carries an SSID element */
     }
     out->ch = ds_ch ? ds_ch : ht_ch;
+    out->ft = (akm & AKM_FT) != 0;
 
     if (rsn) {
         if (akm & AKM_ENT)                         out->sec = HD_SEC_ENTERPRISE;
@@ -197,6 +247,85 @@ bool hd_parse_beacon(const uint8_t *p, uint32_t len, hd_beacon_t *out)
     } else {
         out->sec = HD_SEC_OPEN;
     }
+    return true;
+}
+
+bool hd_beacon_csa(const uint8_t *p, uint32_t len, uint8_t *to, uint8_t *count)
+{
+    if (p == NULL || len < IE_START + 4 || (p[0] != 0x80 && p[0] != 0x50)) {
+        return false;
+    }
+    uint32_t end = len - 4;
+    for (uint32_t i = IE_START; i + 2 <= end;) {
+        uint8_t id = p[i], n = p[i + 1];
+        const uint8_t *d = p + i + 2;
+        if (i + 2 + n > end) break;
+        if (id == 37 && n >= 3 && d[1]) { *to = d[1]; *count = d[2]; return true; }
+        if (id == 60 && n >= 4 && d[2]) { *to = d[2]; *count = d[3]; return true; }
+        i += 2 + n;
+    }
+    return false;
+}
+
+#define SUB_ACTION     0x0D
+#define CAT_SPECTRUM   0
+#define CAT_PUBLIC     4
+#define ACT_CSA        4   /* spectrum management: Channel Switch Announcement */
+#define ACT_ECSA       4   /* public: Extended Channel Switch Announcement */
+
+bool hd_parse_csa_action(const uint8_t *p, uint32_t len, hd_beacon_t *out)
+{
+    if (p == NULL || out == NULL || len < HDR_LEN + 2 + 4 + 4) {
+        return false;
+    }
+    uint8_t sub = (p[0] >> 4) & 0xF;
+    if ((p[0] & 0x0F) != 0 || sub != SUB_ACTION || (p[1] & 0x47) != 0 || (p[10] & 0x01)) {
+        return false; /* management action frame, unprotected, from a single sender */
+    }
+    const uint8_t *b = p + HDR_LEN;
+    uint32_t n = len - 4 - HDR_LEN;
+    uint8_t to = 0, count = 0;
+    if (b[0] == CAT_SPECTRUM && b[1] == ACT_CSA && n >= 2 + 5 && b[2] == 37 && b[3] >= 3) {
+        to = b[5];            /* element 37: mode, new channel, count */
+        count = b[6];
+    } else if (b[0] == CAT_PUBLIC && b[1] == ACT_ECSA && n >= 2 + 4) {
+        to = b[4];            /* mode, operating class, new channel, count */
+        count = b[5];
+    }
+    if (to == 0) {
+        return false;
+    }
+    memset(out, 0, sizeof(*out));
+    memcpy(out->bssid, p + 10, 6);   /* the sender: the AP announcing (or pretending to) */
+    out->csa_to = to;
+    out->csa_count = count;
+    out->csa_action = true;
+    return true;
+}
+
+#define SUB_AUTH 0x0B
+#define SUB_ASSOC_REQ_    0x00
+#define SUB_REASSOC_REQ_  0x02
+
+bool hd_parse_join(const uint8_t *p, uint32_t len, uint8_t bssid[6], uint8_t sender[6])
+{
+    if (p == NULL || len < HDR_LEN + 4) {
+        return false;
+    }
+    uint8_t sub = (p[0] >> 4) & 0xF;
+    if ((p[0] & 0x0F) != 0 || (sub != SUB_AUTH && sub != SUB_ASSOC_REQ_ && sub != SUB_REASSOC_REQ_)) {
+        return false;
+    }
+    if ((p[1] & 0x43) != 0 || (p[4] & 0x01) || (p[10] & 0x01)) {
+        return false; /* no DS/fragment bits; unicast to the AP, from a single sender */
+    }
+    /* addr1 = the AP, addr2 = the sender, addr3 = BSSID. The AP's own replies
+     * (authentication from the AP back to the device) have addr2 == BSSID. */
+    if (memcmp(p + 4, p + 16, 6) != 0 || memcmp(p + 10, p + 16, 6) == 0) {
+        return false;
+    }
+    memcpy(bssid, p + 16, 6);
+    memcpy(sender, p + 10, 6);
     return true;
 }
 

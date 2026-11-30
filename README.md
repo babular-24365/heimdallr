@@ -1,6 +1,6 @@
 # Heimdallr
 
-A passive 2.4/5 GHz Wi-Fi sensor kit for [Ragnar](https://github.com/PierreGode/Ragnar): deauth tracing, evil-twin alerts and PMF readiness. It runs on a Seeed XIAO ESP32-C5 and reports each deauth/disassoc frame's sender, target, reason code, PMF status and signal strength, so deauth alerts can be traced to a source instead of just counted.
+A passive 2.4/5 GHz Wi-Fi sensor kit for [Ragnar](https://github.com/PierreGode/Ragnar): deauth tracing, evil-twin and rogue-AP alerts, a security grade for each of your networks, and PMF readiness. It runs on a Seeed XIAO ESP32-C5 and reports each deauth/disassoc frame's sender, target, reason code, PMF status and signal strength, so deauth alerts can be traced to a source instead of just counted.
 
 ## Quick start
 
@@ -12,7 +12,7 @@ You need a Seeed XIAO ESP32-C5, a USB-C **data** cable and a Raspberry Pi runnin
 
 | | |
 |---|---|
-| Current versions | Firmware 0.4.0 · bridge 0.8.2 · Ragnar patch 0.11.0 |
+| Current versions | Firmware 0.6.0 · bridge 0.10.0 · Ragnar patch 0.13.0 |
 | Tested on hardware | Ragnar `3e1688f` (2026-11-29) on a Raspberry Pi 4 (4 GB, clean install) and `e8ff478` (2026-11-28) on a Raspberry Pi 5 (8 GB), each with a XIAO ESP32-C5 |
 | Checked daily | [![Ragnar compatibility](https://github.com/babular-24365/heimdallr/actions/workflows/ragnar-compat.yml/badge.svg)](https://github.com/babular-24365/heimdallr/actions/workflows/ragnar-compat.yml) Every day CI applies the patch to Ragnar's newest `main` and runs the tests; the run names the Ragnar commit it checked. Green: the patch fits the newest Ragnar. Red: hold off updating Ragnar until the patch is updated. |
 
@@ -78,9 +78,9 @@ Only shortened MAC addresses (last three bytes) reach the model, never full addr
 
 | Part | Status |
 |---|---|
-| [firmware/](firmware/) | Sniffer firmware (0.4.0): deauth/disassoc frames, AP beacons with a signal baseline, AP restarts, device joins; JSON lines over USB |
-| [bridge/](bridge/) | Pi service that finds the sensor, names devices from Ragnar, writes Watchtower findings, learns your APs (evil-twin, clone and downgrade alerts), records PMF readiness and a per-device timeline; installer and systemd unit. |
-| [ragnar/](ragnar/) | Prototype patch for Ragnar: a Heimdallr Nodes tab under Ragnar Mesh (findings, access points with trust, PMF readiness, device timeline, settings) and Ragnar AI integration (Explain, PMF rollout plan, chat tools, Dashboard and Wi-Fi Defense analyses). Under Ragnar's licence; see [ragnar/NOTICE.md](ragnar/NOTICE.md). |
+| [firmware/](firmware/) | Sniffer firmware (0.6.0): deauth/disassoc frames, AP beacons with a signal baseline, AP restarts, device joins, WPS / TKIP / 802.11r, Karma, beacon-flood, fake channel-switch and join-flood counters, a slow sweep of other channels during channel focus, frame captures for Ragnar's Wi-Fi Defense; JSON lines over USB |
+| [bridge/](bridge/) | Pi service that finds the sensor, names devices from Ragnar, writes Watchtower findings, learns your APs (evil-twin, clone and downgrade alerts), detects Karma APs, beacon and join floods and fake channel switches, records PMF readiness and a per-device timeline, runs Wi-Fi Defense captures on the sensor; installer and systemd unit. |
+| [ragnar/](ragnar/) | Prototype patch for Ragnar: a Heimdallr Nodes tab under Ragnar Mesh (findings, access points with trust and a network report card, PMF readiness, device timeline, settings) and Ragnar AI integration (Explain, PMF rollout plan, chat tools, Dashboard and Wi-Fi Defense analyses), and the sensor as a Wi-Fi Defense capture source, so that tab works without a USB monitor adapter. Under Ragnar's licence; see [ragnar/NOTICE.md](ragnar/NOTICE.md). |
 | [docs/DESIGN.md](docs/DESIGN.md) | Design and Ragnar integration notes |
 | [flasher/](flasher/) | Web flasher: install the firmware from Chrome or Edge, no ESP-IDF needed |
 | [docs/UNDERSTANDING.md](docs/UNDERSTANDING.md) | Understanding what Heimdallr shows: hidden and system networks, the "your AP" hints, restart alarms, keeping the list tidy |

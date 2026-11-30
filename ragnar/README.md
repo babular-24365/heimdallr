@@ -18,7 +18,10 @@ It modifies Ragnar's own source, so it is under **Ragnar's licence**, not this r
 | `docs/heimdallr.md` (new) | What Heimdallr is, its sections and findings, so the chat's documentation search can answer questions about it. |
 | `web/index_modern.html` | The tab button and the view, and a deferred `<script>` tag for `heimdallr.js` with its own version. Ragnar's own script tag and cache version are left alone: changing them broke the patch with almost every Ragnar update. |
 | `web/scripts/heimdallr.js` (new) | Loads and renders the view; refreshes every 15 s while the tab is open. Its own file, like Ragnar's `skyview.js`. |
-| `web/scripts/ragnar_modern.js` | Three small hooks: the Mesh view list calls `heimdallr.js`, the Dashboard posture line adds "Heimdallr: N in 24 h", and Wi-Fi Defense names the Heimdallr sensor in its status. |
+| `web/scripts/ragnar_modern.js` | Small hooks: the Mesh view list calls `heimdallr.js`, the Dashboard posture line adds "Heimdallr: N in 24 h", Wi-Fi Defense names the Heimdallr sensor in its AI status, its adapter lists show the sensor by name (greyed out for Airtime and Isolation), and a scan's status line says which channels the sensor heard. |
+| `heimdallr_capture.py` (new) | The Heimdallr sensor as a Wi-Fi Defense capture source: asks the bridge for a capture through `/run/heimdallr`, waits for it, turns the sensor's frame lines into Wi-Fi Defense's own event records, and runs `wifi_defense.analyze()`. |
+| `pineap_watch.py`, `report_common.py` | One line each: the Pineapple verdict scores the `neighbour_twin` warning as a duplicate SSID, and the Report labels it "NOT YOUR NETWORK". |
+| `wifi_defense.py` | A few lines each in `list_monitor_capable()` (adds "Heimdallr sensor (XIAO)" while the bridge reports a sensor), `do_scan()` (uses the sensor when it's chosen), and `enable_monitor()`, `do_airtime()` and `do_isolation()` (a clear message: the sensor is always listening, and airtime and isolation need a USB adapter). After every scan, an evil twin on a network that isn't in Heimdallr's list of your networks becomes a warning (`neighbour_twin`). In `analyze()`, for adapters too: the beacon-flood rule leaves out randomized BSSIDs that belong to a radio heard in the same scan (guest/IoT networks), checks each band on its own as well, and access points get a band. |
 
 The tab has two boxes:
 1. **Header box, always visible:**
@@ -26,10 +29,10 @@ The tab has two boxes:
    - bubble buttons for **Findings**, **Access Points**, **PMF Readiness**, **Timeline** and **Settings**, with count badges (red for devices at risk or untrusted radios)
    - the description
    - each node's status: status dot, name, port, firmware, last heard, and tiles for management frames and deauths ("since" the sensor started), APs, findings in the last 24 hours, channel and alert profile
-   - a version line: `Heimdallr: tab 0.11.0 · bridge 0.8.2 · firmware 0.4.0` ("not reported" when the bridge or sensor hasn't said)
+   - a version line: `Heimdallr: tab 0.13.0 · bridge 0.10.0 · firmware 0.6.0` ("not reported" when the bridge or sensor hasn't said)
 2. **The selected section:**
    - **Findings:** recent findings with severity, each with an **Explain** button when Ragnar's AI is on. **Clear** hides the ones listed now (from the list, the Findings tile and the Dashboard block, which says how many were cleared); "show cleared" brings them back. It only records the time in `findings_cleared_at`: the findings file, Watchtower and Explain keep everything.
-   - **Access Points:** the learned AP list with a filter (network, band, channel, security, PMF, signal, BSSID).
+   - **Access Points:** a **Your networks** report card on top (a grade per network from its weakest radio, the issues behind it, **show radios**, and **Explain with AI**), then the learned AP list with a filter (network, band, channel, security with WPS / TKIP / transition badges, PMF, signal, BSSID).
    - **PMF Readiness:** devices seen joining, by network, with tiles for ready / would lose Wi-Fi / unknown / open, an "at risk only" filter, and **Plan with AI** for the picked network.
    - Unnamed devices (in PMF Readiness and Timeline) get an ⓘ hint on identifying them, and a **Name** button for devices Ragnar hasn't found; the name is saved in Heimdallr's config and shows at once. A name from Ragnar's Asset Inventory takes over once Ragnar finds the device.
    - **Timeline:** each device's joins, roams and disconnects with reasons, with **Explain with AI** for the selected device.
@@ -62,7 +65,7 @@ To confirm the changed files hold only this patch:
 git diff --stat web/index_modern.html web/scripts/ragnar_modern.js webapp_modern.py watchtower.py ai_service.py ai_chat.py
 ```
 
-Expect about 167, 13 and 139 changed lines, 251 in `ai_service.py`, 91 in `ai_chat.py` and 5 in `watchtower.py`. Much larger numbers mean the files had other local edits.
+Expect about 178, 13 and 146 changed lines, 298 in `ai_service.py`, 97 in `ai_chat.py` and 5 in `watchtower.py`. Much larger numbers mean the files had other local edits.
 
 If `git apply` says "Permission denied", put `sudo` in front of it.
 

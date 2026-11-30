@@ -9,7 +9,8 @@
  *
  * Auto focus: while cycling, if focus_frames deauth/disassoc frames are seen on
  * one channel within a 10 s window, or any broadcast deauth is seen, the node
- * stays on that channel for focus_secs. Continued activity extends the focus;
+ * stays on that channel for focus_secs. Only channels in the plan start a
+ * focus, not ones visited by the slow sweep. Continued activity extends the focus;
  * when it expires, cycling resumes. Auto focus never overrides a manual
  * single-channel lock.
  *

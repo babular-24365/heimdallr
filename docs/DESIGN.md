@@ -161,7 +161,7 @@ Goals: useful as a drop-in for any Ragnar user, ready to integrate into Ragnar l
 - **The Mesh list (changed, 2026-11-25):** instead of reporting through the CYD endpoint, Heimdallr gets its own **Heimdallr Nodes** tab under Ragnar Mesh. A prototype patch (`ragnar/heimdallr-nodes.patch`, made against Ragnar `08b5c7d2`, re-checked on `b983b12` on 2026-11-25, moved to `6d60234` on 2026-11-26) adds a read-only `GET /api/heimdallr/nodes` that reads the bridge's status, AP and findings files, and the tab that shows them. No tokens, and no change to the CYD. This is the version to propose upstream.
 - **Watchtower pickup (fixed):** Watchtower skips a file's existing contents the first time it sees it, so a findings file created by its first finding lost that finding, and high findings were missing from Watchtower and the Dashboard. The bridge now creates the file at start. `--test-finding` writes one medium finding to check the whole path. The patch also gives Heimdallr a label in Watchtower's `DEFAULT_SOURCES`.
 - **PMF readiness (built):** firmware 0.3.0 reports each device's association/reassociation request (its RSN capabilities: PMF none, capable, required), at most once per device every 10 s. The bridge keeps them in `clients.json`, named from Ragnar. A device is `ready`, `at_risk` (WPA2/3 without PMF), `unknown` (joined an AP with PMF off, where some devices don't offer it) or `not_applicable` (open/WPA). The Ragnar tab gained bubble sub-tabs (Findings, Access Points, PMF Readiness) and an always-visible at-a-glance card.
-- **Your own networks and settings in the tab (built):** `own_ssids` marks your networks. Radios broadcasting them are trusted when the network is added and for a 15-minute learning window; afterwards a radio sharing a trusted radio's first five address bytes is trusted automatically (low finding), and anything else is a high `evil_twin` finding. Trust/Untrust overrides. Optional `focus_own_channels` pushes your channels to the sensor and restores its list when turned off. Ragnar's Settings section writes `/etc/ragnar/heimdallr.json` through `POST /api/heimdallr/settings`; the bridge watches the file and applies changes live. No firmware change.
+- **Your own networks and settings in the tab (built):** `own_ssids` marks your networks. Radios broadcasting them are trusted when the network is added and for a 15-minute learning window; afterwards a radio sharing a trusted radio's first five address bytes is trusted automatically (low finding), and anything else is a high `evil_twin` finding. Trust/Untrust overrides. Optional `focus_own_channels` pushes your channels to the sensor and restores its list when turned off; `focus_sweep` (default on, firmware 0.5.0) has it visit one channel outside the list every 10 s, so focus never makes an impersonator on another channel invisible. Ragnar's Settings section writes `/etc/ragnar/heimdallr.json` through `POST /api/heimdallr/settings`; the bridge watches the file and applies changes live. No firmware change.
 - **Spoofs of your own APs from settings changes (built, no firmware change):** the sensor already re-reports a radio when its channel, security or PMF changes, and its 5 s per-BSSID sampling means a cloned address shows as the settings flipping back and forth. For trusted radios of your networks the bridge raises `own_ap_clone` (high) when a radio returns to settings it had within 10 minutes, `own_ap_downgrade` (high) for weaker security or PMF, and `own_ap_settings` (low) for other security/PMF changes. Channel-only changes are ignored unless they flip back. Evil-twin findings now compare PMF as well as security. A clone with identical settings on the same channel needs the signal baseline (next firmware update).
 - **Device timeline (built, no firmware change):** joins and roams from `sta` reports and unicast deauth/disassoc frames (`df`) between a device and an AP become per-device events (`join`, `roam` with `from`, `kicked`, `left`) in `timeline.json`, merged within a minute. Broadcast deauths stay with the alert rules. Ragnar's Timeline section loads it from its own endpoint (`GET /api/heimdallr/timeline`), so the 15 s status poll stays small.
 - **Ragnar's AI (built, Ragnar patch only):** follows Ragnar's own AI pattern so it works with OpenAI or a self-hosted model (Ollama etc.). An **Explain** button on each finding and **Explain with AI** on a device's timeline call `analyze_heimdallr()` with evidence from `heimdallr_view.ai_context()`: the finding, the APs involved (security, PMF, whether they're yours), the affected devices' timelines around it, PMF readiness and related findings. The chat assistant gains two read-only tools, `get_heimdallr` and `get_heimdallr_device`, plus `docs/heimdallr.md` for its documentation search. MAC addresses are shortened to their last three bytes before reaching any model. The AI only explains; Heimdallr's rules still decide severity and alerts. Buttons only show when Ragnar's AI is on. Tested on a Pi with Ollama (qwen2.5 3B, GPU): chat worked first time; Explain timed out at Ragnar's 20 s when queued behind other AI requests, so it got its own 90 s with no retry and asks for about 200 words. Ragnar later raised its own timeout to 180 s with one retry (`9675d5c`, 2026-11-26), so from patch 0.6.0 on `6d60234` Heimdallr uses Ragnar's and the per-call override is gone. A 3B model then answered but misread the evidence (invented a reason code's meaning, called the owner's own AP an attacker, copied the escaped ellipsis in shortened MACs), so the context now leads with `key_facts`: plain sentences worked out in code (who sent the frames and whether that radio is yours or the same AP as one of yours, reason codes with their meanings, PMF on that network, how many affected devices rejoined within 10 minutes). Reason codes always carry their meaning, and MACs are written `xx:xx:xx:` plus the last three bytes. On the real hidden-network flood the facts first called the sender a stranger: that AP builds an extra network's BSSID by setting the locally administered bit and changing the fourth byte (e.g. `0c:11:22:30:44:55` -> `0e:11:22:10:44:55`), which the five-byte family rule misses. The AI facts add a looser "very likely the same AP" tier (bytes 2, 3, 5, 6 equal, first byte equal apart from that bit); the bridge's automatic trust keeps the strict rule, since a looser one would make an impersonator easier to trust. With the right facts the 3B model still leaned "attack", and fairly so: without PMF a forger can use the AP's address. The facts now add a **signal check**, the deauths' RSSI against the AP's own beacon RSSI from `aps.json` (within 6 dB: consistent with the AP; 12 dB or more: a different transmitter; between: inconclusive). It's a rough, single-sample version of the firmware signal-baseline item, and the prompt tells the model to follow it, or to say the verdict is open and name what would settle it.
@@ -197,7 +197,7 @@ Goals: useful as a drop-in for any Ragnar user, ready to integrate into Ragnar l
 
 **Evidence from a real restart (2026-11-27).** Power-cycling the owner's APs one by one produced, within about a minute: three `medium` single-frame broadcast deauths (reason 2) from the APs themselves, a `high` deauth flood from a client to the restarting AP (39 frames in 10 s: the client giving up on an AP that vanished), two `high` `own_ap_downgrade` findings and a `high` `own_ap_clone` on the same radios. While booting, an AP briefly beacons with different security/PMF before its configuration is applied, which reads as a downgrade and then as two transmitters. All of them are false positives caused by the restart. So restart detection should also annotate findings on a radio within a minute or two of its `back`: "happened while this AP was restarting (it came back N s earlier); APs advertise default settings while booting". Following the false-positive-over-missed-threat rule, they stay findings, but the Explain facts and the summary say so, and a clone/downgrade that persists after the boot window still alerts normally.
 
-**Edge cases to test.** An AP moving channel (auto-channel/DFS) is heard on the new channel and reported as `changed`, not gone, if the new channel is in the hop list; if it isn't, it reads as gone (acceptable: it did leave). The sensor's own restart starts a fresh table, so nothing is reported. Test by power-cycling one AP with channel focus on and off.
+**Edge cases to test.** An AP moving channel (auto-channel/DFS) is heard on the new channel and reported as `changed`, not gone, if the new channel is in the hop list; if it isn't, it reads as gone (acceptable: it did leave) until the slow sweep hears it on its new channel, and channel focus then follows it. The sensor's own restart starts a fresh table, so nothing is reported. Test by power-cycling one AP with channel focus on and off.
 
 ## 10. Clearing what Heimdallr remembers (2026-11-27)
 
@@ -207,3 +207,224 @@ Goals: useful as a drop-in for any Ragnar user, ready to integrate into Ragnar l
 
 **As built (2026-11-27).** Firmware 0.4.0 adds `age_ms`, a beacon signal baseline (`rssi_avg`, `rssi_dev`, `rssi_n`: running average and mean absolute deviation, weight 1/8 per sample, beacons only) and `gone` / `back` (with `down_ms`) to `ap` lines, and `dump_gone` to table dumps. The hopper reports listening time per channel (`hd_ap_listened`), which "gone" requires. On the bench the first version (20 s silent, 1.5 s listened, -85 dBm) reported Wi-Fi Direct printers at the edge of range gone and back every minute; the final rule is 3 s listened, -80 dBm, at least 3 beacons, and no `DIRECT-` groups: zero false reports in 6.5 minutes, and a real AP power cycle caught on both of its radios. Bridge 0.8.0 keeps `gone_since` and `restarts` in `aps.json`, ignores gone radios when checking, notes a restart on findings within 3 minutes (same physical AP by the five-byte rule), and asks for a table dump on Start fresh. Patch 0.10.0 shows it in Access Points and gives Explain a Restart check and a baseline-based signal check (close: within max(4, 2 x dev + 3) dB; different transmitter: at least max(12, 3 x dev + 6) dB off).
 
+
+## 11. Network report card and more attack detectors (designed and built 2026-11-29: firmware 0.5.0, bridge 0.9.0, patch 0.12.0; released 2026-11-30 together with section 12, after a daytime hardware test)
+
+**Why.** Heimdallr already hears every beacon around it, but only reads the security type and PMF from them. The same beacons say whether WPS is on, whether old TKIP encryption is still allowed and whether fast roaming is on: the first things a Wi-Fi security assessment checks. And deauth is only one way to attack Wi-Fi: rogue-AP tools answer for any network name a device asks for (Karma), flood the air with fake networks, fake a channel switch to pull devices off an AP, or flood an AP with join requests. All of it can be seen by listening, so Heimdallr stays passive.
+
+Two parts, no new tab: a **report card** at the top of Access Points, with badges on each radio, and **four new detectors** in Findings. They ship together with the slow sweep for channel focus (firmware 0.5.0, bridge 0.9.0, patch 0.12.0), so testers reflash once. A third idea, listing the network names devices ask for, was dropped: it's privacy-heavy for what it adds.
+
+### 11.1 What each radio advertises (firmware)
+
+New fields on `ap` lines, read from beacons and probe responses:
+
+| Field | Read from | Values |
+|---|---|---|
+| `wps` | WPS element (vendor 00-50-F2, type 4) | 0 off, 1 on, 2 on and currently accepting a device (Selected Registrar) |
+| `wps_locked` | WPS AP Setup Locked attribute | true when the AP has locked PIN entry, for example after failed attempts |
+| `tkip` | RSN or WPA element: pairwise or group cipher TKIP (00-0F-AC:2) | true / absent |
+| `ft` | RSN AKM 3, 4 or 9 (802.11r fast roaming) | true / absent |
+
+`wps`, `tkip` and `ft` count as a settings change (`why":"changed"`), like security and PMF today, so the bridge's change check sees them. `wps` going between 1 and 2 doesn't: that's someone pressing the WPS button, not a settings change. Cost: a few bytes per table entry and a little more parsing; no extra radio time.
+
+### 11.2 Grading
+
+Per radio, from the worst thing it advertises:
+
+| Grade | When |
+|---|---|
+| **weak** | Open (not Enhanced Open), WEP, WPA1, TKIP allowed, or WPS on |
+| **fair** | WPA2/WPA3 transition mode, or WPA2-Personal with PMF off |
+| **good** | WPA2-Personal with PMF on, Enterprise with PMF not required, or Enhanced Open (OWE) |
+| **strong** | WPA3 (SAE) or Enterprise with PMF required |
+
+- **A network's grade is its worst radio's.** One forgotten AP with WPS on makes the whole network weak, which is exactly what the card is there to catch.
+- **Inconsistent radios** are called out on the card ("1 of 4 radios differs: WPS on"), even when the grade doesn't change.
+- **Informational, no grade change:** hidden network ("hiding the name adds no security; devices ask for it by name wherever they go"), fast roaming (802.11r), and `wps_locked`.
+- **What the grade can't see:** the password's strength, or which login method an Enterprise network uses. The card says so in its footnote, so "strong" isn't read as "nothing to check".
+- **Only your networks are graded.** Neighbours' radios get the badges in the list, but no card row.
+- Grading is done in the tab from `aps.json`, like trust is today, so changing the rules needs only a patch update.
+
+**Changes to your networks become findings, not just a worse grade.** `own_ap_downgrade` today fires on weaker security or PMF; it is extended to WPS turned on and TKIP turned on, with the same restart notes. A static weakness that was always there is shown on the card, not alerted on every hour.
+
+### 11.3 The report card (Access Points)
+
+Above the radio list, one line per network of yours:
+
+```
+Your networks                                       Grade
+Office WiFi   4 radios   WPA2/WPA3 transition       fair      [show radios]
+Guest         2 radios   WPA2 · WPS on (1 radio)    weak      [show radios]
+Lab           1 radio    WPA3 · PMF required        strong    [show radios]
+```
+
+- **Show radios** filters the list below to that network, scrolls to it, and lists the radios causing the grade first.
+- Each issue has a hover text with why it matters and the fix (table below).
+- **Explain with AI** (when the AI integration is on) writes a short assessment of all your networks: what to fix, in priority order. Same verified-facts approach as Explain on a finding.
+- The Dashboard's Wi-Fi sensor block gets one line per network with its grade, and the chat tool can answer "how secure is my Wi-Fi?".
+
+Badge wording:
+
+| Badge | Hover text |
+|---|---|
+| Open | Anyone nearby can join, and traffic isn't encrypted. Use WPA2 or WPA3, or Enhanced Open (OWE) for a guest network. |
+| WEP / WPA1 | Broken encryption: can be cracked in minutes. Change to WPA2 or WPA3. |
+| TKIP | Old encryption still allowed for devices that ask for it. Allow AES (CCMP) only. |
+| WPS on | Its PIN can often be guessed, which gives away the Wi-Fi password. Turn WPS off on this AP. |
+| WPS active | Someone pressed the WPS button: for about two minutes, any device can join. If nobody here did, find out who. |
+| Transition | Accepts both WPA2 and WPA3, so an attacker can push devices down to WPA2. Needed while older devices remain; PMF Readiness shows which. |
+| PMF off | Devices can be knocked off with forged deauths. See PMF Readiness. |
+| 802.11r | Fast roaming. Fine on its own; noted because some older devices fail to join with it on. |
+| Hidden | Hiding the name adds no security, and devices ask for it by name wherever they go. |
+
+### 11.4 New detectors (Findings)
+
+All four are findings like the deauth ones: Watchtower, the Dashboard, Explain and Clear, filtered by the alert profile. Thresholds start conservative and are tuned on the bench, the way restart detection was. Following the "prefer a false positive" rule, each one's known innocent cause is named in the finding instead of being suppressed.
+
+**Karma / MANA AP (`karma_ap`, high).** A rogue AP answers devices' requests for *any* network name, pretending to be whatever they remember. A real radio answers for one name.
+- *Firmware:* per radio, the distinct network names (a 32-bit hash each, up to 8) in its probe responses and beacons over 60 s; a hidden network's blank name doesn't count, so its one real name is still one. When it reaches 3, print `{"t":"karma","bssid":…,"names":N,"ch":…}`, at most once a minute per radio.
+- *Bridge:* high finding: "One radio answered as N different networks: a rogue AP impersonating networks devices remember". If one of the names is yours, it says so: that also raises `evil_twin`.
+- *Privacy:* the finding has the count and whether any of the names were yours, not the names themselves: those are networks other people's devices remember, often their homes.
+- *Innocent causes:* none known for one radio address; APs with several networks give each its own address. Checked on the bench with every AP around before shipping.
+
+**Beacon flood (`beacon_flood`, medium, high if any fake uses your network name).** Tools that create hundreds of fake networks to hide a rogue AP or jam device network lists.
+- *Firmware:* count radios heard for the first time per 60 s, and how many have a locally administered (random) address. Report the counts in the heartbeat. The AP table keeps 128 radios, so a flood is counted without filling the table with fakes: new radios beyond what the table can hold are counted, not stored.
+- *Bridge:* a finding when at least 30 new radios appear in a minute, at least 3 times the usual rate, and at least half have random addresses.
+- *Innocent causes:* the sensor's own boot, Start fresh, the first full pass of the slow sweep (all skipped for 10 minutes), and carrying the sensor somewhere new. A busy event nearby gives many new radios but with real addresses, so the random-address share keeps it apart.
+
+**Fake channel switch (`csa_spoof`, high).** An attacker forges an AP's "I'm moving to channel N" announcement, so devices follow it to a channel where the AP isn't. Real APs announce moves too, mostly on 5 GHz DFS channels when they detect radar.
+- *Firmware:* report the Channel Switch Announcement (element 37, extended 60) in beacons and action frames from any radio, bypassing the usual one-report-per-5-s limit: `{"t":"csa","bssid":…,"ch":…,"to":N,"count":C,"rssi":…}`.
+- *Bridge:* for your radios, a low finding "Your AP announced a move from ch X to ch Y" (DFS radar or auto-channel). If the radio is still beaconing on the old channel 10 s after the announced switch, or the announcement's signal is far from the radio's baseline (the same rule Explain uses), it becomes **high**: "Fake channel switch: the AP didn't move".
+- *Limits:* the sensor must be on the AP's channel to hear the announcement. With channel focus on, it is.
+
+**Join flood (`join_flood`, high).** Tools that flood an AP with authentication or association requests from made-up devices, filling its client table so real devices can't join.
+- *Firmware:* count authentication and association requests per AP over 10 s, with how many distinct senders and how many with random addresses. Report when an AP gets at least 50 from at least 20 senders.
+- *Bridge:* high finding "N join requests from M devices in 10 s to your AP …", for your APs at high severity, others at medium.
+- *Innocent causes:* every device rejoining after an AP restart. That's tens of real devices, so the restart note from section 9 applies, and the sender count stays at the size of your network, not hundreds.
+
+### 11.5 What it costs
+
+- **Firmware:** parsing a few more elements, a small per-radio name-hash set (128 x 8 x 4 bytes = 4 KB), and counters. The XIAO has room for it. Fits in 0.5.0 alongside the sweep.
+- **Bridge:** four detectors and the extended downgrade check; no new files, the new fields go in `aps.json`.
+- **Patch:** the card, the badges, the filter, Explain for the card, the Dashboard and chat lines.
+- **Older firmware:** without the new fields, the card shows what it can grade (security and PMF) and says "update the firmware for WPS and TKIP checks"; the new detectors simply don't fire.
+
+### 11.6 Testing
+
+- **Unit tests** with made-up frames and lines for every rule, including each innocent cause.
+- **Bench, false alarms first:** a day with every detector on and normal life around (AP restarts, Start fresh, the slow sweep's first pass, a busy hour) should give no Karma, beacon flood or join flood findings, and only true channel-switch notes.
+- **Bench, real cases on your own equipment:** turn WPS on and off on a test AP or old router; switch a network to transition mode and back; force an AP channel change (DFS or a manual change) for the low channel-switch note. Karma, beacon floods and join floods need an attack tool, used only on equipment and networks you own, in a lab. If none is available, they ship with unit-test coverage and a note in the changelog that they haven't been seen live yet.
+
+### 11.7 As built (2026-11-29)
+
+Built as designed, with these differences:
+- **Channel switches:** two detectors instead of one: `own_ap_channel_switch` (low) for an announcement from one of your APs, `csa_spoof` (high) when it's fake. Neighbours' announcements are ignored. The firmware does the "still on the old channel" check itself (it hears every beacon; the bridge only gets a line every 10 minutes per radio) and prints `stayed: true`.
+- **Karma counting:** the firmware passes on at most one beacon per radio every 5 s; a probe response or beacon with a different name from the same radio skips that limit, so a Karma AP's names are all counted. Once a radio has used two names in the window, its `ap` line keeps the first name instead of flipping between them.
+- **Beacon flood quiet times:** after the sensor starts (heartbeat uptime under 10 minutes) and when the bridge turns the slow sweep on. Start fresh doesn't need one: it clears the bridge's list, not the sensor's, so nothing is "first heard" again.
+- **Join floods:** while an AP is flooded and for a minute after, its join requests aren't printed as `sta` lines, so made-up devices don't fill PMF Readiness.
+- **Explain:** each new detector gets its own key fact, and the deauth signal check and PMF facts are left out for them.
+- **Explain with AI on the card:** Heimdallr writes the Grades section and the order of fixes; the model words the steps (the PMF plan's approach).
+
+
+## 12. The sensor as a capture source for Wi-Fi Defense (designed and built 2026-11-29: firmware 0.6.0, bridge 0.10.0, patch 0.13.0; tested on hardware and released 2026-11-30)
+
+**Why.** Ragnar's Wi-Fi Defense tab (deauth and beacon floods, evil twins, Karma, auth floods, attack-tool SSIDs, ESP32 soft-APs, the HaleHound verdict) needs a USB adapter in monitor mode. The Pi's own Wi-Fi can't do monitor mode, so without an extra adapter the tab does nothing. The XIAO is already listening in monitor mode on 2.4 and 5 GHz. Letting Wi-Fi Defense use it gives that tab to every Heimdallr user, with no extra hardware.
+
+**How Wi-Fi Defense works today (Ragnar `wifi_defense.py`).** A scan captures for a window (15 s by default) on one channel or hopping. Each management frame becomes a small record: kind (beacon, probe response, deauth, auth, …), sender, receiver, BSSID, network name, channel, signal, reason code, the protected-frame bit, a coarse security label and a time. One function, `analyze()`, turns the list of records into detections. It doesn't need the frames themselves. So the XIAO doesn't have to send raw packets: it can send those records, and `analyze()` runs unchanged (apart from the beacon-flood changes in 12.9, which apply to adapters as well). Every detector, the report, Analyze with AI and the HaleHound verdict then work as they do with an adapter.
+
+### 12.1 How a scan with the sensor works
+
+1. **Choosing it.** "Heimdallr sensor (XIAO)" appears in Wi-Fi Defense's **Monitor adapter** list while the bridge is connected. Enable/Disable monitor do nothing for it: the sensor is always listening.
+2. **Request.** Scan writes a capture request (an id, the seconds, a channel or "hop") to a file the bridge watches, the way settings reach the bridge today. It goes in `/run/heimdallr/`, which lives in memory.
+3. **Sensor.** The bridge sends `{"cmd":"capture","s":15,"ch":0}`. For the window, the sensor prints one short line per frame (12.2) as well as doing its usual work. With "hop", it keeps its normal channel plan, including channel focus if that's on. With a pinned channel, it stays on that channel for the window and then goes back to what it was doing.
+4. **Result.** The bridge writes the lines to `/run/heimdallr/capture-<id>.jsonl`, then a "done" line with counts. Ragnar turns each line into a record, deletes the file, and calls `analyze()` with Wi-Fi Defense's own baseline and thresholds. The result lists the channels actually heard and says "Heimdallr sensor" as the source.
+
+Continuous scans and Trust current APs go through the same path. So does the 24/7 HaleHound watch, if it scans the same way (to check while building).
+
+### 12.2 Frame lines (firmware)
+
+`{"t":"f","k":12,"s":"…","d":"…","b":"…","ch":6,"r":-61,"rc":7,"p":0,"ms":1234}`. `k` is the management subtype. `ss` (network name) and `sec` (open, wep, wpa, wpa2/3) are added for beacons and probe responses. That's about 100 to 150 bytes a line.
+
+- **What's sent.** Every deauth, disassociation, authentication, (re)association request and probe response: the frames that attacks are made of. Beacons are limited to one per radio per second, with a count `n` of the ones that weren't sent. Ragnar counts them back into its "beacons" column.
+- **Limit.** At most 400 lines a second (about 60 KB/s over USB). Above that, beacons are dropped first. The "done" line reports how many frames were dropped. When any were, the result says so: "the sensor dropped N frames, so counts are a lower bound". A flood is still a flood.
+- **Not included.** Data frames, which is why 12.3's airtime, isolation and deep-scan tools don't work with the sensor.
+- **Cost.** A ring buffer and a printing task while a capture runs. Nothing changes when no capture is running.
+
+### 12.3 What works, and what doesn't
+
+| Wi-Fi Defense feature | With the sensor |
+|---|---|
+| Deauth/disassoc flood, beacon flood (incl. random-address share), evil twin / duplicate SSID, Karma, attack-tool SSID, ESP32 open soft-AP, auth flood, spoofed BSSID, open lure | Yes. `analyze()` is unchanged |
+| HaleHound verdict, Report, Analyze with AI, Trust current APs, Continuous | Yes |
+| Airtime & link quality, Client isolation | No: they need data frames and their rates. The buttons say "needs a USB monitor adapter" |
+| Deep scan (PMKID, handshakes, PNL leaks) | No for now: it needs EAPOL frames. Those are rare, so a later version could send just those |
+| 6 GHz | No: the C5 has no 6 GHz radio |
+| Per-AP security detail (WPS, ciphers, PHY) | Coarse label only. Heimdallr's report card already covers this for your networks |
+
+### 12.4 Living with Heimdallr's own job
+
+- Heimdallr's detectors keep running during a capture. Its findings and Wi-Fi Defense's are separate: the same deauth flood can show up in both, as it would with an adapter.
+- **Pinned channel.** For the window, Heimdallr only hears that channel. If channel focus was on, a timeline note records the gap ("Wi-Fi Defense capture on ch 11 for 15 s"). A pinned capture can last up to 120 s, Wi-Fi Defense's maximum.
+- **Hop.** Nothing changes for Heimdallr. The capture hears whatever the plan or focus covers, and the result lists those channels, so a focused sensor's narrow view isn't mistaken for a full sweep.
+- **One capture at a time.** A second request waits for the first to finish.
+
+### 12.5 Where the code goes
+
+- **Firmware (0.6.0):** the `capture` command, frame lines, rate limit and drop counter. The cfg reply gets `capture: true`.
+- **Bridge (0.10.0):** watches for requests, sends the command, writes the capture file and the "done" line, and times out (seconds + 10 s) if the sensor goes quiet. Older firmware gets "update the sensor firmware to use it with Wi-Fi Defense", and the adapter shows greyed out.
+- **Patch (0.13.0):**
+  - A new file, `heimdallr_capture.py`: request, wait, read, and convert lines to records.
+  - Small hooks in `wifi_defense.py`:
+    - `list_monitor_capable()` adds the sensor.
+    - `do_scan()` and `learn_baseline()` use it in place of `_capture_recover()` when it's chosen.
+    - Monitor enable/disable, airtime and isolation return a clear message for it.
+  - The hooks are a few lines in a busy Ragnar file. A "capture source" hook upstream would remove them, which makes it a good item for the proposal to Pierre.
+- **Release.** Built on top of 0.5.0 / 0.9.0 / 0.12.0 in the same test folder (see 12.8).
+
+### 12.6 Privacy
+
+Frame lines carry neighbours' addresses and network names, as Wi-Fi Defense's own captures do. They live only in `/run` (memory), and Ragnar deletes each file once it has read it. Nothing goes into Heimdallr's logs, `aps.json` or findings. Tests use made-up addresses.
+
+### 12.7 Testing
+
+- **Unit:**
+  - Line to record conversion, the beacon count expanded back.
+  - The drop note.
+  - The bridge's request, timeout and older-firmware paths.
+  - `analyze()` fed from a fake capture file.
+  - Wi-Fi Defense's own self-test frames, turned into lines, must give the same detections as through scapy.
+- **Bench, side by side:** with a USB monitor adapter and the XIAO on the same pinned channel, the two scans should agree on APs and detections. The XIAO hears fewer frames only when it drops some, and the "done" line says how many.
+- **Bench, busy air:** a 2.4 GHz scan somewhere crowded, to check the 400 lines/s limit and how many frames get dropped.
+- **Bench, attacks:** only on your own equipment, in a lab, as in 11.6.
+
+### 12.8 As built (2026-11-29)
+
+Built as designed, with these differences:
+- **Pinned channel:** uses the sensor's own focus, with `"why":"capture"`, so the Heimdallr tab's Channel tile shows "N · focus" (from the 30 s heartbeat), like any focus. At the end the sensor goes back to its channel plan. A focus that was on before the capture isn't resumed; auto focus starts again if the attack is still going. Frames from another channel in the moment before the radio retunes are left out.
+- **No timeline note.** The timeline is per device, so a capture doesn't fit there. Instead the bridge keeps `last_capture` in `status.json` (channel, length, lines, frames dropped, any error), and the focus line records the pinned channel.
+- **Enable monitor** with the sensor chosen answers "No need: the Heimdallr sensor is always listening". In the Airtime and Isolation lists the sensor is greyed out ("needs a USB adapter here").
+- **Covered by the same path, as hoped:** Trust current APs, the HaleHound 24/7 watch, and Ragnar's CYD "Wi-Fi Defense scan" action all go through `do_scan()`. The CYD action can pick the sensor when there's no USB adapter. It asks for a deep scan, which the sensor doesn't do, so it gets a normal one.
+- **Tests without scapy:** Wi-Fi Defense's own test scenarios (deauth flood, beacon flood, Karma, evil twin, auth flood) are written out once as sensor lines and once as scapy-style records. `analyze()` must find the same detections, counts and airspace numbers from both.
+- **Release:** the test folder holds one firmware image, so it now has the combined build: 0.5.0's work plus this. One hardware test covers both.
+
+### 12.9 First office test: the beacon-flood rule (2026-11-30)
+
+The first scan with the sensor in a busy office said **Under Attack**. The only critical finding was Wi-Fi Defense's beacon-flood rule: at least 18 BSSIDs heard and at least half of them randomized (locally administered). 12 of the 23 were. Flood tools draw random addresses, but enterprise APs also give their guest and IoT networks a randomized BSSID derived from the radio's own address (only the first byte changes), and Wi-Fi Direct printers and TVs and some public hotspots use randomized addresses too. The sensor hears both bands in one scan, so it reached 18 BSSIDs where a one-band adapter probably wouldn't. The ESP32 attack-tool and Pineapple verdicts were mostly fed by that finding.
+
+Splitting the scan by band alone would have hidden it (11 and 12 BSSIDs, under 18), but both bands were still at 50% or more randomized, so one more mesh node would trip it again. The patch changes the rule in `analyze()` instead, for adapters and the sensor alike:
+- **Derived BSSIDs don't count.** A randomized BSSID whose bytes 2-4 match a factory (global) BSSID heard in the same scan is that radio's guest/IoT network. Only the unmatched ones count towards the randomized share. In the office scan that's 6 of 23 (26%). A flood tool's random addresses don't line up with a radio that's there, so a real flood still counts in full. The trade-off: a tool that copies a nearby radio's middle bytes into every fake address would get under this part of the rule; the absolute limits (100 SSIDs or 150 BSSIDs) still apply.
+- **Checked per band too.** The same 18-BSSID / 50% test runs on each band on its own, and the finding says which band and its busiest channel. A flood tool sits on one channel, so it stands out against its own band even when a busy other band keeps the overall share under 50%. This makes the rule more sensitive, not less.
+- **What the card shows:** the per-band lines, and how many randomized BSSIDs were left out as guest/IoT networks. `airspace` gains `vap_bssids`, and `random_bssids` / `la_ratio` now count only the unmatched ones.
+- **Band column** in Access Points seen. 6 GHz is labelled only when the capture knows the frequency (an adapter's radiotap header); the sensor doesn't hear 6 GHz.
+
+Left as is on purpose: the **Open Wi-Fi lure** card for a common free-Wi-Fi name (`xfinitywifi` and others). It's informational, never an alarm, and trusting a name could hide a real lure for someone else; probing the portal is the way to confirm. **Duplicate SSID** cards are informational too and are what **Trust current APs** is for: press it a few times, because each scan hears a different set of channels and the baseline adds them up.
+
+### 12.10 Evil twins on networks that aren't yours (2026-11-30)
+
+After the 12.9 fix and one **Trust current APs**, the next scan still said critical: an evil twin on a neighbour's guest network, from two radios the first scan hadn't heard. Wi-Fi Defense doesn't know which networks are yours; Trust current APs trusts every network it heard, so any network's new radio reads as an evil twin. (Ragnar has a separate own-network check, against the network the Pi is connected to, but that's only one of the several networks an office runs.)
+
+Heimdallr already has a list of your networks (the Nodes tab's settings, `own_ssids`, which drives the **Yours?** column). The patch uses it after every Wi-Fi Defense scan, with an adapter or the sensor (`heimdallr_capture.mark_neighbour_twins()`):
+- **Your networks:** unchanged. A radio that isn't trusted is a critical evil twin.
+- **Networks that aren't yours:** the finding stays, as a warning (`neighbour_twin`, "Untrusted radio on a network that isn't yours"), with "press Trust current APs to add it. If you can't identify it, treat it as an evil twin."
+- **No list of your networks set** (or Ragnar without Heimdallr): unchanged.
+- **Scores:** the ESP32 attack-tool verdict doesn't score it, as it doesn't score a duplicate SSID; the Pineapple verdict scores it as a duplicate SSID (8, against 16 for an evil twin). The Report labels it "NOT YOUR NETWORK".

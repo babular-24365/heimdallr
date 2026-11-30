@@ -13,7 +13,7 @@ the ESP32-C5), with no install dialog of its own:
 
 **Erase everything first** is an unticked option. Without it, the bootloader,
 partition table and app are written separately and the sensor's saved
-settings (NVS: node name, channels, dwell, focus) survive an update. With it,
+settings (NVS: node name, channels, dwell, focus, sweep) survive an update. With it,
 the whole board is erased first.
 
 | File | What it is |

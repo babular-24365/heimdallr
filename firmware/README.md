@@ -93,6 +93,24 @@ The node learns each AP radio (BSSID) from its beacons and probe responses, so a
 - **Light on the radio.** The capture callback passes on each AP at most once every 5 seconds, before parsing anything.
 - **Bounded table.** The node keeps up to 128 radios; when it's full, the one heard longest ago is replaced.
 
+### Report card fields
+
+Each `ap` line also has `"wps"` (0 off, 1 on, 2 on and accepting a device now: someone pressed the button), `"wps_locked"`, `"tkip"` (TKIP still allowed) and `"ft"` (802.11r fast roaming). Changes to any of them print a `changed` line.
+
+### Attack counters
+
+```json
+{"t":"karma","bssid":"…","ch":6,"names":4,"rssi":-60,"secs":60}
+{"t":"csa","bssid":"…","ssid":"Office","ch":36,"to":100,"count":5,"src":"beacon","rssi":-55,"stayed":false}
+{"t":"csa","bssid":"…","ssid":"Office","ch":36,"to":100,"stayed":true,"after_ms":12000,"rssi":-56}
+{"t":"joins","bssid":"…","ch":6,"frames":312,"senders":32,"random":30,"rssi":-48,"secs":10}
+```
+
+- **karma:** one radio used this many network names within a minute (a real radio uses one; a hidden network's blank name doesn't count). The names aren't printed, and the `ap` line keeps the first one. Beacons and probe responses with a new name from the same radio skip the usual one-per-5-s limit, so they're all counted.
+- **csa:** a channel switch announcement (in beacons, or spectrum-management and extended channel switch action frames), repeated at most every 5 s per radio. `stayed: true` when the radio was still beaconing on the old channel 10 s after the switch was due. Announcing beacons don't count towards the signal baseline, since they may be forged.
+- **joins:** an AP that got at least 50 authentication or association requests from at least 20 devices in 10 s, at most once a minute. `senders` stops at 32. While it lasts, and a minute after, that AP's join requests aren't printed as `sta` lines.
+- **Beacon floods:** the heartbeat's `new_aps` and `new_aps_rand` count radios first heard in the last full minute and how many had random addresses. Above 30 a minute, new random-address radios are counted but not stored or printed.
+
 ### Devices joining (PMF readiness)
 
 When a device joins or roams to an AP, it says whether it supports Protected Management Frames. The node reports that, so the bridge can show which devices would lose Wi-Fi if PMF were required:
@@ -138,6 +156,9 @@ Type or send one JSON object per line:
 | `{"cmd":"focus","ch":149,"secs":600}` | Stays on one channel for a set time without changing saved settings, then resumes. This is the hook for a Pi bridge or Ragnar to lock a channel. |
 | `{"cmd":"focus","off":true}` | Ends any focus now and resumes the channel plan |
 | `{"cmd":"set","focus_frames":40,"focus_secs":600}` | Auto focus trigger and duration (saved). `focus_frames: 0` turns auto focus off. |
+| `{"cmd":"set","sweep_s":10}` | Slow sweep (saved): every 10 s, visit one channel outside the list for one dwell. `0` turns it off; otherwise 5 to 3600. |
+| `{"cmd":"capture","s":15,"ch":0,"id":"a1b2"}` | Wi-Fi Defense capture: one line per frame for `s` seconds (3 to 120); `ch` 0 keeps the channel plan, a channel number stays on it for the window. See [Wi-Fi Defense capture](#wi-fi-defense-capture). |
+| `{"cmd":"capture","off":true}` | Ends a capture now |
 | `{"cmd":"debug","on":true}` | Adds the frame length and first 64 raw bytes (`"raw"`) to each `df` line, for checking unexpected frames. Not saved; off after a reboot. |
 
 **Tip:** locking to the channels your own APs use catches far more frames than cycling through all of them. A single channel, for example `{"cmd":"set","channels":[36]}`, means the node never misses a frame on that channel.
@@ -151,6 +172,7 @@ Cycling finds **where** activity is, but on any one channel it catches only abou
   - any broadcast deauth is seen there.
 - **Extended while active:** activity that stays above the trigger keeps the focus going. When it stops, the focus expires and cycling resumes.
 - **Never overrides a lock:** auto focus never changes a manual single-channel lock.
+- **Not from the sweep:** frames heard on a slow-sweep visit are reported as usual, but only channels in the list start an auto focus, so the sweep never pulls the node off your channels.
 - **Manual focus:** `{"cmd":"focus",...}` locks a channel temporarily from outside, for example from the Pi bridge in response to a Watchtower alert.
 
 Events:
@@ -163,6 +185,36 @@ Events:
 `why` is `rate`, `broadcast` or `manual` when a focus starts, and `expired`, `manual` or `rejected` when it ends. The heartbeat's `focus_ch` shows the current focus channel, or 0 for none.
 
 One radio covers one channel at a time, so while focused the node hears nothing on other channels. For full coverage of both bands, use two nodes, one per band.
+
+## Slow sweep
+
+A channel list narrower than everything, such as your own APs' channels, leaves the other channels unheard: an impersonator of your network there would go unnoticed. With `sweep_s` set, every `sweep_s` seconds the node leaves its list for one dwell on a channel outside it, working through every 2.4 GHz channel (1 to 13) and every 5 GHz channel (36 to 64, 100 to 144 including DFS, 149 to 177) in turn, then comes back. Channels the radio rejects under the country code, such as 12 and 13 in the US, are skipped quietly.
+
+At 10 seconds and the default 250 ms dwell, the list keeps about 97.5% of the listening time, and a full pass over the other channels takes a few minutes. A focus (auto or manual) pauses the sweep. The heartbeat shows `sweep_s` and `sweeps`, the number of visits so far. The Pi bridge turns the sweep on together with channel focus, unless `focus_sweep` is off.
+
+## Wi-Fi Defense capture
+
+Ragnar's Wi-Fi Defense tab can use the sensor instead of a USB adapter in
+monitor mode: the Pi bridge passes it a `capture` command, and for the window
+the sensor prints one line per management frame:
+
+```json
+{"t":"fstart","id":"a1b2","s":15,"ch":0}
+{"t":"f","k":12,"s":"<sender>","d":"<receiver>","b":"<bssid>","ch":6,"r":-61,"ms":1234,"rc":7}
+{"t":"f","k":8,"s":"<bssid>","d":"ff:ff:ff:ff:ff:ff","b":"<bssid>","ch":6,"r":-70,"ms":1300,"n":10,"ss":"Office WiFi","sec":"wpa2"}
+{"t":"fdone","id":"a1b2","lines":812,"dropped":0,"secs":15,"ch":0,"why":"done","chs":[1,6,11,36]}
+```
+
+- **Fields:**
+  - `k` is the management subtype: 0 association request, 2 reassociation request, 5 probe response, 8 beacon, 10 disassociation, 11 authentication, 12 deauthentication.
+  - `p` is set when the frame is protected.
+  - `rc` is the reason code (unprotected deauth and disassoc only).
+  - `ms` is the time since the capture started.
+  - Beacons and probe responses add the network name (`ss`) and its security (`sec`).
+- **Beacons:** at most one per radio per second. `n` says how many beacons the line stands for.
+- **Limits:** at most 400 lines a second. Beacons are dropped first, once the second has passed 300 lines, and `fdone` counts the frames dropped. Probe requests and data frames are never sent.
+- **Channels:** with `ch` 0, the sensor keeps its channel plan, including any focus or sweep, and `chs` lists the channels it heard. With a channel number, it focuses there for the window (`"why":"capture"` in the focus line), then goes back to its plan.
+- **Its own work** (deauth lines, AP reports, the detectors) carries on throughout.
 
 ## Defaults
 
@@ -177,6 +229,7 @@ Set at build time with `idf.py menuconfig` → **Heimdallr**:
 | Aggregation window | 1 s |
 | Auto focus trigger | 40 deauths on one channel in 10 s, or any broadcast deauth |
 | Auto focus duration | 600 s |
+| Slow sweep | off (the bridge turns it on with channel focus) |
 
 ## Frame validation
 

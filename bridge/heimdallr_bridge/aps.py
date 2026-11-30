@@ -22,7 +22,7 @@ import time
 from pathlib import Path
 from typing import Callable, Dict, List, Optional
 
-FIELDS = ("ssid", "hidden", "ch", "sec", "pmf", "rssi")
+FIELDS = ("ssid", "hidden", "ch", "sec", "pmf", "rssi", "wps", "wps_locked", "tkip", "ft")   # wps..ft: firmware 0.5.0+
 BASELINE = ("rssi_avg", "rssi_dev", "rssi_n")   # firmware 0.4.0+: the radio's signal baseline
 FORGET_AFTER_S = 30 * 24 * 3600     # drop radios not heard for 30 days
 MAX_RESTARTS = 5                    # restarts kept per radio
@@ -104,7 +104,7 @@ class ApBook:
         new["last_seen"] = round(heard)
         if node:
             new["node"] = node
-        changed = old is None or any(old.get(k) != new.get(k) for k in ("ssid", "hidden", "ch", "sec", "pmf"))
+        changed = old is None or any(old.get(k) != new.get(k) for k in ("ssid", "hidden", "ch", "sec", "pmf", "wps", "tkip", "ft"))
         self._aps[bssid] = new
         self._dirty = True
         return changed

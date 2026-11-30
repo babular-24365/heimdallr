@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "ap.h"
+#include "capture.h"
 #include "cJSON.h"
 #include "config.h"
 #include "driver/usb_serial_jtag.h"
@@ -83,6 +84,14 @@ static void handle_set(const cJSON *root)
         }
         c.focus_secs = (uint16_t)fs->valueint;
     }
+    const cJSON *sw = cJSON_GetObjectItemCaseSensitive(root, "sweep_s");
+    if (sw != NULL) {
+        if (!cJSON_IsNumber(sw) || sw->valueint < 0 || sw->valueint > 65535) {
+            hd_report_err("sweep_s must be a number (0 = off)");
+            return;
+        }
+        c.sweep_s = (uint16_t)sw->valueint;
+    }
 
     char err[96];
     if (hd_config_set(&c, err, sizeof(err)) != ESP_OK) {
@@ -154,6 +163,8 @@ static void handle_line(char *line)
         char msg[48];
         snprintf(msg, sizeof(msg), "{\"t\":\"debug\",\"on\":%s}", cJSON_IsTrue(on) ? "true" : "false");
         hd_out_line(msg);
+    } else if (strcmp(cmd->valuestring, "capture") == 0) {
+        hd_capture_cmd(root);
     } else if (strcmp(cmd->valuestring, "aps") == 0) {
         hd_ap_request_dump();
     } else if (strcmp(cmd->valuestring, "reset") == 0) {

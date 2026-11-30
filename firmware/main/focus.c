@@ -23,6 +23,7 @@ static uint16_t s_counts[MAX_CH];
 static uint32_t s_window_start;
 static uint32_t s_cfg_gen = UINT32_MAX;
 static uint8_t  s_n_channels;
+static bool     s_in_plan[MAX_CH];   /* channels in the plan: only they can start an auto focus */
 static uint16_t s_focus_frames;
 static uint16_t s_focus_secs;
 
@@ -105,6 +106,12 @@ static void refresh_cfg(void)
         hd_config_t c;
         hd_config_get(&c);
         s_n_channels = c.n_channels;
+        memset(s_in_plan, 0, sizeof(s_in_plan));
+        for (int i = 0; i < c.n_channels; i++) {
+            if (c.channels[i] < MAX_CH) {
+                s_in_plan[c.channels[i]] = true;
+            }
+        }
         s_focus_frames = c.focus_frames;
         s_focus_secs = c.focus_secs;
         s_cfg_gen = gen;
@@ -152,7 +159,9 @@ void hd_focus_note(const hd_frame_t *f)
     }
     xSemaphoreGive(s_lock);
 
-    if (!active && s_n_channels > 1) {
+    /* Frames heard on a sweep visit are reported, but don't pull the node off
+     * its plan: the sweep is for spotting radios elsewhere, not chasing them. */
+    if (!active && s_n_channels > 1 && s_in_plan[f->ch]) {
         hd_focus_start(f->ch, s_focus_secs, broadcast ? "broadcast" : "rate", s_counts[f->ch]);
     }
 }

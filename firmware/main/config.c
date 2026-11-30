@@ -58,6 +58,7 @@ static void load_defaults(hd_config_t *c)
     c->dwell_ms = CONFIG_HEIMDALLR_DWELL_MS;
     c->focus_frames = CONFIG_HEIMDALLR_FOCUS_FRAMES;
     c->focus_secs = CONFIG_HEIMDALLR_FOCUS_SECS;
+    c->sweep_s = CONFIG_HEIMDALLR_SWEEP_S;
 
     uint8_t mac[6] = {0};
     esp_read_mac(mac, ESP_MAC_WIFI_STA);
@@ -75,6 +76,7 @@ static void save(const hd_config_t *c)
     nvs_set_str(h, "node", c->node);
     nvs_set_u16(h, "ffr", c->focus_frames);
     nvs_set_u16(h, "fsec", c->focus_secs);
+    nvs_set_u16(h, "swp", c->sweep_s);
     nvs_commit(h);
     nvs_close(h);
 }
@@ -117,6 +119,9 @@ void hd_config_init(void)
     if (nvs_get_u16(h, "fsec", &v) == ESP_OK && v >= HD_FOCUS_SECS_MIN && v <= HD_FOCUS_SECS_MAX) {
         s_cfg.focus_secs = v;
     }
+    if (nvs_get_u16(h, "swp", &v) == ESP_OK && (v == 0 || (v >= HD_SWEEP_S_MIN && v <= HD_SWEEP_S_MAX))) {
+        s_cfg.sweep_s = v;
+    }
     nvs_close(h);
 }
 
@@ -149,6 +154,10 @@ esp_err_t hd_config_set(const hd_config_t *in, char *err, size_t err_len)
     }
     if (in->focus_secs < HD_FOCUS_SECS_MIN || in->focus_secs > HD_FOCUS_SECS_MAX) {
         snprintf(err, err_len, "focus_secs: must be %d-%d", HD_FOCUS_SECS_MIN, HD_FOCUS_SECS_MAX);
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (in->sweep_s != 0 && (in->sweep_s < HD_SWEEP_S_MIN || in->sweep_s > HD_SWEEP_S_MAX)) {
+        snprintf(err, err_len, "sweep_s: must be 0 (off) or %d-%d", HD_SWEEP_S_MIN, HD_SWEEP_S_MAX);
         return ESP_ERR_INVALID_ARG;
     }
 

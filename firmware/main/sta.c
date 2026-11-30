@@ -6,6 +6,7 @@
 
 #include "esp_timer.h"
 #include "frame.h"
+#include "join.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "report.h"
@@ -73,6 +74,9 @@ void hd_sta_poll(void)
 {
     hd_sta_t s;
     while (s_q != NULL && xQueueReceive(s_q, &s, 0) == pdTRUE) {
+        if (hd_join_flooding(s.bssid)) {
+            continue; /* made-up devices in a join flood: the joins line reports them */
+        }
         char mac[18], bssid[18], ssid[33 * 6 + 1], line[400];
         hd_mac_str(s.mac, mac);
         hd_mac_str(s.bssid, bssid);

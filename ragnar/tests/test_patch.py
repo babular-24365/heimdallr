@@ -249,6 +249,24 @@ class PatchTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             v.update_settings({"profile": "loud"})
 
+    def test_slow_sweep_switch_and_status(self):
+        self.assertTrue(v.update_settings({})["focus_sweep"], "on unless turned off")
+        out = v.update_settings({"focus_own_channels": True, "focus_sweep": False})
+        self.assertFalse(out["focus_sweep"])
+        self.assertTrue(v.update_settings({"focus_sweep": True})["focus_sweep"])
+        self.assertIn('"focus_sweep": true', Path(v.CONFIG_PATH).read_text(encoding="utf-8"))
+        status = json.loads(Path(v.STATUS_PATH).read_text(encoding="utf-8"))
+        for sweep, own, gap in ((10, 10, False), (0, 0, True), (None, None, True)):
+            self.write(v.STATUS_PATH, dict(status, focus_channels=[11], sweep_s=sweep))
+            self.assertEqual(v.snapshot(self.now)["own"]["sweep_s"], own)
+            h = v.posture_summary(self.now)
+            self.assertEqual("coverage_gap" in h, gap, sweep)
+            self.assertIn("every 10 s" if sweep else "not hearing other channels", h["sensor"])
+        self.write(v.STATUS_PATH, dict(status, focus_channels=None, sweep_s=0))
+        self.assertNotIn("coverage_gap", v.posture_summary(self.now), "hopping hears every channel already")
+        bridge = (Path(__file__).resolve().parents[2] / "bridge" / "heimdallr_bridge" / "service.py").read_text(encoding="utf-8")
+        self.assertIn('"focus_sweep": True', bridge, "the bridge knows the key, with the same default")
+
     # -- evidence for the AI ---------------------------------------------------------
 
     def test_finding_facts(self):
@@ -463,8 +481,114 @@ class PatchTest(unittest.TestCase):
         wids = {"wids": {"threat": "low", "frames": 10, "counts": {}, "airspace": {}, "detections": []}}
         ai.analyze_wifi_defense(dict(wids))
         self.assertNotIn("Heimdallr", ai.client.sent[-1]["user"])
+        self.assertNotIn("Heimdallr", ai.client.sent[-1]["system"])
         ai.analyze_wifi_defense(dict(wids, heimdallr=v.posture_summary(self.now)))
         self.assertIn("**Heimdallr sensor**", ai.client.sent[-1]["user"])
+        # A scan made by the sensor: the AI is told what it covered and that counts can be a lower bound.
+        by_sensor = {"wids": dict(wids["wids"], capture_source="Heimdallr sensor (XIAO ESP32-C5)",
+                                  channels_heard=[1, 6, 11], frames_dropped=12)}
+        ai.analyze_wifi_defense(by_sensor)
+        self.assertIn("channels_heard", ai.client.sent[-1]["system"])
+        self.assertIn("lower bound", ai.client.sent[-1]["system"])
+        self.assertIn('"frames_dropped": 12', ai.client.sent[-1]["user"])
+
+    def test_report_card_grades(self):
+        g = v._radio_grade
+        self.assertEqual(g({"sec": "wpa3", "pmf": 2}), ("strong", []))
+        self.assertEqual(g({"sec": "enterprise", "pmf": 2})[0], "strong")
+        self.assertEqual(g({"sec": "enterprise", "pmf": 1})[0], "good")
+        self.assertEqual(g({"sec": "wpa2", "pmf": 1, "ft": True}), ("good", ["ft"]), "802.11r is information only")
+        self.assertEqual(g({"sec": "wpa2", "pmf": 0}), ("fair", ["pmf_off"]))
+        self.assertEqual(g({"sec": "wpa2/wpa3", "pmf": 1}), ("fair", ["transition"]))
+        self.assertEqual(g({"sec": "wpa3", "pmf": 2, "wps": 1})[0], "weak", "WPS on is weak, whatever else")
+        self.assertEqual(g({"sec": "wpa2", "pmf": 1, "wps": 2})[1], ["wps_active"])
+        self.assertEqual(g({"sec": "wpa2", "pmf": 1, "tkip": True})[0], "weak")
+        self.assertEqual(g({"sec": "open", "pmf": 0})[0], "weak")
+        self.assertEqual(g({"sec": "owe", "pmf": 2})[0], "good")
+        self.assertEqual(g({"sec": "other"})[0], None)
+
+    def test_report_card_is_the_worst_radio(self):
+        aps = json.loads(Path(v.APS_PATH).read_text(encoding="utf-8"))
+        aps[MINE].update(wps=0, tkip=False, ft=False)
+        second = "0c:11:22:30:44:56"
+        aps[second] = {"ssid": "Office WiFi", "ch": 36, "sec": "wpa2", "pmf": 1, "wps": 1, "tkip": False}
+        self.write(v.APS_PATH, aps)
+        self.write(v.TRUST_PATH, {"learned": {MINE: {"ssid": "Office WiFi", "how": "learned"},
+                                              second: {"ssid": "Office WiFi", "how": "same_ap"}}})
+        s = v.snapshot(self.now)
+        card = s["report_card"]["networks"][0]
+        self.assertEqual((card["ssid"], card["radios"], card["grade"]), ("Office WiFi", 2, "weak"))
+        self.assertEqual(card["issues"][0]["code"], "wps")
+        self.assertEqual(card["differs"], "1 of 2 radios differ: WPS on")
+        self.assertEqual(card["worst"], [second])
+        self.assertIsNone(s["report_card"]["firmware_note"])
+        self.assertIn("password", s["report_card"]["limits"])
+        rows = {a["bssid"]: a for a in s["aps"]}
+        self.assertEqual(rows[second]["issues"], ["wps"])
+        self.assertEqual(rows[NEIGHBOUR]["grade"], "weak", "neighbours get badges, not a card row")
+        self.assertEqual(s["issue_text"]["wps"]["label"], "WPS on")
+        # the untrusted radio using the name (an evil twin) isn't part of the grade
+        self.assertNotIn(NEIGHBOUR, card["worst"])
+        # AI: grades are worked out here, the fixes in order
+        ctx = v.report_card_context()
+        self.assertEqual(ctx["kind"], "report_card")
+        self.assertIn("'Office WiFi' is graded weak (1 of 2 radios differ: WPS on).", ctx["key_facts"])
+        self.assertTrue(ctx["fix_order"][0].startswith("'Office WiFi': Its PIN can often be guessed"))
+        self.assertNoIdentifiers(ctx)
+        h = v.posture_summary(self.now)
+        self.assertEqual(h["report_card"], ["'Office WiFi': weak (WPS on on 1 radio(s))"])
+        c = ai_chat.compact_result("get_heimdallr", s, {})
+        self.assertEqual(c["network_grades"], ["Office WiFi: weak (WPS on on 1 radio(s))"])
+
+    def test_information_only_differences_are_not_inconsistencies(self):
+        aps = json.loads(Path(v.APS_PATH).read_text(encoding="utf-8"))
+        second = "0c:11:22:30:44:56"
+        aps[MINE].update(wps=0, tkip=False, ft=False)
+        aps[second] = {"ssid": "Office WiFi", "ch": 36, "sec": "wpa2", "pmf": 1, "wps": 0, "tkip": False, "ft": True}
+        self.write(v.APS_PATH, aps)
+        self.write(v.TRUST_PATH, {"learned": {MINE: {"ssid": "Office WiFi", "how": "learned"},
+                                              second: {"ssid": "Office WiFi", "how": "same_ap"}}})
+        card = v.snapshot(self.now)["report_card"]["networks"][0]
+        self.assertEqual(card["grade"], "good")
+        self.assertIsNone(card["differs"], "802.11r on one radio isn't a security difference")
+
+    def test_report_card_with_older_firmware(self):
+        card = v.snapshot(self.now)["report_card"]
+        self.assertIn("0.5.0", card["firmware_note"], "no wps fields yet: say what's missing")
+        self.assertEqual(card["networks"][0]["grade"], "good")
+
+    def test_report_card_ai_answer_has_heimdallrs_grades(self):
+        aps = json.loads(Path(v.APS_PATH).read_text(encoding="utf-8"))
+        aps[MINE].update(wps=1)
+        self.write(v.APS_PATH, aps)
+        svc = ai_service.AIService.__new__(ai_service.AIService)
+        svc.is_enabled = lambda: True
+        svc._cache = {}
+        svc._cache_get = lambda k: None
+        svc._cache_set = lambda k, val: None
+        svc._cache_key = lambda *a: "k"
+        asked = {}
+
+        def ask(system, user):
+            asked["user"] = user
+            return "**Fix first** — 1. Turn WPS off."
+        svc._ask = ask
+        out = svc.analyze_heimdallr(v.report_card_context())
+        self.assertTrue(out.startswith("**Grades** —\n- Office WiFi: **weak** (WPS on on 1 of 1 radio(s))"), out)
+        self.assertIn("**Fix first** — 1. Turn WPS off.", out)
+        self.assertIn("fix_order", asked["user"])
+
+    def test_new_detectors_get_their_own_facts(self):
+        f = {"ts": self.now - 60, "severity": "high", "detector": "karma_ap", "names": 4,
+             "summary": "One radio answered as 4 different network names", "src": NEIGHBOUR, "bssid": NEIGHBOUR,
+             "ch": 6, "rssi": -40}
+        with open(v.FINDINGS_PATH, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(f) + "\n")
+        ctx = v.ai_context("finding", ts=f["ts"], detector="karma_ap", now=self.now)
+        facts = " ".join(ctx["key_facts"])
+        self.assertIn("used 4 different network names within a minute", facts)
+        self.assertNotIn("Signal check", facts, "the deauth signal check doesn't apply")
+        self.assertNotIn("PMF is", facts)
 
     def test_chat_tools(self):
         self.assertIn("get_heimdallr", ai_chat.TOOLS)

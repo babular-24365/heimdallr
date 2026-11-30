@@ -31,6 +31,8 @@ from typing import Callable, List, Optional
 
 from . import __version__, serial_link
 from .aps import ApBook
+from .attacks import AttackDetector
+from .capture import CaptureDesk
 from .clients import ClientBook
 from .ownnet import OwnNetworks, family as own_family, finding_text as own_finding_text
 from .outputs import JsonlWriter, NullWriter, StatusFile, StdoutWriter
@@ -42,6 +44,7 @@ log = logging.getLogger("heimdallr")
 
 DEFAULT_CONFIG_PATH = "/etc/ragnar/heimdallr.json"
 RESTART_WINDOW_S = 180                              # findings this soon after an AP restart get a note
+SWEEP_S = 10                                        # with channel focus: one other channel every this many seconds
 DEFAULTS = {
     "ragnar_dir": DEFAULT_RAGNAR_DIR,
     "port": None,                                   # None = find the node automatically
@@ -55,10 +58,12 @@ DEFAULTS = {
     "clients_file": "/var/lib/heimdallr/clients.json",  # devices seen joining (PMF readiness)
     "trust_file": "/var/lib/heimdallr/trusted.json",    # your AP radios learned by the bridge
     "timeline_file": "/var/lib/heimdallr/timeline.json",  # per-device join/roam/disconnect history
+    "capture_dir": "/run/heimdallr",                # Wi-Fi Defense capture requests and files (in memory)
     "own_ssids": [],                                # your networks: evil-twin alerts, "yours" in the UI
     "trusted_bssids": [],                           # radios you trusted by hand (the Trust button)
     "distrusted_bssids": [],                        # radios you marked as not yours (Untrust)
     "focus_own_channels": False,                    # listen only on your networks' channels
+    "focus_sweep": True,                            # while focused, still visit one other channel every SWEEP_S
     "rescan_s": 5,                                  # how often to look for the node
     "silence_s": 90,                                # reconnect if the node goes quiet this long
     "forget_request": None,                         # {"older_than_s", "at"}: the tab's "Forget old radios"
@@ -118,6 +123,10 @@ class Bridge:
                            cfg.get("distrusted_bssids") or [])
         self.send: Optional[Callable[[dict], None]] = None   # set while a node is connected
         self._node_channels: Optional[List[int]] = None      # the node's current channel plan
+        self._node_sweep: Optional[int] = None               # the node's sweep_s; None = firmware without sweep
+        self.attacks = AttackDetector(self.aps, self.own, wall, lambda: self.rules.node)
+        self.capture = CaptureDesk(cfg.get("capture_dir"), clock=clock, wall=wall)
+        self._node_capture = False                            # the node's firmware takes capture commands
         self.status = {
             "bridge_version": __version__,
             "state": "starting",
@@ -207,26 +216,36 @@ class Bridge:
 
     def update_focus(self) -> None:
         """With focus_own_channels on, keep the node listening on your networks'
-        channels; turned off, restore the plan it had before."""
+        channels, and (focus_sweep) visiting one other channel every SWEEP_S
+        seconds so an impersonator elsewhere is still heard. Turned off, restore
+        the plan it had before and stop the sweep."""
         if self.send is None or self._node_channels is None:
             return
-        if self.cfg.get("focus_own_channels"):
+        focus = bool(self.cfg.get("focus_own_channels"))
+        if focus:
             chans = self.own.channels(self.aps.all())
-            if not chans or chans == self._node_channels:
-                return
-            if self.own.restore_channels is None:
-                self.own.restore_channels = list(self._node_channels)
-                self.own.mark_dirty()
-            log.info("focusing the node on your channels: %s", chans)
-            self.send({"cmd": "set", "channels": chans})
+            if chans and chans != self._node_channels:
+                if self.own.restore_channels is None:
+                    self.own.restore_channels = list(self._node_channels)
+                    self.own.mark_dirty()
+                log.info("focusing the node on your channels: %s", chans)
+                self.send({"cmd": "set", "channels": chans})
         elif self.own.restore_channels:
             if self._node_channels != self.own.restore_channels:
                 log.info("restoring the node's channel plan: %s", self.own.restore_channels)
                 self.send({"cmd": "set", "channels": self.own.restore_channels})
             self.own.restore_channels = None
             self.own.mark_dirty()
+        want = SWEEP_S if focus and self.cfg.get("focus_sweep", True) else 0
+        if self._node_sweep is not None and self._node_sweep != want:
+            log.info("channel sweep: %s", "every %d s" % want if want else "off")
+            if want:
+                self.attacks.quiet_for()    # the first pass finds many radios: not a beacon flood
+            self.send({"cmd": "set", "sweep_s": want})
+            self._node_sweep = want          # the node's cfg reply confirms it
         self.own.save()
-        self.status["focus_channels"] = self.own.channels(self.aps.all()) if self.cfg.get("focus_own_channels") else None
+        self.status["focus_channels"] = self.own.channels(self.aps.all()) if focus else None
+        self.status["sweep_s"] = self._node_sweep     # None: the firmware can't sweep
 
     def _own_finding(self, rec: dict, result: dict) -> dict:
         kind = result["kind"]
@@ -243,7 +262,7 @@ class Bridge:
             "severity": severity,
             "detector": detector,
             "summary": own_finding_text(kind, rec, own, result.get("like", ""),
-                                        result.get("was"), result.get("now")),
+                                        result.get("was"), result.get("now"), result.get("extras")),
             "src": rec.get("bssid"),
             "target": rec.get("ssid"),
             "bssid": rec.get("bssid"),
@@ -257,8 +276,19 @@ class Bridge:
             f["own_sec"], f["own_pmf"] = own
         if result.get("was"):
             f["was"] = {"sec": result["was"][0], "pmf": result["was"][1], "ch": result["was"][2]}
+        if result.get("extras"):
+            f["weaker"] = list(result["extras"])
         self._note_restart(f, rec.get("bssid"))
         return f
+
+    def _attack_findings(self, out: List[dict]) -> List[dict]:
+        """Write findings from the attack detectors, unless the profile is off."""
+        if self.cfg["alerts"]["profile"] == "off":
+            return []
+        for finding in out:
+            self.findings.write(finding)
+        self.status["findings_written"] += len(out)
+        return out
 
     def _restart_info(self, bssid: object) -> Optional[dict]:
         """This radio, or another radio of the same access point (same first
@@ -310,6 +340,7 @@ class Bridge:
 
     def connected(self, device: str, hello: dict) -> None:
         self._sync_clock(hello)
+        self._node_capture = False          # until its cfg line says otherwise
         self.rules.reset()
         self.rules.node = str(hello.get("node") or "heimdallr")
         self.status.update({
@@ -323,6 +354,8 @@ class Bridge:
         self._save()
 
     def disconnected(self, why: str) -> None:
+        self.capture.disconnected()
+        self._capture_status()
         self.status.update({"state": "searching", "last_disconnect": why,
                             "disconnected_at": round(self._wall())})
         self._save()
@@ -332,11 +365,29 @@ class Bridge:
             self.status["state"] = "searching"
             self._save()
 
+    # -- Wi-Fi Defense captures (design section 12) ------------------------------
+
+    def poll_capture(self) -> None:
+        """Start a capture Ragnar asked for, or end one the sensor didn't finish."""
+        self.capture.poll(self.send, self._node_capture)
+        self._capture_status()
+
+    def _capture_status(self) -> None:
+        if self.capture.last is not None and self.capture.last != self.status.get("last_capture"):
+            self.status["last_capture"] = dict(self.capture.last)
+            self._save()
+
     # -- records ---------------------------------------------------------------
 
     def handle(self, rec: dict) -> List[dict]:
         t = rec.get("t")
         self.status["last_heard"] = round(self._wall())
+        if t in ("f", "fstart", "fdone"):
+            # Wi-Fi Defense capture lines: only to the capture file, never to the logs.
+            self.capture.handle(rec)
+            if t == "fdone":
+                self._capture_status()
+            return []
         if t == "df":
             wall = self._wall()
             up = rec.get("up_ms")
@@ -365,14 +416,27 @@ class Bridge:
             return out
         if t == "hb":
             self.status["heartbeat"] = {k: rec.get(k) for k in (
-                "up_ms", "mgmt", "frames", "dropped", "out_dropped", "ch", "n_channels", "focus_ch", "aps", "joins", "heap")}
+                "up_ms", "mgmt", "frames", "dropped", "out_dropped", "ch", "n_channels", "focus_ch", "sweep_s", "sweeps", "aps", "new_aps", "new_aps_rand",
+                "joins", "heap")}
             self._save()
+            return self._attack_findings(self.attacks.heartbeat(rec))
         elif t == "cfg":
             self.status["node_config"] = {k: v for k, v in rec.items() if k != "t"}
             if isinstance(rec.get("channels"), list):
                 self._node_channels = [c for c in rec["channels"] if isinstance(c, int)]
+            sw = rec.get("sweep_s")
+            self._node_sweep = sw if isinstance(sw, int) and not isinstance(sw, bool) else None
+            self._node_capture = rec.get("capture") is True
             self._save()
             self.update_focus()
+        elif t in ("karma", "csa", "joins"):
+            self.frames.write(dict(rec, rx_ts=round(self._wall(), 3), node=self.rules.node))
+            log.info("node %s: %s", t, rec)
+            if t == "karma":
+                return self._attack_findings(self.attacks.karma(rec))
+            if t == "csa":
+                return self._attack_findings(self.attacks.csa(rec, self._note_restart))
+            return self._attack_findings(self.attacks.joins(rec, self._note_restart))
         elif t == "focus":
             self.frames.write(dict(rec, rx_ts=round(self._wall(), 3), node=self.rules.node))
             self.status["focus"] = {k: v for k, v in rec.items() if k != "t"}
@@ -431,6 +495,9 @@ class Bridge:
             log.info("node restarted: %s", rec)
         elif t == "err":
             log.warning("node error: %s", rec)
+            if str(rec.get("msg") or "").startswith("capture:"):
+                self.capture.node_error(str(rec["msg"]))
+                self._capture_status()
         return []
 
     def _save(self) -> None:
@@ -455,7 +522,13 @@ def build(cfg: dict, to_stdout: bool = False, clock=time.monotonic) -> Bridge:
     clients = ClientBook(cfg.get("clients_file")).load()
     own = OwnNetworks(cfg.get("trust_file")).load()
     timeline = Timeline(cfg.get("timeline_file")).load()
+    if not to_stdout and cfg.get("capture_dir") and sys.platform.startswith("linux"):
+        try:
+            os.makedirs(cfg["capture_dir"], mode=0o700, exist_ok=True)   # systemd's RuntimeDirectory makes it too
+        except OSError as exc:
+            log.warning("cannot create %s; Wi-Fi Defense captures are off: %s", cfg["capture_dir"], exc)
     if to_stdout:
+        cfg = dict(cfg, capture_dir=None)
         aps.path = None             # use what was learned before, but write nothing
         clients.path = None
         own.path = None
@@ -528,6 +601,7 @@ def run(cfg: dict, bridge: Bridge, stop: threading.Event, config_path: Optional[
     watcher = ConfigWatcher(config_path)
     while not stop.is_set():
         watcher.poll(bridge)
+        bridge.poll_capture()               # answers "not connected" while there's no node
         link = serial_link.connect(cfg.get("port"))
         if link is None:
             bridge.searching()
@@ -544,6 +618,7 @@ def run(cfg: dict, bridge: Bridge, stop: threading.Event, config_path: Optional[
         try:
             while not stop.is_set():
                 watcher.poll(bridge)
+                bridge.poll_capture()
                 got = False
                 for rec in link.records(1.0):
                     got = True

@@ -15,10 +15,13 @@ typedef struct {
     char     node[HD_NODE_LEN];
     uint16_t focus_frames; /* deauths on one channel within 10 s that trigger focus; 0 = auto focus off */
     uint16_t focus_secs;   /* how long a focus lasts (extended while activity continues) */
+    uint16_t sweep_s;      /* every sweep_s seconds, visit one channel outside the plan for one dwell; 0 = off */
 } hd_config_t;
 
 #define HD_FOCUS_SECS_MIN 10
 #define HD_FOCUS_SECS_MAX 36000
+#define HD_SWEEP_S_MIN    5
+#define HD_SWEEP_S_MAX    3600
 
 /* Loads saved settings from NVS, falling back to Kconfig defaults. */
 void hd_config_init(void);
