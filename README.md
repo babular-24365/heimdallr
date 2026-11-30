@@ -2,6 +2,8 @@
 
 A passive 2.4/5 GHz Wi-Fi sensor kit for [Ragnar](https://github.com/PierreGode/Ragnar): deauth tracing, evil-twin and rogue-AP alerts, a security grade for each of your networks, and PMF readiness. It runs on a Seeed XIAO ESP32-C5 and reports each deauth/disassoc frame's sender, target, reason code, PMF status and signal strength, so deauth alerts can be traced to a source instead of just counted.
 
+NOTE: 30/11/2026 - As of right now Heimdallr is in testing. If you decide to pull it and try it out please help me out and fill out the test questionnaire in the Issues area.
+
 ## Quick start
 
 Heimdallr only listens. Use it on networks you own or are authorized to monitor.
