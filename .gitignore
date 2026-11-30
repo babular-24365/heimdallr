@@ -18,5 +18,8 @@ __pycache__/
 *.pcapng
 *.jsonl
 
-# Web flasher images (flasher/firmware/*.bin) ARE committed: GitHub Pages serves
-# them to the flasher. Rebuild with tools/build-flasher.ps1 on each firmware release.
+# Web flasher images and manifest: GitHub Actions builds them for each release
+# (.github/workflows/firmware.yml) and Pages serves the latest release's.
+# tools/build-flasher.ps1 writes them here for testing on your own board.
+flasher/firmware/
+flasher/manifest.json

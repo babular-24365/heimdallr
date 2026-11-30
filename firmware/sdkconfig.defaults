@@ -8,3 +8,8 @@ CONFIG_BOOTLOADER_LOG_LEVEL_WARN=y
 
 # 1 ms tick so channel dwell times are accurate.
 CONFIG_FREERTOS_HZ=1000
+
+# Reproducible build: no build date, time or folder paths in the image, so the
+# same source and ESP-IDF version give the same bytes. Lets anyone rebuild a
+# release and compare its SHA-256 with the one published.
+CONFIG_APP_REPRODUCIBLE_BUILD=y

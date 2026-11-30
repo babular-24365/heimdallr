@@ -9,6 +9,18 @@ Bridge versions before 0.5.0 are reconstructed from the history: the bridge
 itself reported `0.1.0` until 0.5.0, so a report saying `0.1.0` means "older
 than 0.5.0". Ragnar patches before 0.5.0 show as "applied (before 0.5.0)".
 
+## Firmware built by GitHub Actions (2026-11-30)
+
+- The firmware images are now built from source by GitHub Actions, in
+  Espressif's ESP-IDF Docker image (`espressif/idf:v5.5.6`), and published
+  as a [GitHub Release](https://github.com/babular-24365/heimdallr/releases)
+  for each `fw-<version>` tag, with their SHA-256. The web flasher installs
+  the latest release. Binaries are no longer committed.
+- The build is reproducible (`CONFIG_APP_REPRODUCIBLE_BUILD`), so anyone can
+  rebuild a release and compare: see
+  [Verify a release](flasher/README.md#verify-a-release). This changes the
+  image's bytes, not what the firmware does, so the release stays 0.6.0.
+
 ## Firmware 0.6.0, bridge 0.10.0, Ragnar patch 0.13.0 (2026-11-30)
 
 - **Wi-Fi Defense without a USB adapter.** Ragnar's Wi-Fi Defense tab can

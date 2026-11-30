@@ -1,0 +1,164 @@
+name: Firmware
+
+# Builds the sensor firmware from source with ESP-IDF in Espressif's own
+# Docker image, so a release's images come from this repository's code and
+# nobody's laptop. The build is reproducible (CONFIG_APP_REPRODUCIBLE_BUILD):
+# the same source and image give the same bytes, so anyone can rebuild a
+# release and compare it with the published SHA256SUMS.
+#
+# - Every push and pull request that touches the firmware: build it and keep
+#   the images as a workflow artifact (download it from the run's page to
+#   test a build before releasing it).
+# - A tag fw-<version> (matching PROJECT_VER): build, then publish a GitHub
+#   Release with the images, manifest.json and SHA256SUMS.
+# - The web flasher on GitHub Pages: the page from main, with the images of
+#   the latest Release. Redeployed after each release, when the page changes,
+#   or by hand (Run workflow). Needs Settings > Pages > Source: GitHub Actions.
+
+on:
+  push:
+    branches: [main]
+    tags: ['fw-*']
+    paths:
+      - 'firmware/**'
+      - 'flasher/**'
+      - 'tools/package_firmware.py'
+      - '.github/workflows/firmware.yml'
+  pull_request:
+    paths:
+      - 'firmware/**'
+      - 'tools/package_firmware.py'
+      - '.github/workflows/firmware.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  IDF_IMAGE: espressif/idf:v5.5.6
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container: espressif/idf:v5.5.6
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check the tag matches the firmware version
+        if: startsWith(github.ref, 'refs/tags/fw-')
+        shell: bash
+        run: |
+          ver=$(sed -n 's/.*PROJECT_VER *"\([^"]*\)".*/\1/p' firmware/CMakeLists.txt)
+          if [ "fw-$ver" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME doesn't match PROJECT_VER $ver in firmware/CMakeLists.txt"
+            exit 1
+          fi
+
+      - name: Build
+        shell: bash
+        run: |
+          . "$IDF_PATH/export.sh"
+          cd firmware
+          idf.py set-target esp32c5
+          idf.py build
+          idf.py merge-bin -o heimdallr-merged.bin
+          cd ..
+          python tools/package_firmware.py --firmware firmware --out out
+          idf.py --version
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: heimdallr-firmware
+          path: |
+            out/manifest.json
+            out/firmware/
+          if-no-files-found: error
+
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/fw-')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: heimdallr-firmware
+          path: out
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ver="${GITHUB_REF_NAME#fw-}"
+          {
+            echo "Heimdallr sensor firmware $ver for the Seeed XIAO ESP32-C5."
+            echo
+            echo "Install it with the [web flasher](https://${GITHUB_REPOSITORY_OWNER}.github.io/${GITHUB_REPOSITORY#*/}/flasher/), which uses these images. What's new: [CHANGELOG](https://github.com/${GITHUB_REPOSITORY}/blob/${GITHUB_REF_NAME}/CHANGELOG.md)."
+            echo
+            echo "Built by GitHub Actions from \`${GITHUB_SHA}\` with ESP-IDF in \`${IDF_IMAGE}\`, as a reproducible build: rebuilding this tag in the same image gives the same bytes. See [Verify a release](https://github.com/${GITHUB_REPOSITORY}/blob/${GITHUB_REF_NAME}/flasher/README.md#verify-a-release)."
+            echo
+            echo '```'
+            cat out/firmware/SHA256SUMS
+            echo '```'
+          } > notes.md
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "Firmware $ver" --notes-file notes.md \
+            out/firmware/heimdallr-*.bin out/firmware/SHA256SUMS out/manifest.json
+
+  pages:
+    needs: [build, release]
+    # After a release, or on a push to main / by hand when there's no release to make.
+    if: >-
+      always() && needs.build.result == 'success' &&
+      (needs.release.result == 'success' ||
+       (needs.release.result == 'skipped' && github.event_name != 'pull_request' &&
+        (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch')))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Stage the page with the latest release's images
+        id: stage
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p _site/flasher/firmware
+          cp flasher/index.html flasher/README.md _site/flasher/
+          tag=$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --exclude-pre-releases \
+                  --json tagName --jq '[.[] | select(.tagName | startswith("fw-"))][0].tagName')
+          if [ -z "$tag" ]; then
+            echo "::warning::No fw-* release yet, so the flasher isn't deployed. Tag one (fw-<version>) to publish the images."
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY" --dir _site/flasher/firmware \
+            --pattern 'heimdallr-*.bin' --pattern SHA256SUMS --pattern manifest.json
+          mv _site/flasher/firmware/manifest.json _site/flasher/manifest.json
+          (cd _site/flasher/firmware && sha256sum -c SHA256SUMS)
+          # The site's root just points to the flasher.
+          printf '%s\n' '<!doctype html><meta charset="utf-8"><title>Heimdallr</title>' \
+            '<meta http-equiv="refresh" content="0; url=flasher/">' \
+            '<a href="flasher/">Heimdallr web flasher</a>' > _site/index.html
+          echo "Serving firmware from $tag"
+          echo "ok=true" >> "$GITHUB_OUTPUT"
+
+      - if: steps.stage.outputs.ok == 'true'
+        uses: actions/configure-pages@v5
+      - if: steps.stage.outputs.ok == 'true'
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+      - id: deployment
+        if: steps.stage.outputs.ok == 'true'
+        uses: actions/deploy-pages@v4

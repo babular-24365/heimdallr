@@ -19,22 +19,68 @@ the whole board is erased first.
 | File | What it is |
 |---|---|
 | `index.html` | The page |
-| `manifest.json` | What to flash: the version, the chip, the three parts with their offsets, and the merged image's name |
-| `firmware/heimdallr-<version>-{bootloader,partitions,app}.bin` | The three parts the page writes (offsets from the build's `flash_args`: 0x2000, 0x8000, 0x10000). Committed, so GitHub Pages can serve them. |
-| `firmware/heimdallr-<version>.bin` | All three merged into one image for offset 0, for `esptool` on the command line. Committed. |
+| `manifest.json` | What to flash: the version, the chip, the three parts with their offsets, and the merged image's name. Written by the build, not committed |
+| `firmware/heimdallr-<version>-{bootloader,partitions,app}.bin` | The three parts the page writes (offsets from the build's `flash_args`: 0x2000, 0x8000, 0x10000). Not committed: each release has them |
+| `firmware/heimdallr-<version>.bin` | All three merged into one image for offset 0, for `esptool` on the command line |
+| `firmware/SHA256SUMS` | The SHA-256 of each image |
 
-## Build the image
+## How a release is built
 
-From the repository root, in PowerShell:
+GitHub Actions builds the firmware from this repository's source
+([`.github/workflows/firmware.yml`](../.github/workflows/firmware.yml)), in
+Espressif's own ESP-IDF Docker image (`espressif/idf:v5.5.6`). Nothing is
+built on a laptop or committed as a binary.
+
+- **Every push or pull request that changes the firmware** builds it. The
+  images are kept on the run's page as the `heimdallr-firmware` artifact.
+- **A tag `fw-<version>`** (the same as `PROJECT_VER` in
+  `firmware/CMakeLists.txt`, or the build stops) builds it and publishes a
+  [GitHub Release](https://github.com/babular-24365/heimdallr/releases) with
+  the images, `manifest.json` and `SHA256SUMS`.
+- **The page on GitHub Pages** is this folder from `main` with the latest
+  release's images. It's redeployed after each release, when the page
+  changes, or with **Run workflow**. (Settings > Pages > Source must be
+  **GitHub Actions**.)
+
+To release: bump `PROJECT_VER` and the changelog, push, download the
+`heimdallr-firmware` artifact from that run, flash it on a board (unzip it
+into `flasher/` and see *Try it locally*), check it, then push the tag:
+
+```powershell
+git tag fw-0.6.0
+git push origin fw-0.6.0
+```
+
+## Verify a release
+
+The build is reproducible (`CONFIG_APP_REPRODUCIBLE_BUILD`): no date, time or
+folder paths go into the image, so building the same tag in the same image
+gives the same bytes. To check a release yourself, with Docker:
+
+```sh
+git clone https://github.com/babular-24365/heimdallr && cd heimdallr
+git checkout fw-0.6.0
+docker run --rm -v "$PWD:/project" -w /project espressif/idf:v5.5.6 bash -c \
+  'cd firmware && idf.py set-target esp32c5 && idf.py build && idf.py merge-bin -o heimdallr-merged.bin && cd .. && python tools/package_firmware.py --out /tmp/out && cat /tmp/out/firmware/SHA256SUMS'
+```
+
+The sums should match the release's `SHA256SUMS`. To check a download
+instead, put it next to `SHA256SUMS` and run `sha256sum -c SHA256SUMS`.
+
+## Build it yourself
+
+To test a change on your own board before it's released, from the
+repository root, in PowerShell:
 
 ```powershell
 . .\tools\idf-env.ps1
 .\tools\build-flasher.ps1
 ```
 
-It builds the firmware, copies the three parts and a merged image into
-`flasher\firmware\`, and writes `manifest.json` for them. The version comes from `PROJECT_VER` in
-`firmware\CMakeLists.txt`.
+It builds the firmware and runs `tools/package_firmware.py`, the same step
+the workflow runs: the three parts, a merged image and `SHA256SUMS` go into
+`flasher\firmware\`, and `manifest.json` into `flasher\`. The version comes
+from `PROJECT_VER` in `firmware\CMakeLists.txt`.
 
 ## Try it locally
 
@@ -48,10 +94,10 @@ Then open <http://localhost:8766> in Chrome or Edge.
 
 ## Publish
 
-Hosted on GitHub Pages from `main`: <https://babular-24365.github.io/heimdallr/flasher/>.
-Any HTTPS static host works; publish `firmware/*.bin` with the page, since the
-manifest's paths are relative to it. On a firmware release, rebuild, delete the
-previous version's `.bin` files and commit the new ones with the manifest. The page loads esptool-js from jsDelivr, pinned to 0.7.1.
+Hosted on GitHub Pages by the Firmware workflow: <https://babular-24365.github.io/heimdallr/flasher/>.
+Any HTTPS static host works; publish a release's `.bin` files in `firmware/`
+and its `manifest.json` next to the page, since the manifest's paths are
+relative to it. The page loads esptool-js from jsDelivr, pinned to 0.7.1.
 
 ## Status
 

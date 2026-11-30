@@ -13,7 +13,8 @@ You need a Seeed XIAO ESP32-C5, a USB-C **data** cable and a Raspberry Pi runnin
 | | |
 |---|---|
 | Current versions | Firmware 0.6.0 · bridge 0.10.0 · Ragnar patch 0.13.0 |
-| Tested on hardware | Ragnar `3e1688f` (2026-11-29) on a Raspberry Pi 4 (4 GB, clean install) and `e8ff478` (2026-11-28) on a Raspberry Pi 5 (8 GB), each with a XIAO ESP32-C5 |
+| Tested on hardware | Ragnar `3e1688f` (2026-11-29) on a Raspberry Pi 4 (4 GB, clean install) and on a Raspberry Pi 5 (8 GB, 2026-11-30), each with a XIAO ESP32-C5 |
+| Firmware builds | [![Firmware](https://github.com/babular-24365/heimdallr/actions/workflows/firmware.yml/badge.svg)](https://github.com/babular-24365/heimdallr/actions/workflows/firmware.yml) Built from source by GitHub Actions with ESP-IDF in Espressif's Docker image, as a reproducible build; each [release](https://github.com/babular-24365/heimdallr/releases) lists the images' SHA-256, and the web flasher installs the latest one. See [Verify a release](flasher/README.md#verify-a-release). |
 | Checked daily | [![Ragnar compatibility](https://github.com/babular-24365/heimdallr/actions/workflows/ragnar-compat.yml/badge.svg)](https://github.com/babular-24365/heimdallr/actions/workflows/ragnar-compat.yml) Every day CI applies the patch to Ragnar's newest `main` and runs the tests; the run names the Ragnar commit it checked. Green: the patch fits the newest Ragnar. Red: hold off updating Ragnar until the patch is updated. |
 
 1. **Flash the sensor.** Open the [web flasher](https://babular-24365.github.io/heimdallr/flasher/) in Chrome or Edge, click **Install Heimdallr** and pick the XIAO's port. (Or build with ESP-IDF: see [Building the firmware](#building-the-firmware).)
@@ -57,7 +58,7 @@ Once it's running, read [Understanding what Heimdallr shows](docs/UNDERSTANDING.
 
 ## Building the firmware
 
-To set up the build environment on Windows, install ESP-IDF v5.5.6 with Espressif's EIM, then dot-source `tools\idf-env.ps1` (see [firmware/README.md](firmware/README.md)).
+Releases are built by GitHub Actions; to rebuild one and check it matches, see [Verify a release](flasher/README.md#verify-a-release). To build it yourself on Windows, install ESP-IDF v5.5.6 with Espressif's EIM, then dot-source `tools\idf-env.ps1` and run `tools\build-flasher.ps1` (see [firmware/README.md](firmware/README.md)).
 
 ## Heimdallr - AI Insights Integration
 
