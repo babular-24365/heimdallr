@@ -9,6 +9,27 @@ Bridge versions before 0.5.0 are reconstructed from the history: the bridge
 itself reported `0.1.0` until 0.5.0, so a report saying `0.1.0` means "older
 than 0.5.0". Ragnar patches before 0.5.0 show as "applied (before 0.5.0)".
 
+## Bridge 0.11.0 (2026-12-01)
+
+- **Your own AP turning away devices with stale sessions is `medium`, not
+  `high`.** Seen every workday in a busy office: at arrival and after lunch,
+  laptops waking from sleep and phones coming back in range send data to an
+  AP that has already dropped them as idle, and the AP answers each frame
+  with a deauth (reason 6 or 7). Up to 60 frames to 6 devices in 10 s read as
+  a HIGH deauth flood. Now it's a `deauth_ap_stale` finding at `medium`, but
+  only when every frame in the window:
+  - comes from one of your trusted radios, sent as the AP itself
+  - has reason 6 or 7, readable (not hidden by PMF)
+  - arrived at about the signal of that AP's own beacons (the same margins
+    as Explain's signal check)
+  The summary says so and ends with "if the AP's own log doesn't show it,
+  treat it as spoofed". One frame that doesn't fit (another sender or
+  reason, a signal off the AP's, a broadcast) puts the window back to a
+  `high` `deauth_flood` at once. The same applies to a channel-wide flood
+  made only of your APs' stale-session deauths. Set `ap_stale_reasons` to
+  `[]` to turn it off, or change `ap_stale_severity`.
+- Only the bridge changes: no firmware or patch update needed.
+
 ## Firmware built by GitHub Actions (2026-11-30)
 
 - The firmware images are now built from source by GitHub Actions, in

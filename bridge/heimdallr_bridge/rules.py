@@ -41,6 +41,15 @@ DEFAULTS = {
     # keeps the normal severity.
     "ap_handshake_reasons": [2, 15, 16, 17, 23],
     "ap_handshake_severity": "medium",
+    # One of YOUR trusted APs turning away devices with stale sessions: reason 6
+    # or 7 (a device sent data the AP no longer accepts: it woke from sleep or
+    # came back in range after the AP dropped it as idle). Seen every morning and
+    # after lunch in a busy office. Rated lower only when every frame in the
+    # window comes from a trusted radio of yours, as the AP itself, with one of
+    # these reasons, at about the signal of its own beacons. Anything else in the
+    # window keeps the normal severity.
+    "ap_stale_reasons": [6, 7],
+    "ap_stale_severity": "medium",
     "troubleshoot_severity": "info",
     "watch_severity": "low",
     "watch": [],
@@ -48,6 +57,23 @@ DEFAULTS = {
 }
 
 Lookup = Callable[[str], Optional[dict]]
+# (sender MAC, frame RSSI) -> True when the sender is one of your trusted AP
+# radios and the frame arrived at about the signal of its own beacons.
+OwnApCheck = Callable[[str, Optional[int]], bool]
+
+
+def signal_matches(rssi: Optional[int], ap: Optional[dict]) -> bool:
+    """True when a frame's signal matches an AP's beacons closely enough to say
+    the AP itself sent it. Same margins as the Explain prompt's signal check:
+    within max(4, 2 x spread + 3) dB of its usual signal (from 5+ beacons), or
+    within 6 dB of its last beacon when there's no baseline yet."""
+    if not isinstance(rssi, int) or not isinstance(ap, dict):
+        return False
+    n, avg, dev = ap.get("rssi_n"), ap.get("rssi_avg"), ap.get("rssi_dev")
+    if isinstance(n, int) and n >= 5 and isinstance(avg, (int, float)) and isinstance(dev, (int, float)):
+        return abs(rssi - avg) <= max(4, 2 * dev + 3)
+    last = ap.get("rssi")
+    return isinstance(last, (int, float)) and abs(rssi - last) <= 6
 
 
 def _prefixes(values: Iterable[object]) -> List[str]:
@@ -67,11 +93,16 @@ class Window:
 
     def __init__(self, span: float) -> None:
         self.span = span
-        self.items: Deque[Tuple[float, int, Optional[int], str, str]] = deque()
+        self.items: Deque[Tuple[float, int, Optional[int], str, str, bool]] = deque()
 
-    def add(self, now: float, count: int, reason: Optional[int], target: str, sender: str) -> None:
-        self.items.append((now, count, reason, target, sender))
+    def add(self, now: float, count: int, reason: Optional[int], target: str, sender: str,
+            stale: bool = False) -> None:
+        self.items.append((now, count, reason, target, sender, stale))
         self.prune(now)
+
+    def all_stale(self) -> bool:
+        """Every frame in the window is a trusted AP's stale-session deauth."""
+        return bool(self.items) and all(i[5] for i in self.items)
 
     def prune(self, now: float) -> None:
         while self.items and now - self.items[0][0] > self.span:
@@ -83,7 +114,7 @@ class Window:
 
     def reasons(self) -> Dict[str, int]:
         c: Counter = Counter()
-        for _, n, reason, _, _ in self.items:
+        for _, n, reason, _, _, _ in self.items:
             c["hidden" if reason is None else str(reason)] += n
         return dict(c)
 
@@ -97,13 +128,15 @@ class Window:
 class Rules:
     def __init__(self, config: Optional[dict] = None, lookup: Optional[Lookup] = None,
                  node: str = "heimdallr", clock: Callable[[], float] = time.monotonic,
-                 wall: Callable[[], float] = time.time) -> None:
+                 wall: Callable[[], float] = time.time, own_ap: Optional[OwnApCheck] = None) -> None:
         self.cfg = dict(DEFAULTS)
         self.cfg.update({k: v for k, v in (config or {}).items() if k in DEFAULTS})
         if self.cfg["profile"] not in PROFILES:
             raise ValueError("profile must be one of %s" % ", ".join(PROFILES))
         self._handshake = {str(r) for r in self.cfg["ap_handshake_reasons"] or []}
-        for key in ("troubleshoot_severity", "watch_severity", "ap_handshake_severity"):
+        self._stale = {int(r) for r in self.cfg["ap_stale_reasons"] or [] if isinstance(r, int)}
+        self.own_ap = own_ap
+        for key in ("troubleshoot_severity", "watch_severity", "ap_handshake_severity", "ap_stale_severity"):
             if self.cfg[key] not in SEV_RANK:
                 raise ValueError("%s must be one of %s" % (key, ", ".join(SEV_RANK)))
         self._calls = 0
@@ -154,6 +187,14 @@ class Rules:
         keep = float(self.cfg["realert_s"]) * 2
         for key in [k for k, (t, _) in self._alerted.items() if now - t > keep]:
             del self._alerted[key]
+
+    def _is_own_ap(self, mac: str, rssi: object) -> bool:
+        if self.own_ap is None:
+            return False
+        try:
+            return bool(self.own_ap(mac, rssi if isinstance(rssi, int) else None))
+        except Exception:
+            return False
 
     def _due(self, key: tuple, severity: str, now: float) -> bool:
         rank = SEV_RANK[severity]
@@ -220,6 +261,7 @@ class Rules:
         span = int(self.cfg["window_s"])
         sub = rec.get("sub") or "deauth"
         findings: List[dict] = []
+        stale = False
 
         if dst == BROADCAST:
             w = self._win(("bcast", src))
@@ -234,13 +276,19 @@ class Rules:
                         describe(reason, bool(rec.get("prot")))),
                     src, BROADCAST, {"frames": n, "window_s": span, "reasons": w.reasons()}))
         else:
+            # One of your trusted APs, as itself, turning away a device with a
+            # stale session, at about the signal of its own beacons.
+            stale = (bool(src) and src == bssid and reason in self._stale
+                     and self._is_own_ap(src, rec.get("rssi")))
             w = self._win(("src", src))
-            w.add(now, count, reason, dst, src)
+            w.add(now, count, reason, dst, src, stale)
             n = w.frames
             reasons = w.reasons()
             ap_handshake = bool(src) and src == bssid and bool(self._handshake) \
                 and set(reasons) <= self._handshake
-            sev = self.cfg["ap_handshake_severity"] if ap_handshake else "high"
+            ap_stale = not ap_handshake and w.all_stale()
+            sev = (self.cfg["ap_handshake_severity"] if ap_handshake
+                   else self.cfg["ap_stale_severity"] if ap_stale else "high")
             if n >= int(self.cfg["flood_frames"]) and self._due(("src", src), sev, now):
                 targets = w.targets()
                 target = targets[0] if len(targets) == 1 else "multiple"
@@ -254,6 +302,15 @@ class Rules:
                         "Usually a wrong password or security-settings mismatch on the device" % (
                             self._name(src), to, ch, n, span, describe(int(top))),
                         src, target, extra))
+                elif ap_stale:
+                    findings.append(self._finding(
+                        rec, sev, "deauth_ap_stale",
+                        "Your AP %s turned away %s with stale sessions on ch %s: %d frames in %d s "
+                        "(%s), at the signal of its own beacons. Usual when devices wake up or come "
+                        "back in range; if the AP's own log doesn't show it, treat it as spoofed" % (
+                            self._name(src), to, ch, n, span,
+                            "; ".join(describe(int(r)) for r in sorted(reasons, key=int))),
+                        src, target, extra))
                 else:
                     findings.append(self._finding(
                         rec, "high", "deauth_flood",
@@ -262,18 +319,29 @@ class Rules:
                         src, target, extra))
 
         cw = self._win(("ch", ch))
-        cw.add(now, count, reason, dst, src)
+        cw.add(now, count, reason, dst, src, stale)
         senders = cw.senders()
+        ch_stale = cw.all_stale()
+        ch_sev = self.cfg["ap_stale_severity"] if ch_stale else "high"
         if (cw.frames >= int(self.cfg["channel_flood_frames"])
                 and len(senders) >= int(self.cfg["channel_flood_senders"])
-                and self._due(("ch", ch), "high", now)):
-            findings.append(self._finding(
-                rec, "high", "deauth_flood",
-                "Deauth flood on ch %s: %d frames from %d senders in %d s" % (
-                    ch, cw.frames, len(senders), span),
-                "multiple", "channel %s" % ch,
-                {"frames": cw.frames, "window_s": span, "senders": len(senders),
-                 "reasons": cw.reasons()}))
+                and self._due(("ch", ch), ch_sev, now)):
+            extra = {"frames": cw.frames, "window_s": span, "senders": len(senders),
+                     "reasons": cw.reasons()}
+            if ch_stale:
+                findings.append(self._finding(
+                    rec, ch_sev, "deauth_ap_stale",
+                    "%d of your AP radios on ch %s turned away devices with stale sessions: %d frames in %d s, "
+                    "each at the signal of its own beacons. Usual when many devices arrive or wake at "
+                    "once; if the APs' own logs don't show it, treat it as spoofed" % (
+                        len(senders), ch, cw.frames, span),
+                    "multiple", "channel %s" % ch, extra))
+            else:
+                findings.append(self._finding(
+                    rec, "high", "deauth_flood",
+                    "Deauth flood on ch %s: %d frames from %d senders in %d s" % (
+                        ch, cw.frames, len(senders), span),
+                    "multiple", "channel %s" % ch, extra))
 
         watched = any(_matches(m, self._watch) for m in (src, dst, bssid))
         if watched or self.cfg["profile"] == "troubleshoot":

@@ -1,3 +1,3 @@
 """Pi-side bridge between Heimdallr sensor nodes and Ragnar."""
 
-__version__ = "0.10.0"
+__version__ = "0.11.0"

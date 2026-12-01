@@ -104,6 +104,13 @@ In any profile but `off`:
 
 It's reported with `detector: "deauth_ap_handshake"`, so it shows in Watchtower without paging and without joining Ragnar's Wi-Fi denial-of-service incidents. If any other reason shows up in the window, or the reason is hidden (protected frame), it goes back to a `high` `deauth_flood`. An attacker can fake reason codes, so set `ap_handshake_reasons` to `[]` to turn this off, or change `ap_handshake_severity`.
 
+**Your own AP turning away devices with stale sessions is `medium` too.** Every morning and after lunch, devices that wake up or come back in range send data to an AP that has already dropped them as idle, and the AP answers with deauths (reason 6 or 7). A flood counts as `medium` `deauth_ap_stale` only when every frame in the window:
+- comes from one of your trusted radios, sent as the AP itself (the sender is the BSSID)
+- has a reason in `ap_stale_reasons` (default 6, 7), not hidden by PMF
+- arrived at about the signal of that AP's beacons: within max(4, 2 x spread + 3) dB of its usual signal, or 6 dB of its last beacon before it has a baseline
+
+The summary ends "if the AP's own log doesn't show it, treat it as spoofed". One frame that doesn't fit puts it back to a `high` `deauth_flood`. A channel-wide flood made only of your APs' stale-session deauths is `medium` the same way. Set `ap_stale_reasons` to `[]` to turn it off, or change `ap_stale_severity`.
+
 A standing alert repeats at most every `realert_s`; a jump in severity goes out at once. Thresholds count frames in a sliding `window_s`, timed by the sensor's own clock, so frames that sat in a buffer still land in the right window.
 
 Example findings (made-up addresses):

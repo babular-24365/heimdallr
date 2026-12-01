@@ -37,7 +37,7 @@ from .clients import ClientBook
 from .ownnet import OwnNetworks, family as own_family, finding_text as own_finding_text
 from .outputs import JsonlWriter, NullWriter, StatusFile, StdoutWriter
 from .ragnar_devices import DEFAULT_RAGNAR_DIR, DeviceDirectory
-from .rules import DEFAULTS as RULE_DEFAULTS, Rules
+from .rules import DEFAULTS as RULE_DEFAULTS, Rules, signal_matches
 from .timeline import Timeline
 
 log = logging.getLogger("heimdallr")
@@ -116,7 +116,8 @@ class Bridge:
         self._wall = wall
         lookup = (lambda mac: directory.lookup(mac).to_dict()) if directory else None
         self._lookup = lookup
-        self.rules = Rules(cfg["alerts"], lookup=lookup, clock=clock, wall=wall)
+        self.rules = Rules(cfg["alerts"], lookup=lookup, clock=clock, wall=wall,
+                           own_ap=self._own_ap_signal)
         self._boot_wall: Optional[float] = None   # wall time when the node booted
         self.own = own if own is not None else OwnNetworks(None, clock=wall)
         self.own.configure(cfg.get("own_ssids"), cfg.get("trusted_bssids"), self.aps.all(),
@@ -137,6 +138,11 @@ class Bridge:
         self._forget_old_radios(cfg.get("forget_request"))   # one made while the bridge was down
         self._start_fresh(cfg.get("fresh_request"))
 
+    def _own_ap_signal(self, mac: str, rssi: Optional[int]) -> bool:
+        """For the rules: is this sender one of your trusted AP radios, heard at
+        about the signal of its own beacons?"""
+        return self.own.is_trusted(mac) and signal_matches(rssi, self.aps.get(mac))
+
     # -- config ------------------------------------------------------------------
 
     def apply_config(self, cfg: dict) -> None:
@@ -145,7 +151,8 @@ class Bridge:
         folder and file paths need a restart."""
         node = self.rules.node
         lookup = self.rules.lookup
-        self.rules = Rules(cfg["alerts"], lookup=lookup, clock=self.rules._clock, wall=self._wall)
+        self.rules = Rules(cfg["alerts"], lookup=lookup, clock=self.rules._clock, wall=self._wall,
+                           own_ap=self._own_ap_signal)
         self.rules.node = node
         if self.directory is not None:
             self.directory.set_known(cfg.get("known"))
