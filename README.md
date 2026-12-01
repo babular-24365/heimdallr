@@ -15,7 +15,7 @@ You need a Seeed XIAO ESP32-C5, a USB-C **data** cable and a Raspberry Pi runnin
 | | |
 |---|---|
 | Current versions | Firmware 0.6.0 · bridge 0.13.0 · Ragnar patch 0.14.0 |
-| Tested on hardware | Ragnar `3e1688f` (2026-11-29) on a Raspberry Pi 4 (4 GB, clean install) and on a Raspberry Pi 5 (8 GB, 2026-11-30), each with a XIAO ESP32-C5 |
+| Tested on hardware | Firmware 0.6.0, bridge 0.13.0 and patch 0.14.0 on a Raspberry Pi 4 (4 GB, clean install, Ragnar `e8feadd`) and a Raspberry Pi 5 (8 GB, Ragnar `c27a4f9`), each with a XIAO ESP32-C5 (2026-12-01) |
 | Firmware builds | [![Firmware](https://github.com/babular-24365/heimdallr/actions/workflows/firmware.yml/badge.svg)](https://github.com/babular-24365/heimdallr/actions/workflows/firmware.yml) Built from source by GitHub Actions with ESP-IDF in Espressif's Docker image, as a reproducible build; each [release](https://github.com/babular-24365/heimdallr/releases) lists the images' SHA-256, and the web flasher installs the latest one. See [Verify a release](flasher/README.md#verify-a-release). |
 | Checked daily | [![Ragnar compatibility](https://github.com/babular-24365/heimdallr/actions/workflows/ragnar-compat.yml/badge.svg)](https://github.com/babular-24365/heimdallr/actions/workflows/ragnar-compat.yml) Every day CI applies the patch to Ragnar's newest `main` and runs the tests; the run names the Ragnar commit it checked. Green: the patch fits the newest Ragnar. Red: hold off updating Ragnar until the patch is updated. |
 
@@ -66,7 +66,7 @@ You need a Seeed XIAO ESP32-C5, a USB-C **data** cable and a Raspberry Pi runnin
    ```bash
    cd ~/heimdallr/bridge && python3 -m heimdallr_bridge --report
    ```
-4. **Firmware changed:** flash the XIAO again from a PC with the web flasher. Leave **Erase everything first** unticked so it keeps its settings.
+4. **Firmware changed:** flash the XIAO again from a PC with the web flasher. Leave **Erase everything first** unticked so it keeps its settings. When you plug it back into the Pi, if the tab doesn't see it within a minute even though its light is blinking, unplug it, wait 5 seconds, plug it back in, then run `sudo systemctl restart heimdallr-bridge`.
 5. **Reload the web UI** with **Ctrl+F5**, so Ragnar's page picks up the new patch files.
 
 #### When updating the Ragnar service
