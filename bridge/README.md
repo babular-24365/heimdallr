@@ -104,12 +104,14 @@ In any profile but `off`:
 
 It's reported with `detector: "deauth_ap_handshake"`, so it shows in Watchtower without paging and without joining Ragnar's Wi-Fi denial-of-service incidents. If any other reason shows up in the window, or the reason is hidden (protected frame), it goes back to a `high` `deauth_flood`. An attacker can fake reason codes, so set `ap_handshake_reasons` to `[]` to turn this off, or change `ap_handshake_severity`.
 
-**Your own AP turning away devices with stale sessions is `medium` too.** Every morning and after lunch, devices that wake up or come back in range send data to an AP that has already dropped them as idle, and the AP answers with deauths (reason 6 or 7). A flood counts as `medium` `deauth_ap_stale` only when every frame in the window:
-- comes from one of your trusted radios, sent as the AP itself (the sender is the BSSID)
-- has a reason in `ap_stale_reasons` (default 6, 7), not hidden by PMF
-- arrived at about the signal of that AP's beacons: within max(4, 2 x spread + 3) dB of its usual signal, or 6 dB of its last beacon before it has a baseline
+**Your own AP turning away devices with stale sessions is `medium` too.** Every morning, after breaks and after lunch, devices that wake up, come back in range or roam past an AP send data to it after it has dropped them, and the AP answers with deauths (reason 2, 6 or 7). A flood counts as `medium` `deauth_ap_stale` only when every frame in the window fits:
+- it comes from one of your trusted radios, sent as the AP itself (the sender is the BSSID)
+- its reason is in `ap_stale_reasons` (default 2, 6, 7) or `ap_handshake_reasons` (such as 15, a handshake timeout)
+- its signal is no more than `ap_stale_max_db` (default 10) dB from that AP's beacons
 
-The summary ends "if the AP's own log doesn't show it, treat it as spoofed". One frame that doesn't fit puts it back to a `high` `deauth_flood`. A channel-wide flood made only of your APs' stale-session deauths is `medium` the same way. Set `ap_stale_reasons` to `[]` to turn it off, or change `ap_stale_severity`.
+and the burst as a whole is at the AP's signal: at least half its frames within the close margin, max(4, 2 x spread + 3) dB of its usual signal, or 6 dB of its last beacon before it has a baseline. A crowd walking between the AP and the sensor shifts some frames by a few dB; a transmitter elsewhere shifts all of them. Protected (PMF) frames from your AP, or from a device logging off it, fit too: devices drop a forged one, so they can't knock anyone off.
+
+The summary ends "if the AP's own log doesn't show it, treat it as spoofed". One frame that doesn't fit (another sender, another reason, a broadcast, a signal further off) puts it back to a `high` `deauth_flood`. A channel-wide flood made only of your APs' stale-session deauths is `medium` the same way. Set `ap_stale_reasons` to `[]` to turn it off, or change `ap_stale_severity`.
 
 A standing alert repeats at most every `realert_s`; a jump in severity goes out at once. Thresholds count frames in a sliding `window_s`, timed by the sensor's own clock, so frames that sat in a buffer still land in the right window.
 

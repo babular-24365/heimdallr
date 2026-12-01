@@ -9,6 +9,27 @@ Bridge versions before 0.5.0 are reconstructed from the history: the bridge
 itself reported `0.1.0` until 0.5.0, so a report saying `0.1.0` means "older
 than 0.5.0". Ragnar patches before 0.5.0 show as "applied (before 0.5.0)".
 
+## Bridge 0.12.0 (2026-12-01)
+
+- **Stale-session floods after a break stay `medium`.** At the end of the
+  office's morning break, a channel flood of 137 frames from 4 senders was
+  `high`, though nearly every frame was one of the owner's APs turning away
+  devices (reason 6 or 7). What didn't fit 0.11.0's rule:
+  - some frames 6 to 8 dB off the AP's beacons, from people walking between
+    the AP and the sensor (the margin was 5 dB for these very steady APs)
+  - reason 2 and reason 15 frames from the same AP
+  - PMF-protected frames from the AP, and one from a device logging off
+  - a printer's Wi-Fi Direct radio that isn't a trusted AP
+- Now every frame may be up to `ap_stale_max_db` (10) dB from the AP's
+  beacons, as long as at least half the burst is within the close margin.
+  Reason 2 joins 6 and 7, and the `ap_handshake_reasons` (such as 15) fit when
+  they come from your AP. Protected frames from your AP, or from a device
+  logging off it, fit too: devices drop forged ones. An untrusted sender, a
+  broadcast, another reason or a frame further off still makes it `high`.
+- Wi-Fi Direct on printers: trust the radio in Access Points if people print
+  over it, or better, turn it off if nobody does.
+- Only the bridge changes: no firmware or patch update needed.
+
 ## Bridge 0.11.0 (2026-12-01)
 
 - **Your own AP turning away devices with stale sessions is `medium`, not

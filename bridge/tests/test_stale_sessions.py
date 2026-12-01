@@ -1,4 +1,4 @@
-"""Your own AP turning away devices with stale sessions (reason 6/7) is medium,
+"""Your own AP turning away devices with stale sessions (reason 2/6/7) is medium,
 not high: deauth_ap_stale. Made-up MAC addresses only."""
 
 import sys
@@ -10,7 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from heimdallr_bridge import service  # noqa: E402
 from heimdallr_bridge.outputs import StatusFile  # noqa: E402
-from heimdallr_bridge.rules import Rules, signal_matches  # noqa: E402
+from heimdallr_bridge.rules import Rules, signal_matches, signal_offset  # noqa: E402
 
 AP = "02:aa:00:00:00:01"
 AP2 = "02:aa:00:00:00:02"
@@ -40,7 +40,7 @@ class StaleSessionRulesTest(unittest.TestCase):
         self.trusted = {AP, AP2, AP3}
 
     def own_ap(self, mac, rssi):
-        return mac in self.trusted and signal_matches(rssi, BASE)
+        return signal_offset(rssi, BASE) if mac in self.trusted else None
 
     def rules(self, **cfg):
         return Rules(cfg, node="test-node", clock=self.clock, wall=lambda: 1795876659.0,
@@ -73,7 +73,7 @@ class StaleSessionRulesTest(unittest.TestCase):
             "signal off the AP's beacons": df(AP, STA, count=30, rssi=-50),
             "no signal": df(AP, STA, count=30, rssi=None),
             "other reason": df(AP, STA, count=30, reason=3),
-            "reason hidden (protected)": df(AP, STA, count=30, reason=None, prot=True),
+            "11 dB off the AP's beacons": df(AP, STA, count=30, rssi=-86),
         }
         for name, rec in cases.items():
             with self.subTest(name):
@@ -94,6 +94,69 @@ class StaleSessionRulesTest(unittest.TestCase):
         chan = [x for x in out if x["src"] == "multiple"]
         self.assertEqual([(x["severity"], x["detector"]) for x in chan], [("high", "deauth_flood")])
 
+    def test_a_few_frames_off_by_a_crowd_stay_medium(self):
+        # People walking between the AP and the sensor: some frames 6-8 dB off.
+        r = self.rules()
+        r.process(df(AP, STA, count=20))
+        f = r.process(df(AP, STA2, count=12, rssi=-82))
+        self.assertEqual((f[0]["severity"], f[0]["detector"]), ("medium", "deauth_ap_stale"))
+
+    def test_a_burst_mostly_off_the_beacons_is_high(self):
+        r = self.rules()
+        r.process(df(AP, STA, count=10))
+        f = r.process(df(AP, STA2, count=25, rssi=-83))
+        self.assertEqual((f[0]["severity"], f[0]["detector"]), ("high", "deauth_flood"))
+
+    def test_reasons_2_and_15_from_your_ap_fit(self):
+        r = self.rules()
+        r.process(df(AP, STA, count=25, reason=6))
+        r.process(df(AP, STA2, count=3, reason=2))
+        f = r.process(df(AP, STA2, count=3, reason=15))
+        self.assertEqual((f[0]["severity"], f[0]["detector"]), ("medium", "deauth_ap_stale"))
+        self.assertIn("reason 15", f[0]["summary"])
+
+    def test_protected_frames_from_your_ap_fit(self):
+        r = self.rules()
+        r.process(df(AP, STA, count=28))
+        f = r.process(df(AP, STA2, count=4, reason=None, prot=True, rssi=-50))
+        self.assertEqual((f[0]["severity"], f[0]["detector"]), ("medium", "deauth_ap_stale"))
+        self.assertIn("reason hidden (protected frame)", f[0]["summary"])
+
+    def test_after_the_break(self):
+        # The office channel after a break: three of your APs, a few frames off
+        # by a crowd, handshake timeouts, PMF frames and a device logging off.
+        r = self.rules(flood_frames=1000)
+        out = []
+        out += r.process(df(AP, STA, count=40))
+        out += r.process(df(AP, STA2, count=3, rssi=-82))
+        out += r.process(df(AP, STA, count=2, reason=None, prot=True))
+        out += r.process(df(AP2, STA, count=30))
+        out += r.process(df(AP2, STA2, count=5, reason=15))
+        out += r.process(df(AP3, STA, count=20, reason=7))
+        out += r.process(df(AP3, STA2, count=4, reason=7, rssi=-68))
+        out += r.process(df(STA2, AP2, bssid=AP2, reason=None, prot=True, rssi=-60))
+        chan = [x for x in out if x["src"] == "multiple"]
+        self.assertTrue(chan)
+        self.assertTrue(all((x["severity"], x["detector"]) == ("medium", "deauth_ap_stale") for x in chan), chan)
+
+    def test_unprotected_frame_from_a_device_still_escalates(self):
+        r = self.rules(flood_frames=1000)
+        out = []
+        for ap in (AP, AP2, AP3):
+            out += r.process(df(ap, STA, count=20))
+        out += r.process(df(STA2, AP2, bssid=AP2, reason=3, rssi=-60))
+        chan = [x for x in out if x["src"] == "multiple"]
+        self.assertEqual(chan[-1]["severity"], "high")
+
+    def test_protected_logoff_from_an_untrusted_ap_doesnt_fit(self):
+        r = self.rules(flood_frames=1000)
+        out = []
+        for ap in (AP, AP2, AP3):
+            out += r.process(df(ap, STA, count=20))
+        out += r.process(df(STA2, "02:cc:00:00:00:09", bssid="02:cc:00:00:00:09", reason=None, prot=True))
+        chan = [x for x in out if x["src"] == "multiple"]
+        self.assertEqual(chan[-1]["severity"], "high")
+
     def test_broadcast_is_never_softened(self):
         f = self.rules().process(df(AP, BC, count=12))
         self.assertEqual((f[0]["severity"], f[0]["detector"]), ("high", "deauth_flood"))
@@ -103,7 +166,12 @@ class StaleSessionRulesTest(unittest.TestCase):
         self.assertEqual(r.process(df(AP, STA, count=30))[0]["severity"], "high")
 
     def test_configurable(self):
-        f = self.rules(ap_stale_reasons=[]).process(df(AP, STA, count=30))
+        for rec in (df(AP, STA, count=30), df(AP, STA, count=30, reason=None, prot=True)):
+            f = self.rules(ap_stale_reasons=[]).process(rec)
+            self.assertEqual(f[0]["severity"], "high")
+        r = self.rules(ap_stale_max_db=5)
+        r.process(df(AP, STA, count=20))
+        f = r.process(df(AP, STA2, count=12, rssi=-82))
         self.assertEqual(f[0]["severity"], "high")
         f = self.rules(ap_stale_severity="low").process(df(AP, STA, count=30))
         self.assertEqual(f[0]["severity"], "low")
@@ -126,6 +194,11 @@ class SignalMatchTest(unittest.TestCase):
         wide = {"rssi_avg": -70, "rssi_dev": 4, "rssi_n": 40}
         self.assertTrue(signal_matches(-81, wide))    # within 2*4+3 = 11
         self.assertFalse(signal_matches(-82, wide))
+
+    def test_offset(self):
+        self.assertEqual(signal_offset(-82, {"rssi_avg": -75, "rssi_dev": 1, "rssi_n": 40}), (7, 5.0))
+        self.assertEqual(signal_offset(-60, {"rssi": -64}), (4, 6.0))
+        self.assertEqual(signal_offset(None, BASE), (None, 0.0))
 
     def test_last_beacon_without_a_baseline(self):
         self.assertTrue(signal_matches(-66, {"rssi": -60, "rssi_n": 2}))

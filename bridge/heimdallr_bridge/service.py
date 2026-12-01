@@ -37,7 +37,7 @@ from .clients import ClientBook
 from .ownnet import OwnNetworks, family as own_family, finding_text as own_finding_text
 from .outputs import JsonlWriter, NullWriter, StatusFile, StdoutWriter
 from .ragnar_devices import DEFAULT_RAGNAR_DIR, DeviceDirectory
-from .rules import DEFAULTS as RULE_DEFAULTS, Rules, signal_matches
+from .rules import DEFAULTS as RULE_DEFAULTS, Rules, signal_offset
 from .timeline import Timeline
 
 log = logging.getLogger("heimdallr")
@@ -138,10 +138,13 @@ class Bridge:
         self._forget_old_radios(cfg.get("forget_request"))   # one made while the bridge was down
         self._start_fresh(cfg.get("fresh_request"))
 
-    def _own_ap_signal(self, mac: str, rssi: Optional[int]) -> bool:
-        """For the rules: is this sender one of your trusted AP radios, heard at
-        about the signal of its own beacons?"""
-        return self.own.is_trusted(mac) and signal_matches(rssi, self.aps.get(mac))
+    def _own_ap_signal(self, mac: str, rssi: Optional[int]):
+        """For the rules: None unless this is one of your trusted AP radios,
+        else how far the frame's signal is from its own beacons (see
+        rules.signal_offset)."""
+        if not self.own.is_trusted(mac):
+            return None
+        return signal_offset(rssi, self.aps.get(mac))
 
     # -- config ------------------------------------------------------------------
 

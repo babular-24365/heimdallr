@@ -41,14 +41,19 @@ DEFAULTS = {
     # keeps the normal severity.
     "ap_handshake_reasons": [2, 15, 16, 17, 23],
     "ap_handshake_severity": "medium",
-    # One of YOUR trusted APs turning away devices with stale sessions: reason 6
-    # or 7 (a device sent data the AP no longer accepts: it woke from sleep or
-    # came back in range after the AP dropped it as idle). Seen every morning and
-    # after lunch in a busy office. Rated lower only when every frame in the
-    # window comes from a trusted radio of yours, as the AP itself, with one of
-    # these reasons, at about the signal of its own beacons. Anything else in the
-    # window keeps the normal severity.
-    "ap_stale_reasons": [6, 7],
+    # One of YOUR trusted APs turning away devices with stale sessions: reason
+    # 2, 6 or 7 (a device sent data the AP no longer accepts: it woke from sleep,
+    # came back in range after the AP dropped it as idle, or walked past and
+    # roamed on). Seen every morning, after breaks and after lunch in a busy
+    # office. Rated lower only when every frame in the window fits: from a
+    # trusted radio of yours, as the AP itself, with one of these reasons (or an
+    # ap_handshake_reasons one), no more than ap_stale_max_db off its beacons,
+    # and the burst as a whole at its beacons' signal (at least half the frames
+    # within the close margin). Protected (PMF) frames from your AP, or from a
+    # device logging off it, fit too: they can't be forged so devices accept
+    # them. Anything else in the window keeps the normal severity.
+    "ap_stale_reasons": [2, 6, 7],
+    "ap_stale_max_db": 10,
     "ap_stale_severity": "medium",
     "troubleshoot_severity": "info",
     "watch_severity": "low",
@@ -57,23 +62,33 @@ DEFAULTS = {
 }
 
 Lookup = Callable[[str], Optional[dict]]
-# (sender MAC, frame RSSI) -> True when the sender is one of your trusted AP
-# radios and the frame arrived at about the signal of its own beacons.
-OwnApCheck = Callable[[str, Optional[int]], bool]
+# (sender MAC, frame RSSI) -> None when the sender isn't one of your trusted AP
+# radios, else how its signal compares with its own beacons: the frame's
+# offset in dB and the "close" margin (offset None when either is unknown).
+OwnApCheck = Callable[[str, Optional[int]], Optional[Tuple[Optional[float], float]]]
+
+
+def signal_offset(rssi: Optional[int], ap: Optional[dict]) -> Tuple[Optional[float], float]:
+    """(how far a frame's signal is from an AP's beacons in dB, the "close"
+    margin). Same margins as the Explain prompt's signal check: max(4, 2 x
+    spread + 3) dB around its usual signal (from 5+ beacons), or 6 dB around
+    its last beacon when there's no baseline yet. Offset None when unknown."""
+    if not isinstance(rssi, int) or not isinstance(ap, dict):
+        return None, 0.0
+    n, avg, dev = ap.get("rssi_n"), ap.get("rssi_avg"), ap.get("rssi_dev")
+    if isinstance(n, int) and n >= 5 and isinstance(avg, (int, float)) and isinstance(dev, (int, float)):
+        return abs(rssi - avg), max(4.0, 2 * dev + 3)
+    last = ap.get("rssi")
+    if isinstance(last, (int, float)):
+        return abs(rssi - last), 6.0
+    return None, 0.0
 
 
 def signal_matches(rssi: Optional[int], ap: Optional[dict]) -> bool:
     """True when a frame's signal matches an AP's beacons closely enough to say
-    the AP itself sent it. Same margins as the Explain prompt's signal check:
-    within max(4, 2 x spread + 3) dB of its usual signal (from 5+ beacons), or
-    within 6 dB of its last beacon when there's no baseline yet."""
-    if not isinstance(rssi, int) or not isinstance(ap, dict):
-        return False
-    n, avg, dev = ap.get("rssi_n"), ap.get("rssi_avg"), ap.get("rssi_dev")
-    if isinstance(n, int) and n >= 5 and isinstance(avg, (int, float)) and isinstance(dev, (int, float)):
-        return abs(rssi - avg) <= max(4, 2 * dev + 3)
-    last = ap.get("rssi")
-    return isinstance(last, (int, float)) and abs(rssi - last) <= 6
+    the AP itself sent it (within the "close" margin of signal_offset)."""
+    off, margin = signal_offset(rssi, ap)
+    return off is not None and off <= margin
 
 
 def _prefixes(values: Iterable[object]) -> List[str]:
@@ -93,16 +108,25 @@ class Window:
 
     def __init__(self, span: float) -> None:
         self.span = span
-        self.items: Deque[Tuple[float, int, Optional[int], str, str, bool]] = deque()
+        self.items: Deque[Tuple[float, int, Optional[int], str, str, object]] = deque()
 
     def add(self, now: float, count: int, reason: Optional[int], target: str, sender: str,
-            stale: bool = False) -> None:
+            stale: object = False) -> None:
+        """``stale``: how the frame fits a trusted AP's stale-session deauth:
+        False (it doesn't), "close" (at its beacons' signal), "near" (a few dB
+        further off) or "any" (protected; its signal isn't judged)."""
         self.items.append((now, count, reason, target, sender, stale))
         self.prune(now)
 
     def all_stale(self) -> bool:
-        """Every frame in the window is a trusted AP's stale-session deauth."""
-        return bool(self.items) and all(i[5] for i in self.items)
+        """Every frame in the window fits a trusted AP's stale-session deauth,
+        and the burst as a whole is at the beacons' signal: at least as many
+        frames "close" as "near" (the median frame within the close margin)."""
+        if not self.items or not all(i[5] for i in self.items):
+            return False
+        close = sum(i[1] for i in self.items if i[5] == "close")
+        near = sum(i[1] for i in self.items if i[5] == "near")
+        return close >= near
 
     def prune(self, now: float) -> None:
         while self.items and now - self.items[0][0] > self.span:
@@ -135,6 +159,7 @@ class Rules:
             raise ValueError("profile must be one of %s" % ", ".join(PROFILES))
         self._handshake = {str(r) for r in self.cfg["ap_handshake_reasons"] or []}
         self._stale = {int(r) for r in self.cfg["ap_stale_reasons"] or [] if isinstance(r, int)}
+        self._stale_also = {int(r) for r in self._handshake if r.lstrip("-").isdigit()} if self._stale else set()
         self.own_ap = own_ap
         for key in ("troubleshoot_severity", "watch_severity", "ap_handshake_severity", "ap_stale_severity"):
             if self.cfg[key] not in SEV_RANK:
@@ -188,13 +213,42 @@ class Rules:
         for key in [k for k, (t, _) in self._alerted.items() if now - t > keep]:
             del self._alerted[key]
 
-    def _is_own_ap(self, mac: str, rssi: object) -> bool:
-        if self.own_ap is None:
-            return False
+    def _own_signal(self, mac: str, rssi: object) -> Optional[Tuple[Optional[float], float]]:
+        """None unless ``mac`` is one of your trusted AP radios; else its
+        (signal offset, close margin) from the bridge."""
+        if self.own_ap is None or not mac:
+            return None
         try:
-            return bool(self.own_ap(mac, rssi if isinstance(rssi, int) else None))
+            got = self.own_ap(mac, rssi if isinstance(rssi, int) else None)
         except Exception:
+            return None
+        if not isinstance(got, tuple) or len(got) != 2:
+            return None
+        return got
+
+    def _stale_fit(self, src: str, dst: str, bssid: str, reason: Optional[int], rec: dict) -> object:
+        """How a unicast frame fits a trusted AP's stale-session deauth (see
+        Window.add). False unless the stale check is on."""
+        if not self._stale:
             return False
+        prot = bool(rec.get("prot")) and reason is None
+        if src and src == bssid:
+            own = self._own_signal(src, rec.get("rssi"))
+            if own is None:
+                return False
+            if prot:
+                return "any"           # PMF-protected: devices drop it unless it's real
+            if reason not in self._stale and reason not in self._stale_also:
+                return False
+            off, margin = own
+            if off is None:
+                return False
+            if off <= margin:
+                return "close"
+            return "near" if off <= max(margin, float(self.cfg["ap_stale_max_db"])) else False
+        if prot and bssid and dst == bssid and self._own_signal(bssid, None) is not None:
+            return "any"               # a device logging off your AP, protected
+        return False
 
     def _due(self, key: tuple, severity: str, now: float) -> bool:
         rank = SEV_RANK[severity]
@@ -278,15 +332,14 @@ class Rules:
         else:
             # One of your trusted APs, as itself, turning away a device with a
             # stale session, at about the signal of its own beacons.
-            stale = (bool(src) and src == bssid and reason in self._stale
-                     and self._is_own_ap(src, rec.get("rssi")))
+            stale = self._stale_fit(src, dst, bssid, reason, rec)
             w = self._win(("src", src))
             w.add(now, count, reason, dst, src, stale)
             n = w.frames
             reasons = w.reasons()
             ap_handshake = bool(src) and src == bssid and bool(self._handshake) \
                 and set(reasons) <= self._handshake
-            ap_stale = not ap_handshake and w.all_stale()
+            ap_stale = not ap_handshake and bool(src) and src == bssid and w.all_stale()
             sev = (self.cfg["ap_handshake_severity"] if ap_handshake
                    else self.cfg["ap_stale_severity"] if ap_stale else "high")
             if n >= int(self.cfg["flood_frames"]) and self._due(("src", src), sev, now):
@@ -309,7 +362,8 @@ class Rules:
                         "(%s), at the signal of its own beacons. Usual when devices wake up or come "
                         "back in range; if the AP's own log doesn't show it, treat it as spoofed" % (
                             self._name(src), to, ch, n, span,
-                            "; ".join(describe(int(r)) for r in sorted(reasons, key=int))),
+                            "; ".join(describe(None, True) if r == "hidden" else describe(int(r))
+                                      for r in sorted(reasons, key=lambda r: (r == "hidden", r.zfill(3))))),
                         src, target, extra))
                 else:
                     findings.append(self._finding(
