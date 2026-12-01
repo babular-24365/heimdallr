@@ -121,7 +121,7 @@ index 9f8996a..50dce9a 100755
              return {**data, "note": "current state only; past scans are not recorded here"}
      except Exception:  # pragma: no cover - shaping is best-effort
 diff --git a/ai_service.py b/ai_service.py
-index 54018f2..04184e6 100755
+index 54018f2..78737be 100755
 --- a/ai_service.py
 +++ b/ai_service.py
 @@ -1065,16 +1065,25 @@ If the environment is healthy, say so plainly. Keep it tight and practical."""
@@ -261,7 +261,7 @@ index 54018f2..04184e6 100755
          user = f"""Review this WiFi Defense capture ({', '.join(present) or 'no modules'} present).
  
  Data (JSON):
-@@ -1185,9 +1263,237 @@ data is present.
+@@ -1185,9 +1263,236 @@ data is present.
  items. If the capture is too short/hopping to be sure, say so and name the one
  capture (fixed channel, longer dwell) that would confirm it.
  
@@ -322,9 +322,8 @@ index 54018f2..04184e6 100755
 +            "rejecting them is correct, normal behaviour, not a misbehaving AP, and the "
 +            "words describe the session, not an unauthorized device. Never recommend "
 +            "disabling deauthentication: it isn't a setting, and the AP needs it. "
-+            "The AP's own log decides it: disconnects in the log confirm the AP sent "
-+            "them; NO such disconnects in the log mean they were spoofed. Never say "
-+            "a log without them supports normal behaviour. "
++            "You never have the AP's own log: never say what it shows or doesn't "
++            "show. "
 +            "A 'Signal check' fact is the strongest evidence of who "
 +            "really sent the frames: follow it. Without PMF a forger can use the "
 +            "AP's address, so when no fact settles it, say the verdict is open and "
@@ -899,10 +898,10 @@ index 0000000..993ec7c
 +    return mark_neighbour_twins(result)
 diff --git a/heimdallr_view.py b/heimdallr_view.py
 new file mode 100644
-index 0000000..20f8836
+index 0000000..2f98e65
 --- /dev/null
 +++ b/heimdallr_view.py
-@@ -0,0 +1,1487 @@
+@@ -0,0 +1,1503 @@
 +#!/usr/bin/env python3
 +"""heimdallr_view.py — read-only view of Heimdallr sensor nodes for the Mesh tab.
 +
@@ -931,7 +930,7 @@ index 0000000..20f8836
 +import time
 +
 +# Version of this Heimdallr patch to Ragnar (heimdallr_bridge --report reads it).
-+VERSION = '0.13.2'
++VERSION = '0.13.3'
 +
 +STATUS_PATH = '/var/lib/heimdallr/status.json'
 +APS_PATH = '/var/lib/heimdallr/aps.json'
@@ -1667,6 +1666,18 @@ index 0000000..20f8836
 +            'firmware_note': card['firmware_note']}
 +
 +
++def explain_footer(context):
++    """Fixed text Ragnar adds under an Explain answer, written here rather than
++    left to the model: the check only the owner can do."""
++    det = ((context or {}).get('subject') or {}).get('detector')
++    if det == 'deauth_ap_stale':
++        return ("\n\n**Check (added by Heimdallr, not the AI)** — Heimdallr can't see your "
++                "AP's own log. Look in it for disconnects around this time. If they're there, "
++                "your AP sent these frames: normal. If they aren't, the frames were spoofed: "
++                "treat it as an attack.")
++    return ''
++
++
 +def ai_context(kind, ts=None, detector=None, mac=None, now=None):
 +    """Evidence for an AI explanation of one finding (kind='finding', matched by
 +    its ts and detector) or one device (kind='device', by MAC). MAC addresses
@@ -1799,6 +1810,11 @@ index 0000000..20f8836
 +                                         'own_sec', 'own_pmf', 'was') if want.get(k) is not None}
 +    subject['time'] = time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(want['ts']))
 +    subject['summary'] = _mask(want.get('summary'))
++    if want.get('detector') == 'deauth_ap_stale' and isinstance(subject['summary'], str):
++        # The AP-log check is added as fixed text after the answer (explain_footer):
++        # small models turn "if the log doesn't show it" into a claim about a log
++        # they have never seen.
++        subject['summary'] = re.split(r";\s*if the APs?'s? own logs?", subject['summary'])[0]
 +    if isinstance(want.get('reasons'), dict):
 +        subject['reasons'] = {_reason(k): n for k, n in want['reasons'].items()}
 +    if want.get('reason') is not None:
@@ -1956,9 +1972,8 @@ index 0000000..20f8836
 +                     'from sleep, came back in range or walked past sent frames for a session the AP had already '
 +                     'ended, and the AP told them to reconnect. Reason 6 and 7 ("not authenticated", "not '
 +                     'associated") describe the session, NOT an unauthorized device. Normal at arrival, after '
-+                     'breaks and after lunch. To confirm, check the AP\'s own log for these disconnects at '
-+                     'this time. If the log SHOWS them: confirmed normal. If the log shows NONE: the AP did not '
-+                     'send them, so they were spoofed, and this is an attack.')
++                     'breaks and after lunch. Nobody has checked the AP\'s own log: you do not have it, so '
++                     'never say what it shows.')
 +    ap = aps.get(bssid) or aps.get(src) or {}
 +    # Signal check: deauths "from" an AP that arrive about as strongly as that
 +    # AP's own beacons most likely came from it; a forger elsewhere usually
@@ -2437,7 +2452,7 @@ index 7b1553c..9c83376 100755
  
  # Directories globbed for `*.jsonl`; the basename becomes the source name. This is
 diff --git a/web/index_modern.html b/web/index_modern.html
-index dd7ea11..e5de239 100644
+index dd7ea11..b8ee908 100644
 --- a/web/index_modern.html
 +++ b/web/index_modern.html
 @@ -4084,9 +4084,9 @@
@@ -2639,7 +2654,7 @@ index dd7ea11..e5de239 100644
 +                    </div>
 +                </div>
 +            </div><!-- /mesh-view-heimdallr -->
-+            <script src="/web/scripts/heimdallr.js?v=0.13.2" defer></script>
++            <script src="/web/scripts/heimdallr.js?v=0.13.3" defer></script>
 +
              <!-- File Transfer view -->
              <div id="mesh-view-transfer" class="hidden">
@@ -3492,7 +3507,7 @@ index 4b0c0e1..502b38e 100644
              postureSection.style.display = 'block';
          } else if (postureSection) {
 diff --git a/webapp_modern.py b/webapp_modern.py
-index de28a63..be27ce0 100755
+index de28a63..b2c3201 100755
 --- a/webapp_modern.py
 +++ b/webapp_modern.py
 @@ -64,6 +64,7 @@ import cyd_node
@@ -3598,7 +3613,7 @@ index de28a63..be27ce0 100755
          analysis = ai_service.analyze_wifi_defense(context)
          return jsonify({
              'enabled': True,
-@@ -31801,6 +31857,71 @@ def ai_wifidef_analyze():
+@@ -31801,6 +31857,72 @@ def ai_wifidef_analyze():
          return jsonify({'error': str(e)}), 500
  
  
@@ -3633,6 +3648,7 @@ index de28a63..be27ce0 100755
 +                            'message': "The AI didn't answer in time or sent back nothing. A busy or slow "
 +                                       "self-hosted model is the usual cause: try again in a minute. "
 +                                       "Details: journalctl -u ragnar | grep 'AI call failed'"})
++        analysis += heimdallr_view.explain_footer(context)
 +        return jsonify({'enabled': True, 'analysis': analysis,
 +                        'devices': len(context.get('timelines') or []),
 +                        'related': len(context.get('related_findings') or [])})
@@ -3670,7 +3686,7 @@ index de28a63..be27ce0 100755
  @app.route('/api/ai/network-summary')
  def get_ai_network_summary():
      """Get AI-generated network security summary"""
-@@ -32023,6 +32144,8 @@ _CHAT_TOOL_ROUTES = {
+@@ -32023,6 +32145,8 @@ _CHAT_TOOL_ROUTES = {
      'get_incidents':            ('GET',  '/api/net/incidents'),
      'get_scan_status':          ('GET',  '/api/scan/status'),
      'get_wifi_status':          ('GET',  '/api/wifi/scan-control'),
@@ -3679,7 +3695,7 @@ index de28a63..be27ce0 100755
      'run_network_scan':         ('GET',  '/api/scan/combined-network'),
      'start_vulnerability_scan': ('POST', '/api/manual/scan/vulnerability'),
      'deep_scan_host':           ('POST', '/api/scan/deep'),
-@@ -32106,6 +32229,32 @@ def _chat_dispatch(tool, args, cookie):
+@@ -32106,6 +32230,32 @@ def _chat_dispatch(tool, args, cookie):
              return {'ok': False, 'error': str(exc)}
      method, path = route
      body = {}

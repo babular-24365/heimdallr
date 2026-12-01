@@ -9,6 +9,21 @@ Bridge versions before 0.5.0 are reconstructed from the history: the bridge
 itself reported `0.1.0` until 0.5.0, so a report saying `0.1.0` means "older
 than 0.5.0". Ragnar patches before 0.5.0 show as "applied (before 0.5.0)".
 
+## Ragnar patch 0.13.3 (2026-12-01)
+
+- **The AP-log check is now fixed text, not the AI's.** With 0.13.2's "if
+  the log shows none, it's spoofed", the local model claimed the AP's log
+  *was* missing the disconnects (it has never seen the log) and called the
+  frames both spoofed and normal. Small models turn conditionals about data
+  they don't have into facts. Now:
+  - the model is told it doesn't have the AP's log and must never say what
+    it shows, and the "if the AP's own log doesn't show it" clause is
+    removed from the summary it sees
+  - Ragnar adds a fixed **Check (added by Heimdallr, not the AI)** line under
+    every Explain answer for a `deauth_ap_stale` finding: look in the AP's
+    log; there means normal, missing means spoofed, an attack
+- Update the patch only.
+
 ## Ragnar patch 0.13.2 (2026-12-01)
 
 - **Explain reads the AP-log check the right way round.** Testing 0.13.1 on a

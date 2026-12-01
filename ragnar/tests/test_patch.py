@@ -286,9 +286,17 @@ class PatchTest(unittest.TestCase):
         facts = " | ".join(v._finding_facts(f, {}, {}, {}, {}, [], [], {}))
         self.assertIn("This is the AP working correctly", facts)
         self.assertIn("NOT an unauthorized device", facts)
-        self.assertIn("If the log shows NONE: the AP did not send them, so they were spoofed", facts)
+        self.assertIn("never say what it shows", facts)
+        self.assertNotIn("If the log", facts)
         flood = " | ".join(v._finding_facts(dict(f, detector="deauth_flood"), {}, {}, {}, {}, [], [], {}))
         self.assertNotIn("working correctly", flood)
+
+    def test_ap_log_check_is_fixed_text_not_the_models(self):
+        foot = v.explain_footer({"subject": {"detector": "deauth_ap_stale"}})
+        self.assertIn("added by Heimdallr, not the AI", foot)
+        self.assertIn("If they aren't, the frames were spoofed: treat it as an attack", foot)
+        self.assertEqual(v.explain_footer({"subject": {"detector": "deauth_flood"}}), "")
+        self.assertEqual(v.explain_footer(None), "")
 
 
     def test_broadcast_deauth_size_matters(self):
