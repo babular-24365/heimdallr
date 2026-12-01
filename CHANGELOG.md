@@ -9,6 +9,16 @@ Bridge versions before 0.5.0 are reconstructed from the history: the bridge
 itself reported `0.1.0` until 0.5.0, so a report saying `0.1.0` means "older
 than 0.5.0". Ragnar patches before 0.5.0 show as "applied (before 0.5.0)".
 
+## Ragnar patch 0.13.2 (2026-12-01)
+
+- **Explain reads the AP-log check the right way round.** Testing 0.13.1 on a
+  local model, Explain got the verdict right but wrote that an AP log
+  *without* the disconnects "would further support the normal behavior":
+  backwards, since no log entry means the AP didn't send them and they were
+  spoofed. The fact and the prompt now spell out both outcomes: disconnects
+  in the AP's log confirm it; none means spoofed, an attack.
+- Update the patch only.
+
 ## Bridge 0.12.1 and Ragnar patch 0.13.1 (2026-12-01)
 
 - **Explain no longer calls your AP "misbehaving" for stale sessions.** On a

@@ -286,7 +286,7 @@ class PatchTest(unittest.TestCase):
         facts = " | ".join(v._finding_facts(f, {}, {}, {}, {}, [], [], {}))
         self.assertIn("This is the AP working correctly", facts)
         self.assertIn("NOT an unauthorized device", facts)
-        self.assertIn("own log shows no such disconnects", facts)
+        self.assertIn("If the log shows NONE: the AP did not send them, so they were spoofed", facts)
         flood = " | ".join(v._finding_facts(dict(f, detector="deauth_flood"), {}, {}, {}, {}, [], [], {}))
         self.assertNotIn("working correctly", flood)
 

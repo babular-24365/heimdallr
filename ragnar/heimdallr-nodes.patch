@@ -121,7 +121,7 @@ index 9f8996a..50dce9a 100755
              return {**data, "note": "current state only; past scans are not recorded here"}
      except Exception:  # pragma: no cover - shaping is best-effort
 diff --git a/ai_service.py b/ai_service.py
-index 54018f2..e7d7dd2 100755
+index 54018f2..04184e6 100755
 --- a/ai_service.py
 +++ b/ai_service.py
 @@ -1065,16 +1065,25 @@ If the environment is healthy, say so plainly. Keep it tight and practical."""
@@ -261,7 +261,7 @@ index 54018f2..e7d7dd2 100755
          user = f"""Review this WiFi Defense capture ({', '.join(present) or 'no modules'} present).
  
  Data (JSON):
-@@ -1185,9 +1263,234 @@ data is present.
+@@ -1185,9 +1263,237 @@ data is present.
  items. If the capture is too short/hopping to be sure, say so and name the one
  capture (fixed channel, longer dwell) that would confirm it.
  
@@ -322,6 +322,9 @@ index 54018f2..e7d7dd2 100755
 +            "rejecting them is correct, normal behaviour, not a misbehaving AP, and the "
 +            "words describe the session, not an unauthorized device. Never recommend "
 +            "disabling deauthentication: it isn't a setting, and the AP needs it. "
++            "The AP's own log decides it: disconnects in the log confirm the AP sent "
++            "them; NO such disconnects in the log mean they were spoofed. Never say "
++            "a log without them supports normal behaviour. "
 +            "A 'Signal check' fact is the strongest evidence of who "
 +            "really sent the frames: follow it. Without PMF a forger can use the "
 +            "AP's address, so when no fact settles it, say the verdict is open and "
@@ -896,10 +899,10 @@ index 0000000..993ec7c
 +    return mark_neighbour_twins(result)
 diff --git a/heimdallr_view.py b/heimdallr_view.py
 new file mode 100644
-index 0000000..9d67afa
+index 0000000..20f8836
 --- /dev/null
 +++ b/heimdallr_view.py
-@@ -0,0 +1,1485 @@
+@@ -0,0 +1,1487 @@
 +#!/usr/bin/env python3
 +"""heimdallr_view.py — read-only view of Heimdallr sensor nodes for the Mesh tab.
 +
@@ -928,7 +931,7 @@ index 0000000..9d67afa
 +import time
 +
 +# Version of this Heimdallr patch to Ragnar (heimdallr_bridge --report reads it).
-+VERSION = '0.13.1'
++VERSION = '0.13.2'
 +
 +STATUS_PATH = '/var/lib/heimdallr/status.json'
 +APS_PATH = '/var/lib/heimdallr/aps.json'
@@ -1953,7 +1956,9 @@ index 0000000..9d67afa
 +                     'from sleep, came back in range or walked past sent frames for a session the AP had already '
 +                     'ended, and the AP told them to reconnect. Reason 6 and 7 ("not authenticated", "not '
 +                     'associated") describe the session, NOT an unauthorized device. Normal at arrival, after '
-+                     'breaks and after lunch. It is spoofing only if the AP\'s own log shows no such disconnects.')
++                     'breaks and after lunch. To confirm, check the AP\'s own log for these disconnects at '
++                     'this time. If the log SHOWS them: confirmed normal. If the log shows NONE: the AP did not '
++                     'send them, so they were spoofed, and this is an attack.')
 +    ap = aps.get(bssid) or aps.get(src) or {}
 +    # Signal check: deauths "from" an AP that arrive about as strongly as that
 +    # AP's own beacons most likely came from it; a forger elsewhere usually
@@ -2432,7 +2437,7 @@ index 7b1553c..9c83376 100755
  
  # Directories globbed for `*.jsonl`; the basename becomes the source name. This is
 diff --git a/web/index_modern.html b/web/index_modern.html
-index dd7ea11..cc516f4 100644
+index dd7ea11..e5de239 100644
 --- a/web/index_modern.html
 +++ b/web/index_modern.html
 @@ -4084,9 +4084,9 @@
@@ -2634,7 +2639,7 @@ index dd7ea11..cc516f4 100644
 +                    </div>
 +                </div>
 +            </div><!-- /mesh-view-heimdallr -->
-+            <script src="/web/scripts/heimdallr.js?v=0.13.1" defer></script>
++            <script src="/web/scripts/heimdallr.js?v=0.13.2" defer></script>
 +
              <!-- File Transfer view -->
              <div id="mesh-view-transfer" class="hidden">
