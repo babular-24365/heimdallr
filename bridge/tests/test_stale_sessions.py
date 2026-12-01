@@ -53,7 +53,7 @@ class StaleSessionRulesTest(unittest.TestCase):
         self.assertEqual((f[0]["severity"], f[0]["detector"]), ("medium", "deauth_ap_stale"))
         s = f[0]["summary"]
         self.assertIn("turned away 2 devices with stale sessions", s)
-        self.assertIn("at the signal of its own beacons", s)
+        self.assertIn("at about the signal of its own beacons", s)
         self.assertIn("if the AP's own log doesn't show it, treat it as spoofed", s)
         self.assertEqual(f[0]["reasons"], {"6": 16, "7": 15})
 

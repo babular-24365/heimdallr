@@ -359,7 +359,7 @@ class Rules:
                     findings.append(self._finding(
                         rec, sev, "deauth_ap_stale",
                         "Your AP %s turned away %s with stale sessions on ch %s: %d frames in %d s "
-                        "(%s), at the signal of its own beacons. Usual when devices wake up or come "
+                        "(%s), at about the signal of its own beacons. Usual when devices wake up or come "
                         "back in range; if the AP's own log doesn't show it, treat it as spoofed" % (
                             self._name(src), to, ch, n, span,
                             "; ".join(describe(None, True) if r == "hidden" else describe(int(r))
@@ -386,7 +386,7 @@ class Rules:
                 findings.append(self._finding(
                     rec, ch_sev, "deauth_ap_stale",
                     "%d of your AP radios on ch %s turned away devices with stale sessions: %d frames in %d s, "
-                    "each at the signal of its own beacons. Usual when many devices arrive or wake at "
+                    "each at about the signal of its own beacons. Usual when many devices arrive or wake at "
                     "once; if the APs' own logs don't show it, treat it as spoofed" % (
                         len(senders), ch, cw.frames, span),
                     "multiple", "channel %s" % ch, extra))

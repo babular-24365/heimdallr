@@ -9,6 +9,20 @@ Bridge versions before 0.5.0 are reconstructed from the history: the bridge
 itself reported `0.1.0` until 0.5.0, so a report saying `0.1.0` means "older
 than 0.5.0". Ragnar patches before 0.5.0 show as "applied (before 0.5.0)".
 
+## Bridge 0.12.1 and Ragnar patch 0.13.1 (2026-12-01)
+
+- **Explain no longer calls your AP "misbehaving" for stale sessions.** On a
+  `deauth_ap_stale` finding it once read reason 6 ("not authenticated") as a
+  sign of unauthorized devices, called the AP misbehaving and suggested
+  disabling deauthentication. Explain now gets a verified fact: every frame
+  came from your own AP at its own signal, the AP is working correctly, and
+  the reason describes the session, not the device. The prompt adds "normal
+  AP behaviour" as a verdict and never recommends disabling deauthentication.
+  It's still spoofing if the AP's own log shows no such disconnects.
+- The stale-session summaries say "at **about** the signal of its own
+  beacons", since 0.12.0 lets some frames be a few dB off.
+- Update the bridge and the patch; no firmware update needed.
+
 ## Bridge 0.12.0 (2026-12-01)
 
 - **Stale-session floods after a break stay `medium`.** At the end of the

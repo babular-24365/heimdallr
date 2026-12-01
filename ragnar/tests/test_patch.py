@@ -280,6 +280,16 @@ class PatchTest(unittest.TestCase):
         twin = v.ai_context("finding", ts=self.twin["ts"], detector="evil_twin", now=self.now)
         self.assertIn("NOT one of your trusted radios", " ".join(twin["key_facts"]))
 
+    def test_stale_session_facts(self):
+        f = {"detector": "deauth_ap_stale", "src": "02:aa:00:00:00:01", "bssid": "02:aa:00:00:00:01",
+             "target": "multiple", "reasons": {"6": 30, "7": 5}, "ch": 11}
+        facts = " | ".join(v._finding_facts(f, {}, {}, {}, {}, [], [], {}))
+        self.assertIn("This is the AP working correctly", facts)
+        self.assertIn("NOT an unauthorized device", facts)
+        self.assertIn("own log shows no such disconnects", facts)
+        flood = " | ".join(v._finding_facts(dict(f, detector="deauth_flood"), {}, {}, {}, {}, [], [], {}))
+        self.assertNotIn("working correctly", flood)
+
 
     def test_broadcast_deauth_size_matters(self):
         self.assertEqual(v._short("ff:ff:ff:ff:ff:ff"), "broadcast (all devices)")

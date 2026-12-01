@@ -121,7 +121,7 @@ index 9f8996a..50dce9a 100755
              return {**data, "note": "current state only; past scans are not recorded here"}
      except Exception:  # pragma: no cover - shaping is best-effort
 diff --git a/ai_service.py b/ai_service.py
-index 54018f2..a64f422 100755
+index 54018f2..e7d7dd2 100755
 --- a/ai_service.py
 +++ b/ai_service.py
 @@ -1065,16 +1065,25 @@ If the environment is healthy, say so plainly. Keep it tight and practical."""
@@ -261,7 +261,7 @@ index 54018f2..a64f422 100755
          user = f"""Review this WiFi Defense capture ({', '.join(present) or 'no modules'} present).
  
  Data (JSON):
-@@ -1185,9 +1263,228 @@ data is present.
+@@ -1185,9 +1263,234 @@ data is present.
  items. If the capture is too short/hopping to be sure, say so and name the one
  capture (fixed channel, longer dwell) that would confirm it.
  
@@ -316,7 +316,13 @@ index 54018f2..a64f422 100755
 +            "likely causes are the AP managing them (band steering, load balancing, "
 +            "removing idle or weak clients, a configuration change or restart), not "
 +            "an attacker, unless the facts say otherwise; devices rejoining quickly "
-+            "supports that. A 'Signal check' fact is the strongest evidence of who "
++            "supports that. Reason 6 or 7 from the owner's AP (\"not authenticated\", \"not "
++            "associated\") means a device sent frames for a session the AP had already "
++            "ended (it woke from sleep, came back in range, or roamed past); the AP "
++            "rejecting them is correct, normal behaviour, not a misbehaving AP, and the "
++            "words describe the session, not an unauthorized device. Never recommend "
++            "disabling deauthentication: it isn't a setting, and the AP needs it. "
++            "A 'Signal check' fact is the strongest evidence of who "
 +            "really sent the frames: follow it. Without PMF a forger can use the "
 +            "AP's address, so when no fact settles it, say the verdict is open and "
 +            "name the one piece of evidence that would settle it, instead of "
@@ -345,7 +351,7 @@ index 54018f2..a64f422 100755
 +**Recommended actions** — concrete next steps, most useful first."""
 +        else:
 +            ask = """**Verdict** — one or two sentences: attack, misbehaving or misconfigured AP,
-+or normal client behaviour, and how sure you are.
++normal AP behaviour, or normal client behaviour, and how sure you are.
 +
 +**Evidence** — the facts that support it, quoting the reason codes, counts,
 +channels and APs from the data.
@@ -890,10 +896,10 @@ index 0000000..993ec7c
 +    return mark_neighbour_twins(result)
 diff --git a/heimdallr_view.py b/heimdallr_view.py
 new file mode 100644
-index 0000000..cc4ce01
+index 0000000..9d67afa
 --- /dev/null
 +++ b/heimdallr_view.py
-@@ -0,0 +1,1477 @@
+@@ -0,0 +1,1485 @@
 +#!/usr/bin/env python3
 +"""heimdallr_view.py — read-only view of Heimdallr sensor nodes for the Mesh tab.
 +
@@ -922,7 +928,7 @@ index 0000000..cc4ce01
 +import time
 +
 +# Version of this Heimdallr patch to Ragnar (heimdallr_bridge --report reads it).
-+VERSION = '0.13.0'
++VERSION = '0.13.1'
 +
 +STATUS_PATH = '/var/lib/heimdallr/status.json'
 +APS_PATH = '/var/lib/heimdallr/aps.json'
@@ -1940,6 +1946,14 @@ index 0000000..cc4ce01
 +        facts.append('Reason codes: %s.' % '; '.join('%s x%s' % (_reason(k), n) for k, n in f['reasons'].items()))
 +    elif f.get('reason') is not None:
 +        facts.append('Reason code: %s.' % _reason(f['reason']))
++    if det == 'deauth_ap_stale':
++        facts.append('Heimdallr rated this medium because every frame came from a trusted radio of YOUR OWN '
++                     'access point, sent as the AP itself, with stale-session reasons, and the burst arrived at '
++                     'about the signal of its own beacons. This is the AP working correctly: devices that woke '
++                     'from sleep, came back in range or walked past sent frames for a session the AP had already '
++                     'ended, and the AP told them to reconnect. Reason 6 and 7 ("not authenticated", "not '
++                     'associated") describe the session, NOT an unauthorized device. Normal at arrival, after '
++                     'breaks and after lunch. It is spoofing only if the AP\'s own log shows no such disconnects.')
 +    ap = aps.get(bssid) or aps.get(src) or {}
 +    # Signal check: deauths "from" an AP that arrive about as strongly as that
 +    # AP's own beacons most likely came from it; a forger elsewhere usually
@@ -2418,7 +2432,7 @@ index 7b1553c..9c83376 100755
  
  # Directories globbed for `*.jsonl`; the basename becomes the source name. This is
 diff --git a/web/index_modern.html b/web/index_modern.html
-index dd7ea11..8920314 100644
+index dd7ea11..cc516f4 100644
 --- a/web/index_modern.html
 +++ b/web/index_modern.html
 @@ -4084,9 +4084,9 @@
@@ -2620,7 +2634,7 @@ index dd7ea11..8920314 100644
 +                    </div>
 +                </div>
 +            </div><!-- /mesh-view-heimdallr -->
-+            <script src="/web/scripts/heimdallr.js?v=0.13.0" defer></script>
++            <script src="/web/scripts/heimdallr.js?v=0.13.1" defer></script>
 +
              <!-- File Transfer view -->
              <div id="mesh-view-transfer" class="hidden">
