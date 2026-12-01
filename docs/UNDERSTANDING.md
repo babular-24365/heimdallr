@@ -116,6 +116,33 @@ access point itself sent them; one far outside its usual range suggests a
 different transmitter using its address. Its **Restart check** says when the
 access point restarted near the finding.
 
+## A deauth flood that may be your own access point
+
+Busy offices see bursts of deauths from their own access points every
+morning, after breaks and after lunch: devices that wake up, come back in
+range or walk past send data to an access point that has already dropped
+them, and it tells them to reconnect. When every frame in a 10 s burst is
+like that (your trusted radio, a stale-session reason, about the signal of its
+own beacons), Heimdallr rates it `medium`: "turned away … with stale
+sessions".
+
+When such a flood still shows **high**, one frame in the window didn't fit.
+Explain on the finding gives a command to run on the Pi; it lists each sender
+and why its frames did or didn't fit:
+
+```bash
+cd /opt/heimdallr/bridge && sudo python3 -m heimdallr_bridge --why --ch 11 --since 10:00 --until 10:45
+```
+
+The usual answers: a radio of yours that isn't trusted yet (a printer's Wi-Fi
+Direct, a new access point: trust it in Access Points), or a sender you can't
+account for, which is what an attack looks like. The output is safe to paste
+into a GitHub issue.
+
+Every Explain answer for these findings ends with a **Check** line written by
+Heimdallr, not the AI: the one check only you can do, such as looking in the
+access point's own log.
+
 ## Keeping the list tidy
 
 | Tool | Where | What it does | Use it when |

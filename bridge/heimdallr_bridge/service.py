@@ -758,6 +758,13 @@ def main(argv: Optional[List[str]] = None) -> int:
                     help="print a privacy-safe setup report (versions, settings, counts) and exit")
     ap.add_argument("--with-log", action="store_true",
                     help="with --report: add the bridge log with MACs, IPs and known names masked")
+    ap.add_argument("--why", action="store_true",
+                    help="say why deauths counted as HIGH: each sender's frames checked against the rule "
+                         "for your APs' stale sessions (read-only, safe to share), then exit")
+    ap.add_argument("--ch", type=int, help="with --why: only this channel")
+    ap.add_argument("--since", metavar="HH:MM", help="with --why: from this time (default: an hour ago)")
+    ap.add_argument("--until", metavar="HH:MM", help="with --why: up to this time (default: now)")
+    ap.add_argument("--date", metavar="YYYY-MM-DD", help="with --why: that day (default: today)")
     ap.add_argument("-v", "--verbose", action="store_true")
     args = ap.parse_args(argv)
 
@@ -774,6 +781,9 @@ def main(argv: Optional[List[str]] = None) -> int:
             directory = DeviceDirectory(cfg["ragnar_dir"], known=cfg.get("known"))
             directory.refresh(force=True)
         return report.main(cfg, with_log=args.with_log, directory=directory)
+    if args.why:
+        from . import why
+        return why.main(cfg, ch=args.ch, since=args.since, until=args.until, date=args.date)
     if args.test_finding:
         return write_test_finding(cfg)
     if args.port:

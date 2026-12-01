@@ -1,0 +1,114 @@
+"""--why: each sender's deauths checked against the stale-session rule.
+Made-up MAC addresses only."""
+
+import datetime as dt
+import json
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from heimdallr_bridge import service, why  # noqa: E402
+
+AP = "02:aa:00:00:00:01"
+AP2 = "02:aa:00:00:00:02"
+PRINTER = "02:dd:00:00:00:07"
+STRANGER = "02:cc:00:00:00:09"
+STA = "02:bb:00:00:00:02"
+STA2 = "02:bb:00:00:00:03"
+
+
+def df(src, dst, ts, bssid=None, count=1, reason=6, rssi=-75, prot=False, ch=11):
+    return {"t": "df", "sub": "deauth", "src": src, "dst": dst, "bssid": bssid or src, "reason": reason,
+            "prot": prot, "rssi": rssi, "ch": ch, "count": count, "ts": ts}
+
+
+class WhyTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        d = Path(self.tmp.name)
+        self.cfg = service.load_config(None)
+        self.cfg.update({"frames_log": str(d / "frames.jsonl"), "aps_file": str(d / "aps.json"),
+                         "trust_file": str(d / "trusted.json"), "trusted_bssids": [AP, AP2]})
+        now = time.time()
+        base = {"rssi_dev": 1, "rssi_n": 500, "last_seen": now, "ch": 11, "ssid": "Office"}
+        aps = {AP: dict(base, rssi=-75, rssi_avg=-75), AP2: dict(base, rssi=-45, rssi_avg=-45),
+               PRINTER: dict(base, rssi=-87, rssi_avg=-87, ssid="DIRECT-xx")}
+        Path(self.cfg["aps_file"]).write_text(json.dumps(aps))
+        self.day = dt.date(2026, 12, 1)
+        t = dt.datetime.combine(self.day, dt.time(10, 15)).timestamp()
+        frames = [
+            df(AP, STA, t, count=40),                          # fits, close
+            df(AP, STA2, t + 1, count=3, rssi=-82),            # fits, a few dB off
+            df(AP, STA, t + 2, count=2, reason=None, prot=True),
+            df(AP2, STA, t + 3, count=5, reason=15, rssi=-45),
+            df(AP2, STA2, t + 4, count=4, rssi=-30),           # 15 dB off: doesn't fit
+            df(PRINTER, STA, t + 5, count=55, reason=7, rssi=-86),
+            df(STA2, AP2, t + 6, bssid=AP2, reason=None, prot=True, rssi=-60),
+            df(STRANGER, STA, t + 7, count=9, reason=7, rssi=-50),
+            df(AP, STA, t + 8, count=7, ch=6),                 # other channel
+            df(AP, STA, t - 3600, count=99),                   # outside the time
+        ]
+        Path(self.cfg["frames_log"] + ".1").write_text("".join(json.dumps(f) + "\n" for f in frames[:5]))
+        Path(self.cfg["frames_log"]).write_text("".join(json.dumps(f) + "\n" for f in frames[5:]) + "not json\n")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def run_why(self, **kw):
+        lines = []
+        rc = why.main(self.cfg, date="2026-12-01", since="10:00", until="10:45", out=lines.append, **kw)
+        return rc, "\n".join(lines)
+
+    def test_breakdown_on_one_channel(self):
+        rc, text = self.run_why(ch=11)
+        self.assertEqual(rc, 0)
+        self.assertIn("ch 11: 119 frames from 5 senders; 68 don't fit", text)
+        self.assertIn("..:00:00:01  your radio  45 frames", text)
+        self.assertIn("   40  fits: at its beacons' signal", text)
+        self.assertIn("    3  fits: a few dB off its beacons", text)
+        self.assertIn("    2  fits: protected (PMF), signal not judged", text)
+        self.assertIn("    5  fits: at its beacons' signal", text)                   # reason 15 from AP2
+        self.assertIn("    4  signal too far off its beacons", text)
+        self.assertIn("e.g. signal 15 dB off its beacons (limit 10) at -30 dBm", text)
+        self.assertIn("..:00:00:07  an AP that isn't yours  55 frames", text)
+        self.assertIn("   55  not one of your trusted radios", text)
+        self.assertIn("    1  fits: a device logging off your AP, protected", text)
+        self.assertIn("not a known AP (a device, or a spoofed address)", text)
+        self.assertIn("trust it in Heimdallr Nodes > Access Points", text)
+        self.assertNotIn("ch 6", text)
+
+    def test_every_channel_and_safe_to_share(self):
+        rc, text = self.run_why()
+        self.assertIn("ch 6: 7 frames from 1 sender; 0 don't fit", text)
+        self.assertIn("ch 11:", text)
+        for mac in (AP, AP2, PRINTER, STRANGER, STA, STA2):
+            self.assertNotIn(mac, text)
+        self.assertNotIn("Office", text)
+        self.assertNotIn("DIRECT", text)
+
+    def test_all_fit(self):
+        lines = []
+        why.main(self.cfg, ch=6, date="2026-12-01", since="10:00", until="10:45", out=lines.append)
+        self.assertIn("Every frame fits", "\n".join(lines))
+
+    def test_nothing_and_bad_times(self):
+        lines = []
+        why.main(self.cfg, ch=1, date="2026-12-01", since="10:00", until="10:45", out=lines.append)
+        self.assertIn("No deauth/disassoc frames in that time.", lines)
+        lines = []
+        self.assertEqual(why.main(self.cfg, since="25:99", out=lines.append), 2)
+
+    def test_cli(self):
+        cfg_path = Path(self.tmp.name) / "heimdallr.json"
+        cfg_path.write_text(json.dumps({k: self.cfg[k] for k in ("frames_log", "aps_file", "trust_file",
+                                                                  "trusted_bssids")}))
+        self.assertEqual(service.main(["--config", str(cfg_path), "--why", "--ch", "11",
+                                       "--date", "2026-12-01", "--since", "10:00", "--until", "10:45"]), 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -229,26 +229,41 @@ class Rules:
     def _stale_fit(self, src: str, dst: str, bssid: str, reason: Optional[int], rec: dict) -> object:
         """How a unicast frame fits a trusted AP's stale-session deauth (see
         Window.add). False unless the stale check is on."""
+        return self.stale_check(src, dst, bssid, reason, rec)[0]
+
+    def stale_check(self, src: str, dst: str, bssid: str, reason: Optional[int],
+                    rec: dict) -> Tuple[object, str]:
+        """(how a frame fits a trusted AP's stale-session deauth, why), for the
+        rules and for ``--why``. The fit is False, "close", "near" or "any"
+        (see Window.add); the text says why in a few words."""
         if not self._stale:
-            return False
+            return False, "the stale-session check is off"
+        if dst == BROADCAST:
+            return False, "broadcast (never rated lower)"
         prot = bool(rec.get("prot")) and reason is None
         if src and src == bssid:
             own = self._own_signal(src, rec.get("rssi"))
             if own is None:
-                return False
+                return False, "not one of your trusted radios"
             if prot:
-                return "any"           # PMF-protected: devices drop it unless it's real
+                return "any", "fits: protected (PMF), signal not judged"
             if reason not in self._stale and reason not in self._stale_also:
-                return False
+                return False, "reason %s isn't a stale-session or handshake reason" % (
+                    "missing" if reason is None else reason)
             off, margin = own
             if off is None:
-                return False
+                return False, "no signal to compare with its beacons"
             if off <= margin:
-                return "close"
-            return "near" if off <= max(margin, float(self.cfg["ap_stale_max_db"])) else False
+                return "close", "fits: at its beacons' signal"
+            limit = max(margin, float(self.cfg["ap_stale_max_db"]))
+            if off <= limit:
+                return "near", "fits: a few dB off its beacons (allowed while half the burst is close)"
+            return False, "signal %g dB off its beacons (limit %g)" % (off, limit)
         if prot and bssid and dst == bssid and self._own_signal(bssid, None) is not None:
-            return "any"               # a device logging off your AP, protected
-        return False
+            return "any", "fits: a device logging off your AP, protected"
+        if bssid and dst == bssid:
+            return False, "sent by a device to the AP, not by the AP"
+        return False, "not sent as the AP itself"
 
     def _due(self, key: tuple, severity: str, now: float) -> bool:
         rank = SEV_RANK[severity]

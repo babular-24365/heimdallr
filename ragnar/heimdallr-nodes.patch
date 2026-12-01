@@ -121,7 +121,7 @@ index 9f8996a..50dce9a 100755
              return {**data, "note": "current state only; past scans are not recorded here"}
      except Exception:  # pragma: no cover - shaping is best-effort
 diff --git a/ai_service.py b/ai_service.py
-index 54018f2..78737be 100755
+index 54018f2..153c135 100755
 --- a/ai_service.py
 +++ b/ai_service.py
 @@ -1065,16 +1065,25 @@ If the environment is healthy, say so plainly. Keep it tight and practical."""
@@ -261,7 +261,7 @@ index 54018f2..78737be 100755
          user = f"""Review this WiFi Defense capture ({', '.join(present) or 'no modules'} present).
  
  Data (JSON):
-@@ -1185,9 +1263,236 @@ data is present.
+@@ -1185,9 +1263,237 @@ data is present.
  items. If the capture is too short/hopping to be sure, say so and name the one
  capture (fixed channel, longer dwell) that would confirm it.
  
@@ -323,7 +323,8 @@ index 54018f2..78737be 100755
 +            "words describe the session, not an unauthorized device. Never recommend "
 +            "disabling deauthentication: it isn't a setting, and the AP needs it. "
 +            "You never have the AP's own log: never say what it shows or doesn't "
-+            "show. "
++            "show. Heimdallr adds its own 'Check' section after your answer: don't "
++            "write one. "
 +            "A 'Signal check' fact is the strongest evidence of who "
 +            "really sent the frames: follow it. Without PMF a forger can use the "
 +            "AP's address, so when no fact settles it, say the verdict is open and "
@@ -898,10 +899,10 @@ index 0000000..993ec7c
 +    return mark_neighbour_twins(result)
 diff --git a/heimdallr_view.py b/heimdallr_view.py
 new file mode 100644
-index 0000000..2f98e65
+index 0000000..9c414ef
 --- /dev/null
 +++ b/heimdallr_view.py
-@@ -0,0 +1,1503 @@
+@@ -0,0 +1,1564 @@
 +#!/usr/bin/env python3
 +"""heimdallr_view.py — read-only view of Heimdallr sensor nodes for the Mesh tab.
 +
@@ -930,7 +931,7 @@ index 0000000..2f98e65
 +import time
 +
 +# Version of this Heimdallr patch to Ragnar (heimdallr_bridge --report reads it).
-+VERSION = '0.13.3'
++VERSION = '0.14.0'
 +
 +STATUS_PATH = '/var/lib/heimdallr/status.json'
 +APS_PATH = '/var/lib/heimdallr/aps.json'
@@ -1666,16 +1667,77 @@ index 0000000..2f98e65
 +            'firmware_note': card['firmware_note']}
 +
 +
++# The check only the owner can do, per detector: added under the Explain
++# answer as fixed text, because small models turned "if the log doesn't show
++# it" into claims about logs they had never seen.
++EXPLAIN_CHECKS = {
++    'deauth_ap_stale':
++        "Heimdallr can't see your AP's own log. Look in it for disconnects around this time. "
++        "If they're there, your AP sent these frames: normal. If they aren't, the frames were "
++        "spoofed: treat it as an attack.",
++    'deauth_flood':
++        "Without PMF anyone can forge deauths, so Heimdallr can't prove who sent them. Look in "
++        "your AP's own log for disconnects around this time. If they're there and the sender is "
++        "your AP, the AP sent them. If they aren't, or the sender isn't yours, treat it as an "
++        "attack. Requiring PMF on your networks stops forged deauths.",
++    'deauth_broadcast':
++        "A few broadcast deauths from your own AP usually mean it restarted or changed a setting: "
++        "look in its log or controller for that around this time. If it shows nothing, or the "
++        "sender isn't your AP, treat it as an attack.",
++    'deauth_ap_handshake':
++        "Check the affected device first: a changed Wi-Fi password, or a security setting it "
++        "doesn't support (WPA3, PMF), is the usual cause. If the device is fine and this keeps "
++        "happening, look in the AP's log; if it shows nothing, treat the frames as spoofed.",
++    'evil_twin':
++        "Compare this radio's address with the list in your AP's controller or admin page. "
++        "Listed: it's yours, so click Trust on it in Heimdallr Nodes > Access Points. Not listed "
++        "and you can't account for it: treat it as an impersonator. Its signal shows roughly how "
++        "close it is.",
++    'own_ap_downgrade':
++        "Find out whether anyone changed this AP's settings, or whether it restarted, around this "
++        "time: its log or controller shows both. A printer's Wi-Fi Direct turns WPS on while "
++        "someone connects. If nobody did and it stays this way, treat it as tampering or an "
++        "impersonator, and change the AP's admin password.",
++    'own_ap_clone':
++        "Two transmitters are using your AP's address. Look in the AP's log or controller for a "
++        "restart around this time: APs briefly advertise other settings while booting. If it "
++        "didn't restart, something nearby is copying your AP: treat it as an attack.",
++    'csa_spoof':
++        "Look in your AP's log or controller: if it didn't change channel at this time, the "
++        "announcement was forged to push devices off it. Treat it as an attack.",
++    'karma_ap':
++        "An AP that answers for many network names lures devices into joining it. Don't connect "
++        "to it. If you can't account for it, treat it as an attack and find it by its signal.",
++    'beacon_flood':
++        "A burst of new networks with random addresses is what flooding tools make. If nothing "
++        "new nearby explains it, treat it as an attack.",
++    'join_flood':
++        "Many join requests from random addresses within seconds is what flooding tools make. If "
++        "your devices had trouble connecting at this time, treat it as an attack.",
++}
++
++
 +def explain_footer(context):
 +    """Fixed text Ragnar adds under an Explain answer, written here rather than
-+    left to the model: the check only the owner can do."""
-+    det = ((context or {}).get('subject') or {}).get('detector')
-+    if det == 'deauth_ap_stale':
-+        return ("\n\n**Check (added by Heimdallr, not the AI)** — Heimdallr can't see your "
-+                "AP's own log. Look in it for disconnects around this time. If they're there, "
-+                "your AP sent these frames: normal. If they aren't, the frames were spoofed: "
-+                "treat it as an attack.")
-+    return ''
++    left to the model: the check only the owner can do. For a deauth flood it
++    also gives the --why command for that channel and time."""
++    subject = (context or {}).get('subject') or {}
++    check = EXPLAIN_CHECKS.get(subject.get('detector'))
++    if not check:
++        return ''
++    text = "\n\n**Check (added by Heimdallr, not the AI)** — " + check
++    if subject.get('detector') == 'deauth_flood' and isinstance(subject.get('ch'), int):
++        try:
++            t = time.strptime(subject.get('time') or '', '%Y-%m-%d %H:%M:%S')
++            at = time.mktime(t)
++            text += (" To see which frames made it HIGH, run on the Pi: `cd /opt/heimdallr/bridge && "
++                     "sudo python3 -m heimdallr_bridge --why --ch %d --date %s --since %s --until %s`" % (
++                         subject['ch'], time.strftime('%Y-%m-%d', t),
++                         time.strftime('%H:%M', time.localtime(at - 120)),
++                         time.strftime('%H:%M', time.localtime(at + 60))))
++        except (TypeError, ValueError, OverflowError):
++            pass
++    return text
 +
 +
 +def ai_context(kind, ts=None, detector=None, mac=None, now=None):
@@ -2452,7 +2514,7 @@ index 7b1553c..9c83376 100755
  
  # Directories globbed for `*.jsonl`; the basename becomes the source name. This is
 diff --git a/web/index_modern.html b/web/index_modern.html
-index dd7ea11..b8ee908 100644
+index dd7ea11..4a61004 100644
 --- a/web/index_modern.html
 +++ b/web/index_modern.html
 @@ -4084,9 +4084,9 @@
@@ -2654,7 +2716,7 @@ index dd7ea11..b8ee908 100644
 +                    </div>
 +                </div>
 +            </div><!-- /mesh-view-heimdallr -->
-+            <script src="/web/scripts/heimdallr.js?v=0.13.3" defer></script>
++            <script src="/web/scripts/heimdallr.js?v=0.14.0" defer></script>
 +
              <!-- File Transfer view -->
              <div id="mesh-view-transfer" class="hidden">

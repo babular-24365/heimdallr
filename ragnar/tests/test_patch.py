@@ -295,8 +295,25 @@ class PatchTest(unittest.TestCase):
         foot = v.explain_footer({"subject": {"detector": "deauth_ap_stale"}})
         self.assertIn("added by Heimdallr, not the AI", foot)
         self.assertIn("If they aren't, the frames were spoofed: treat it as an attack", foot)
-        self.assertEqual(v.explain_footer({"subject": {"detector": "deauth_flood"}}), "")
+        self.assertEqual(v.explain_footer({"subject": {"detector": "own_ap_settings"}}), "")
         self.assertEqual(v.explain_footer(None), "")
+
+    def test_each_attack_detector_has_a_fixed_check(self):
+        for det in ("deauth_flood", "deauth_broadcast", "deauth_ap_handshake", "evil_twin",
+                    "own_ap_downgrade", "own_ap_clone", "csa_spoof", "karma_ap", "beacon_flood", "join_flood"):
+            with self.subTest(det):
+                foot = v.explain_footer({"subject": {"detector": det}})
+                self.assertTrue(foot.startswith("\n\n**Check (added by Heimdallr, not the AI)** — "))
+                # each says what it means when the owner can't account for it
+                self.assertTrue(any(w in foot for w in ("attack", "impersonator", "spoofed")), foot)
+        self.assertNotIn("--why", v.explain_footer({"subject": {"detector": "deauth_flood"}}))
+
+    def test_flood_check_gives_the_why_command(self):
+        foot = v.explain_footer({"subject": {"detector": "deauth_flood", "ch": 11, "time": "2026-12-01 10:16:30"}})
+        self.assertIn("`cd /opt/heimdallr/bridge && sudo python3 -m heimdallr_bridge --why --ch 11 "
+                      "--date 2026-12-01 --since 10:14 --until 10:17`", foot)
+        odd = v.explain_footer({"subject": {"detector": "deauth_flood", "ch": 11, "time": "bad"}})
+        self.assertNotIn("--why", odd)
 
 
     def test_broadcast_deauth_size_matters(self):

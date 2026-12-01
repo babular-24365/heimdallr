@@ -52,6 +52,15 @@ body:
     validations:
       required: true
 
+  - type: textarea
+    id: why
+    attributes:
+      label: Why it was HIGH (optional, for unexpected deauth alerts)
+      description: |
+        On the Pi, run this with the alert's channel and time, and paste the output (MACs are shortened, no network names):
+        `cd /opt/heimdallr/bridge && sudo python3 -m heimdallr_bridge --why --ch 11 --since 10:00 --until 10:45`
+      render: text
+
   - type: checkboxes
     id: privacy
     attributes:

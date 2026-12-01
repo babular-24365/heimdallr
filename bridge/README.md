@@ -74,9 +74,12 @@ python3 -m heimdallr_bridge --replay capture.log --stdout  # run a saved capture
 sudo python3 -m heimdallr_bridge --test-finding            # check findings reach Watchtower
 python3 -m heimdallr_bridge --report                       # setup report: versions, settings, counts
 sudo python3 -m heimdallr_bridge --report --with-log       # plus the bridge log, addresses and names masked
+sudo python3 -m heimdallr_bridge --why --ch 11 --since 10:00 --until 10:45   # why deauths there were HIGH
 ```
 
 `--report` prints a setup report for testers and bug reports: versions (bridge, firmware, Ragnar, OS), USB serial devices (vendor/product IDs and names, never serial numbers), settings, and counts of APs, devices, timeline events and findings. It contains no MAC address, network name, IP address or device name, so it's safe to share as it is. `--with-log` adds the last 50 lines of the bridge's journal with MACs, IPs and every network and device name Heimdallr or Ragnar knows replaced by `MAC-n`, `IP-n`, `NAME-n`; that part is best-effort, so read it before sharing.
+
+`--why` says why deauths counted as HIGH. It reads the frame log and checks every deauth/disassoc against the rule that rates your own APs' stale-session bursts `medium`, sender by sender: whether it's your radio, its reasons, its signal next to its beacons', and for each frame whether it fits or why not (not one of your trusted radios, a broadcast, another reason, a signal too far off). A flood is rated lower only when every frame in its 10 s window fits, so any frame that doesn't is enough to make it HIGH. `--ch` limits it to one channel; `--since` and `--until` take `HH:MM` (default: the last hour) and `--date` a `YYYY-MM-DD` day. It's read-only and safe to share as it is: MAC addresses are shortened to their last three bytes and no network names are printed. Explain on a deauth flood gives the command for that finding's channel and time.
 
 `--test-finding` appends one `medium` finding ("Heimdallr test finding: …") to the Watchtower log. Within Watchtower's poll interval (30 s by default) it should appear under **Network → Watchtower** and on the **Dashboard**. It's below Watchtower's default paging level (`high`), so it won't page. Clear it from Watchtower afterwards if you like.
 

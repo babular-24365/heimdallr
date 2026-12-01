@@ -9,6 +9,26 @@ Bridge versions before 0.5.0 are reconstructed from the history: the bridge
 itself reported `0.1.0` until 0.5.0, so a report saying `0.1.0` means "older
 than 0.5.0". Ragnar patches before 0.5.0 show as "applied (before 0.5.0)".
 
+## Bridge 0.13.0 and Ragnar patch 0.14.0 (2026-12-01)
+
+- **`--why`: why deauths counted as HIGH.** `sudo python3 -m heimdallr_bridge
+  --why --ch 11 --since 10:00 --until 10:45` (in `/opt/heimdallr/bridge`)
+  reads the frame log and checks every deauth against the rule that rates
+  your own APs' stale-session bursts `medium`, sender by sender: your radio
+  or not, reasons, signal next to its beacons', and why each frame did or
+  didn't fit. It found the untrusted printer and the crowd-shifted signals
+  behind the office's after-break HIGH flood in one run. Read-only and safe
+  to share: short MACs, no network names. The bug-report form asks for it
+  for unexpected deauth alerts.
+- **A fixed Check line under more Explain answers.** Like the stale-session
+  one, Heimdallr (not the AI) adds the check only the owner can do, for
+  deauth floods, broadcast deauths, handshake disconnects, evil twins,
+  downgrades, clones, fake channel switches, Karma APs and beacon and join
+  floods. Each says what to do if it can't be accounted for. On a deauth
+  flood it also gives the `--why` command for that finding's channel and
+  time. The model is told not to write a Check section of its own.
+- Update the bridge and the patch; no firmware update needed.
+
 ## Ragnar patch 0.13.3 (2026-12-01)
 
 - **The AP-log check is now fixed text, not the AI's.** With 0.13.2's "if
