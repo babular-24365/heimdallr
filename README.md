@@ -40,17 +40,54 @@ You need a Seeed XIAO ESP32-C5, a USB-C **data** cable and a Raspberry Pi runnin
 
 ### Updating Heimdallr
 
-[CHANGELOG.md](CHANGELOG.md) says which parts each release changes. Get it onto the Pi, then update only those:
+[CHANGELOG.md](CHANGELOG.md) says which parts each release changes. Run these on the Pi, in order, and skip the parts the release doesn't change.
+
+1. **Get the release and update the bridge.** Your settings, trust list and history are kept.
+   ```bash
+   cd ~/heimdallr && git pull
+   cd bridge && sudo bash install.sh
+   ```
+2. **Ragnar patch changed: swap it.** `~/heimdallr-nodes.patch` is the version applied now, and it's needed to undo it. Copy the new one in under a different name, then check that the old one undoes cleanly:
+   ```bash
+   cp ~/heimdallr/ragnar/heimdallr-nodes.patch ~/heimdallr-nodes-new.patch
+   cd /home/ragnar/Ragnar
+   git apply -R --check ~/heimdallr-nodes.patch      # prints nothing = OK to undo
+   ```
+   If that printed nothing, swap them:
+   ```bash
+   git apply -R ~/heimdallr-nodes.patch              # undo the old version
+   git apply --check ~/heimdallr-nodes-new.patch     # no error: lines
+   git apply ~/heimdallr-nodes-new.patch
+   mv ~/heimdallr-nodes-new.patch ~/heimdallr-nodes.patch
+   sudo systemctl restart ragnar
+   ```
+   If the check prints errors, stop. A failed `git apply` changes nothing. The file in your home folder probably doesn't match what's applied; see [ragnar/README.md](ragnar/README.md#upgrade-from-an-earlier-version-of-the-patch).
+3. **Check the versions:**
+   ```bash
+   cd ~/heimdallr/bridge && python3 -m heimdallr_bridge --report
+   ```
+4. **Firmware changed:** flash the XIAO again from a PC with the web flasher. Leave **Erase everything first** unticked so it keeps its settings.
+5. **Reload the web UI** with **Ctrl+F5**, so Ragnar's page picks up the new patch files.
+
+#### When updating the Ragnar service
+
+Ragnar's updater expects its own files unmodified, so take the patch off first, then put it back:
 
 ```bash
-cd ~/heimdallr && git pull
-cd bridge && sudo bash install.sh     # bridge: settings, trust and history are kept
+cd /home/ragnar/Ragnar
+git apply -R ~/heimdallr-nodes.patch            # 1. undo the patch
 ```
 
-- **Ragnar patch** changed: undo the old one, then apply the new one, as in [ragnar/README.md](ragnar/README.md#upgrade-from-an-earlier-version-of-the-patch).
-- **Firmware** changed: flash the XIAO again with the web flasher (leave **Erase everything first** unticked).
+2. In Ragnar's web UI, run the update and let the service restart.
 
-`python3 -m heimdallr_bridge --report` (in `~/heimdallr/bridge`) shows the versions running.
+```bash
+git log --oneline -1                            # 3. the Ragnar version you're now on
+git apply --check ~/heimdallr-nodes.patch       # 4. no error: lines
+git apply ~/heimdallr-nodes.patch
+sudo systemctl restart ragnar
+```
+
+If step 4 prints `error:` lines, the patch doesn't fit the new Ragnar yet. Leave it off: the bridge still sends findings to Watchtower. Check [the Ragnar compatibility run](ragnar/README.md#automatic-checks) or open an issue.
 
 If you have the AI integration set up in Ragnar, or plan to, read [Heimdallr - AI Insights Integration](#heimdallr---ai-insights-integration) first.
 
