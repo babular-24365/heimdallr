@@ -9,6 +9,16 @@ Bridge versions before 0.5.0 are reconstructed from the history: the bridge
 itself reported `0.1.0` until 0.5.0, so a report saying `0.1.0` means "older
 than 0.5.0". Ragnar patches before 0.5.0 show as "applied (before 0.5.0)".
 
+## Bridge 0.13.2 (2026-12-02)
+
+- **`--why` shows what the bridge decided at the time.** It used to check
+  old frames against each radio's beacon signal as it is now. After the
+  office XIAO was replugged that signal moved by up to 9 dB, and `--why`
+  called frames that had fit at 08:33 "too far off". Each deauth in the
+  frame log now carries the live verdict (`fit`, `why`, `base`), and
+  `--why` replays it. Frames logged before 0.13.2 are still checked against
+  today's signal, and `--why` says how many.
+
 ## Bridge 0.13.1 (2026-12-02)
 
 - **A neighbour's AP clearing its own stale sessions no longer makes your

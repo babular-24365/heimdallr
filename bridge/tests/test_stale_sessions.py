@@ -243,6 +243,35 @@ class ServiceWiringTest(unittest.TestCase):
         self.assertEqual(sev[AP], ("medium", "deauth_ap_stale"))
         self.assertEqual(sev[AP2], ("high", "deauth_flood"))
 
+    def test_frame_log_keeps_the_live_verdict(self):
+        cfg = service.load_config(None)
+        cfg["trusted_bssids"] = [AP]
+        logged = []
+
+        class Mem:
+            def __init__(self, keep=None):
+                self.keep = keep
+
+            def write(self, r):
+                if self.keep is not None:
+                    self.keep.append(r)
+
+            def close(self):
+                pass
+
+        b = service.Bridge(cfg, Mem(), Mem(logged), StatusFile(str(Path(self.tmp.name) / "s.json")),
+                           None, clock=lambda: 0.0, wall=lambda: 1795876659.0)
+        b.handle(dict({"t": "ap", "bssid": AP, "ssid": "Office", "hidden": False, "ch": 11,
+                       "sec": "wpa2", "pmf": 1, "why": "new"}, **BASE))
+        b.handle(dict(df(AP, STA), up_ms=1000))
+        b.handle(dict(df(AP, STA, rssi=-50), up_ms=1100))
+        b.handle(dict(df(STA, AP, bssid=AP, reason=8), up_ms=1200))
+        self.assertEqual([(e["fit"], e["base"]) for e in logged[:2]], [("close", -75), (False, -75)])
+        self.assertEqual(logged[0]["why"], "fits: at its beacons' signal")
+        self.assertIn("25 dB off its beacons", logged[1]["why"])
+        self.assertEqual((logged[2]["fit"], logged[2]["why"]), (False, "sent by a device to the AP, not by the AP"))
+        self.assertNotIn("base", logged[2])
+
 
 
 

@@ -146,6 +146,25 @@ class Bridge:
             return None
         return signal_offset(rssi, self.aps.get(mac))
 
+    def _verdict(self, rec: dict) -> dict:
+        """How the stale-session rule judged a deauth live, for the frame log:
+        ``fit`` (False, "close", "near", "any", "bleed", "n:...") and ``why``,
+        plus ``base``, the sender's beacon signal it was compared with. --why
+        replays these instead of judging old frames against today's signal."""
+        src = (rec.get("src") or "").lower()
+        reason = rec.get("reason") if isinstance(rec.get("reason"), int) else None
+        try:
+            fit, why = self.rules.stale_check(src, (rec.get("dst") or "").lower(),
+                                              (rec.get("bssid") or "").lower(), reason, rec)
+        except Exception:
+            return {}
+        out = {"fit": fit, "why": why}
+        ap = self.aps.get(src) or {}
+        base = ap.get("rssi_avg") if isinstance(ap.get("rssi_n"), int) and ap["rssi_n"] >= 5 else ap.get("rssi")
+        if isinstance(base, (int, float)):
+            out["base"] = base
+        return out
+
     def _ap_info(self, mac: str) -> Optional[dict]:
         """For the rules: the sensor's record for an AP radio, for neighbours'
         APs and channel bleed (see OwnNetworks.known_ap)."""
@@ -416,6 +435,7 @@ class Bridge:
             entry["ts"] = round(ts if ts is not None else wall, 3)
             entry["rx_ts"] = round(wall, 3)
             entry["node"] = self.rules.node
+            entry.update(self._verdict(rec))
             if self.directory is not None:
                 entry = self.directory.annotate(entry)
             self.frames.write(entry)

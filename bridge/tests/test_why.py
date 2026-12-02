@@ -94,6 +94,26 @@ class WhyTest(unittest.TestCase):
         self.assertIn("    9  not one of your trusted radios", text)          # the twin is never a neighbour
         self.assertIn("    2  heard from its own channel (ch 6), judged there", text)
 
+    def test_replays_the_live_verdict(self):
+        # Logged by bridge 0.13.2+ while the AP's beacons were at -75; the
+        # sensor has moved since and now hears them at -45.
+        t = dt.datetime.combine(self.day, dt.time(10, 30)).timestamp()
+        Path(self.cfg["frames_log"] + ".1").unlink()
+        with open(self.cfg["frames_log"], "w", encoding="utf-8") as fh:
+            for rssi in (-75, -76):
+                rec = df(AP, STA, t, count=20, rssi=rssi)
+                rec.update({"fit": "close", "why": "fits: at its beacons' signal", "base": -75})
+                fh.write(json.dumps(rec) + "\n")
+            fh.write(json.dumps(df(AP, STA2, t + 1, count=3, rssi=-75)) + "\n")   # logged before 0.13.2
+        aps = json.loads(Path(self.cfg["aps_file"]).read_text())
+        aps[AP]["rssi_avg"] = aps[AP]["rssi"] = -45
+        Path(self.cfg["aps_file"]).write_text(json.dumps(aps))
+        rc, text = self.run_why(ch=11)
+        self.assertIn("   40  fits: at its beacons' signal", text)
+        self.assertIn("its beacons then -75 dBm (3 older frames checked against today's)", text)
+        self.assertIn("    3  signal too far off its beacons", text)
+        self.assertIn("3 frames logged before bridge 0.13.2 were checked against", text)
+
     def test_every_channel_and_safe_to_share(self):
         rc, text = self.run_why()
         self.assertIn("ch 6: 7 frames from 1 sender; 0 don't fit", text)

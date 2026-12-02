@@ -6,6 +6,11 @@ bridge uses to rate your own APs' stale-session bursts ``medium``
 frame in its 10 s window fits, so any frame listed under "doesn't fit" is
 enough to make a flood around it HIGH.
 
+Since bridge 0.13.2 each frame in the log carries the verdict the bridge
+reached live (``fit``, ``why``, ``base``), so older frames are shown as judged
+then, not against today's beacon signal (the sensor may have moved since).
+Frames logged before that are checked against today's signal, and say so.
+
 Read-only, and safe to share as it is: MAC addresses are shortened to their
 last three bytes and no network names are printed.
 
@@ -84,9 +89,17 @@ def explain(cfg: dict, frames: Iterable[dict], aps: ApBook, own: OwnNetworks, ou
         except (TypeError, ValueError):
             n = 1
         reason = rec.get("reason") if isinstance(rec.get("reason"), int) else None
-        fit, why = rules.stale_check(src, dst, bssid, reason, rec)
+        if "fit" in rec and isinstance(rec.get("why"), str):
+            fit, why, live = rec["fit"], rec["why"], True       # as the bridge judged it then
+        else:
+            fit, why = rules.stale_check(src, dst, bssid, reason, rec)
+            live = False
         s = chans[rec.get("ch")].setdefault(src, {"n": 0, "reasons": Counter(), "why": Counter(),
-                                                 "rssi": [], "bad": 0, "eg": {}})
+                                                 "rssi": [], "bad": 0, "eg": {}, "base": [], "now": 0})
+        if not live:
+            s["now"] += n
+        elif isinstance(rec.get("base"), (int, float)):
+            s["base"].append(rec["base"])
         s["n"] += n
         s["reasons"]["hidden" if reason is None else str(reason)] += n
         if isinstance(rec.get("rssi"), int):
@@ -99,6 +112,7 @@ def explain(cfg: dict, frames: Iterable[dict], aps: ApBook, own: OwnNetworks, ou
             s["bad"] += n
 
     bad_total = 0
+    older = sum(s["now"] for senders in chans.values() for s in senders.values())
     if not chans:
         out("No deauth/disassoc frames in that time.")
         return 0
@@ -120,7 +134,12 @@ def explain(cfg: dict, frames: Iterable[dict], aps: ApBook, own: OwnNetworks, ou
             out("  %s  %s  %d frame%s  reasons: %s" % (short(src), who, s["n"], "" if s["n"] == 1 else "s", reasons))
             if s["rssi"]:
                 base = ""
-                if ap and isinstance(ap.get("rssi_n"), int) and ap["rssi_n"] >= 5:
+                if s["base"]:
+                    lo, hi = min(s["base"]), max(s["base"])
+                    base = "; its beacons then %s dBm" % (("%g" % lo) if lo == hi else "%g..%g" % (lo, hi))
+                    if s["now"]:
+                        base += " (%d older frame%s checked against today's)" % (s["now"], "" if s["now"] == 1 else "s")
+                elif ap and isinstance(ap.get("rssi_n"), int) and ap["rssi_n"] >= 5:
                     base = "; its beacons %s dBm +-%s (from %d)" % (ap.get("rssi_avg"), ap.get("rssi_dev"), ap["rssi_n"])
                 elif ap and ap.get("rssi") is not None:
                     base = "; its last beacon %s dBm" % ap.get("rssi")
@@ -130,6 +149,11 @@ def explain(cfg: dict, frames: Iterable[dict], aps: ApBook, own: OwnNetworks, ou
                 if why in s["eg"]:
                     out("           %s" % s["eg"][why])
     out("")
+    if older:
+        out("%d frame%s logged before bridge 0.13.2 %s checked against each radio's beacon signal as it is" % (
+            older, "" if older == 1 else "s", "was" if older == 1 else "were"))
+        out("now: if the sensor moved or restarted since, they may not match what the bridge decided then.")
+        out("")
     if bad_total:
         out("A flood is rated lower only when every frame in its 10 s window fits, and at least half are at")
         out("the AP's own signal. Each frame that doesn't fit makes a flood around it HIGH. If a sender above is")
