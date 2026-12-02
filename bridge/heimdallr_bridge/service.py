@@ -117,7 +117,7 @@ class Bridge:
         lookup = (lambda mac: directory.lookup(mac).to_dict()) if directory else None
         self._lookup = lookup
         self.rules = Rules(cfg["alerts"], lookup=lookup, clock=clock, wall=wall,
-                           own_ap=self._own_ap_signal)
+                           own_ap=self._own_ap_signal, ap_info=self._ap_info)
         self._boot_wall: Optional[float] = None   # wall time when the node booted
         self.own = own if own is not None else OwnNetworks(None, clock=wall)
         self.own.configure(cfg.get("own_ssids"), cfg.get("trusted_bssids"), self.aps.all(),
@@ -146,6 +146,11 @@ class Bridge:
             return None
         return signal_offset(rssi, self.aps.get(mac))
 
+    def _ap_info(self, mac: str) -> Optional[dict]:
+        """For the rules: the sensor's record for an AP radio, for neighbours'
+        APs and channel bleed (see OwnNetworks.known_ap)."""
+        return self.own.known_ap(mac, self.aps.get(mac))
+
     # -- config ------------------------------------------------------------------
 
     def apply_config(self, cfg: dict) -> None:
@@ -155,7 +160,7 @@ class Bridge:
         node = self.rules.node
         lookup = self.rules.lookup
         self.rules = Rules(cfg["alerts"], lookup=lookup, clock=self.rules._clock, wall=self._wall,
-                           own_ap=self._own_ap_signal)
+                           own_ap=self._own_ap_signal, ap_info=self._ap_info)
         self.rules.node = node
         if self.directory is not None:
             self.directory.set_known(cfg.get("known"))

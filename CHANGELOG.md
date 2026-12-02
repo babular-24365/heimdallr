@@ -9,6 +9,26 @@ Bridge versions before 0.5.0 are reconstructed from the history: the bridge
 itself reported `0.1.0` until 0.5.0, so a report saying `0.1.0` means "older
 than 0.5.0". Ragnar patches before 0.5.0 show as "applied (before 0.5.0)".
 
+## Bridge 0.13.1 (2026-12-02)
+
+- **A neighbour's AP clearing its own stale sessions no longer makes your
+  APs' burst HIGH.** In the office's morning arrival, 46 frames from a
+  neighbour's printer (Wi-Fi Direct, barely in range) turned 613 fitting
+  frames from the owner's six radios into a HIGH flood. Frames sent as an AP
+  the sensor hears beaconing but that isn't yours are now checked by the same
+  test against that AP's own beacons. A deauth under a neighbour's address
+  can only disconnect the neighbour's devices, so with your APs' burst it
+  stays `medium`, and on its own it's `low` (`deauth_neighbour_stale`).
+  Radios broadcasting one of your networks without being trusted are never
+  treated as neighbours. A neighbour's frame that doesn't fit is still HIGH.
+- **Channel bleed is judged on the AP's own channel.** In the morning break,
+  one frame from the owner's channel-6 AP, heard on channel 11 30 dB below
+  its beacons, made a HIGH flood out of 508 fitting frames. A 2.4 GHz frame
+  from a known AP heard on another channel and weaker than its beacons is
+  now left out of that channel's rating; `--why` says "heard from its own
+  channel (ch 6), judged there".
+- New setting `neighbour_stale_severity` (default `low`).
+
 ## Bridge 0.13.0 and Ragnar patch 0.14.0 (2026-12-01)
 
 - **`--why`: why deauths counted as HIGH.** `sudo python3 -m heimdallr_bridge

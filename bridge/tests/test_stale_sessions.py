@@ -244,5 +244,129 @@ class ServiceWiringTest(unittest.TestCase):
         self.assertEqual(sev[AP2], ("high", "deauth_flood"))
 
 
+
+
+NEIGHBOUR = "02:ee:00:00:00:01"
+NEIGHBOUR2 = "02:ee:00:00:00:02"
+FAR = {"rssi": -91, "ch": 11, "ssid": "NextDoor"}          # heard faintly, no baseline yet
+
+
+class NeighbourAndBleedTest(unittest.TestCase):
+    """Office test 2026-12-02: a neighbour's printer clearing its own stale
+    sessions at -91 dBm, and one frame of a ch-6 AP heard on ch 11, made the
+    morning bursts HIGH."""
+
+    def setUp(self):
+        self.clock = Clock()
+        self.trusted = {AP, AP2, AP3}
+        self.aps = {AP: dict(BASE, ch=11), AP2: dict(BASE, ch=11), AP3: dict(BASE, ch=6),
+                    NEIGHBOUR: dict(FAR), NEIGHBOUR2: dict(FAR, rssi=-70)}
+
+    def own_ap(self, mac, rssi):
+        return signal_offset(rssi, self.aps.get(mac)) if mac in self.trusted else None
+
+    def rules(self, **cfg):
+        return Rules(cfg, node="t", clock=self.clock, wall=lambda: 1795876659.0,
+                     own_ap=self.own_ap, ap_info=self.aps.get)
+
+    def chan(self, out):
+        return [(x["severity"], x["detector"]) for x in out if x["src"] == "multiple"]
+
+    def test_your_burst_with_a_neighbour_clearing_its_own_stays_medium(self):
+        r = self.rules(flood_frames=1000, channel_flood_frames=40)
+        out = r.process(df(AP, STA, count=20))
+        out += r.process(df(NEIGHBOUR, STA2, count=12, reason=7, rssi=-90))
+        out += r.process(df(AP2, STA, count=20))
+        self.assertEqual(self.chan(out), [("medium", "deauth_ap_stale")])
+        last = [x for x in out if x["src"] == "multiple"][-1]
+        self.assertIn("2 of your AP radios on ch 11", last["summary"])
+        self.assertIn("(12 of them from neighbours' APs doing the same)", last["summary"])
+        self.assertEqual(last["neighbour_frames"], 12)
+
+    def test_a_neighbour_on_its_own_is_low(self):
+        f = self.rules().process(df(NEIGHBOUR, STA, count=30, reason=7, rssi=-90))
+        self.assertEqual((f[0]["severity"], f[0]["detector"]), ("low", "deauth_neighbour_stale"))
+        self.assertIn("A neighbour's AP", f[0]["summary"])
+        self.assertIn("can only disconnect its own devices, not yours", f[0]["summary"])
+        self.assertIn("if one of your devices was disconnected, treat it as an attack", f[0]["summary"])
+        r = self.rules(flood_frames=1000, channel_flood_frames=40, channel_flood_senders=2)
+        out = r.process(df(NEIGHBOUR, STA, count=20, reason=7, rssi=-90))
+        out += r.process(df(NEIGHBOUR2, STA2, count=20, reason=6, rssi=-70))
+        self.assertEqual(self.chan(out), [("low", "deauth_neighbour_stale")])
+        self.assertIn("2 neighbours' AP radios on ch 11 (not yours)", out[-1]["summary"])
+
+    def test_a_neighbour_that_doesnt_fit_is_still_high(self):
+        cases = {
+            "off its beacons": df(NEIGHBOUR, STA, count=30, reason=7, rssi=-60),
+            "other reason": df(NEIGHBOUR, STA, count=30, reason=3, rssi=-90),
+            "not sent as the AP": df(NEIGHBOUR, STA, bssid=AP, count=30, reason=7, rssi=-90),
+            "never heard beaconing": df("02:cc:00:00:00:09", STA, count=30, reason=7, rssi=-90),
+        }
+        for name, rec in cases.items():
+            with self.subTest(name):
+                f = self.rules().process(rec)
+                self.assertEqual((f[0]["severity"], f[0]["detector"]), ("high", "deauth_flood"))
+
+    def test_a_neighbour_off_signal_makes_your_burst_high(self):
+        r = self.rules(flood_frames=1000, channel_flood_frames=40)
+        out = r.process(df(AP, STA, count=20))
+        out += r.process(df(NEIGHBOUR, STA2, count=2, reason=7, rssi=-60))
+        out += r.process(df(AP2, STA, count=20))
+        self.assertEqual(self.chan(out), [("high", "deauth_flood")])
+
+    def test_without_the_lookup_a_neighbour_is_high(self):
+        r = Rules({}, node="t", clock=self.clock, wall=lambda: 0.0, own_ap=self.own_ap)
+        self.assertEqual(r.process(df(NEIGHBOUR, STA, count=30, reason=7, rssi=-90))[0]["severity"], "high")
+
+    def test_neighbour_severity_is_configurable(self):
+        f = self.rules(neighbour_stale_severity="medium").process(df(NEIGHBOUR, STA, count=30, reason=7, rssi=-90))
+        self.assertEqual(f[0]["severity"], "medium")
+        f = self.rules(ap_stale_reasons=[]).process(df(NEIGHBOUR, STA, count=30, reason=7, rssi=-90))
+        self.assertEqual(f[0]["severity"], "high")
+        with self.assertRaises(ValueError):
+            self.rules(neighbour_stale_severity="meh")
+
+    def test_bleed_from_a_nearby_channel_doesnt_count(self):
+        # AP3 beacons on ch 6 at -75; one of its frames heard on ch 11 at -105.
+        r = self.rules(flood_frames=1000, channel_flood_frames=40)
+        out = r.process(df(AP, STA, count=20))
+        out += r.process(df(AP3, STA2, count=1, reason=7, rssi=-105))
+        out += r.process(df(AP2, STA, count=20))
+        self.assertEqual(self.chan(out), [("medium", "deauth_ap_stale")])
+        self.assertIn("2 of your AP radios on ch 11", out[-1]["summary"])
+        self.assertEqual(r.stale_check(AP3, STA2, AP3, 7, df(AP3, STA2, reason=7, rssi=-105)),
+                         ("bleed", "heard from its own channel (ch 6), judged there"))
+
+    def test_what_isnt_bleed(self):
+        r = self.rules()
+        for name, rec in {
+            "stronger than its beacons": df(AP3, STA, reason=7, rssi=-50),
+            "same channel": df(AP, STA, reason=7, rssi=-105),
+            "too many channels away": df(AP3, STA, reason=7, rssi=-105, ch=13),
+            "5 GHz": df(AP3, STA, reason=7, rssi=-105, ch=40),
+        }.items():
+            with self.subTest(name):
+                fit, why = r.stale_check(rec["src"], rec["dst"], rec["bssid"], 7, rec)
+                self.assertFalse(fit, why)
+
+    def test_only_bleed_is_not_rated_lower(self):
+        f = self.rules().process(df(AP3, STA, count=30, reason=7, rssi=-105))
+        self.assertEqual(f[0]["severity"], "high")
+
+
+class KnownApTest(unittest.TestCase):
+    def test_an_evil_twin_candidate_is_never_a_neighbour(self):
+        from heimdallr_bridge.ownnet import OwnNetworks
+        own = OwnNetworks(None, clock=lambda: 0.0)
+        aps = {AP: {"ssid": "Office"}, NEIGHBOUR: {"ssid": "NextDoor"}}
+        own.configure(["Office"], [], aps, [NEIGHBOUR2])
+        twin = "02:cc:00:00:00:09"
+        self.assertEqual(own.known_ap(AP, aps[AP]), aps[AP])                   # learned: trusted
+        self.assertEqual(own.known_ap(NEIGHBOUR, aps[NEIGHBOUR]), aps[NEIGHBOUR])
+        self.assertIsNone(own.known_ap(twin, {"ssid": "Office"}))              # your network, not trusted
+        self.assertIsNone(own.known_ap(NEIGHBOUR2, {"ssid": "NextDoor"}))      # marked as not yours
+        self.assertIsNone(own.known_ap(NEIGHBOUR, None))
+
+
 if __name__ == "__main__":
     unittest.main()

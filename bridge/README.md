@@ -116,6 +116,10 @@ and the burst as a whole is at the AP's signal: at least half its frames within 
 
 The summary ends "if the AP's own log doesn't show it, treat it as spoofed". One frame that doesn't fit (another sender, another reason, a broadcast, a signal further off) puts it back to a `high` `deauth_flood`. A channel-wide flood made only of your APs' stale-session deauths is `medium` the same way. Set `ap_stale_reasons` to `[]` to turn it off, or change `ap_stale_severity`.
 
+**A neighbour's AP doing the same doesn't make it `high`.** Frames sent as an AP that isn't yours, but that the sensor hears beaconing, are judged by the same test against that AP's own beacons. A deauth under a neighbour's address can only disconnect the neighbour's own devices: yours ignore deauths from an AP they aren't joined to. So a burst of your APs' frames with a fitting neighbour stays `medium` (the summary counts the neighbours' frames), and a neighbour's burst on its own is `low` `deauth_neighbour_stale` (`neighbour_stale_severity`). A radio broadcasting one of your networks without being trusted, or one you marked as not yours, is never judged as a neighbour. A neighbour's frame that doesn't fit is still `high`.
+
+**Bleed from a nearby channel doesn't count either.** On 2.4 GHz a strong AP is also heard, much weaker, while the sensor is tuned up to 5 channels away (6 and 11 overlap at their edges). A frame from a known AP that is further off its beacons than `ap_stale_max_db`, weaker than them, and heard on a 2.4 GHz channel other than the one the AP beacons on, is judged on its own channel and left out here. A forged copy on the wrong channel couldn't reach the AP's clients anyway. A burst of nothing but bleed isn't rated lower.
+
 A standing alert repeats at most every `realert_s`; a jump in severity goes out at once. Thresholds count frames in a sliding `window_s`, timed by the sensor's own clock, so frames that sat in a buffer still land in the right window.
 
 Example findings (made-up addresses):

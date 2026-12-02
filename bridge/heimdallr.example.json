@@ -18,6 +18,7 @@
     "ap_stale_reasons": [2, 6, 7],
     "ap_stale_max_db": 10,
     "ap_stale_severity": "medium",
+    "neighbour_stale_severity": "low",
     "troubleshoot_severity": "info",
     "watch_severity": "low",
     "watch": [],

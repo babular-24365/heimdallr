@@ -139,6 +139,19 @@ Direct, a new access point: trust it in Access Points), or a sender you can't
 account for, which is what an attack looks like. The output is safe to paste
 into a GitHub issue.
 
+Two things that look odd in it are normal (bridge 0.13.1):
+
+- **A neighbour's access point clearing its own stale sessions.** Its frames
+  are checked the same way against its own beacons ("fits (a neighbour's
+  AP)"), and they don't make your burst HIGH: a deauth under a neighbour's
+  address can only disconnect the neighbour's devices. A neighbour's burst on
+  its own is `low`. Only take a network off **Your networks** if it really
+  isn't yours: a radio broadcasting one of your networks is never treated as
+  a harmless neighbour.
+- **"heard from its own channel".** A strong 2.4 GHz access point is also
+  heard, much weaker, a few channels away. That copy is judged on the access
+  point's own channel instead.
+
 Every Explain answer for these findings ends with a **Check** line written by
 Heimdallr, not the AI: the one check only you can do, such as looking in the
 access point's own log.

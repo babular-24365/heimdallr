@@ -55,6 +55,12 @@ DEFAULTS = {
     "ap_stale_reasons": [2, 6, 7],
     "ap_stale_max_db": 10,
     "ap_stale_severity": "medium",
+    # A NEIGHBOUR's AP (one the sensor hears beaconing that isn't yours) doing
+    # the same, by the same test against its own beacons. A deauth under its
+    # address can only disconnect its own devices: yours ignore deauths from an
+    # AP they aren't joined to. Such frames don't make your APs' burst HIGH, and
+    # a burst of only those is this severity. Off with ap_stale_reasons: [].
+    "neighbour_stale_severity": "low",
     "troubleshoot_severity": "info",
     "watch_severity": "low",
     "watch": [],
@@ -66,6 +72,37 @@ Lookup = Callable[[str], Optional[dict]]
 # radios, else how its signal compares with its own beacons: the frame's
 # offset in dB and the "close" margin (offset None when either is unknown).
 OwnApCheck = Callable[[str, Optional[int]], Optional[Tuple[Optional[float], float]]]
+# MAC -> the sensor's record for any AP radio it has heard beaconing (channel
+# and signal baseline), or None. Used for neighbours' APs and channel bleed.
+ApInfo = Callable[[str], Optional[dict]]
+
+# Bleed: on 2.4 GHz a strong AP is also heard, much weaker, while the sensor is
+# tuned a few channels away (6 and 11 overlap at their edges).
+BLEED_MAX_CHANNELS = 5
+
+
+def bled(rec: dict, ap: Optional[dict]) -> Optional[int]:
+    """The AP's own channel when ``rec`` (heard while tuned to rec["ch"]) is
+    plausibly that AP's frame bleeding over from a nearby 2.4 GHz channel:
+    a different channel, at most BLEED_MAX_CHANNELS away, and weaker than its
+    beacons. Else None."""
+    if not isinstance(ap, dict):
+        return None
+    ch, home, rssi = rec.get("ch"), ap.get("ch"), rec.get("rssi")
+    if not all(isinstance(x, int) for x in (ch, home, rssi)):
+        return None
+    if not (1 <= ch <= 14 and 1 <= home <= 14 and 0 < abs(ch - home) <= BLEED_MAX_CHANNELS):
+        return None
+    n, base = ap.get("rssi_n"), ap.get("rssi_avg")
+    if not (isinstance(n, int) and n >= 5 and isinstance(base, (int, float))):
+        base = ap.get("rssi")
+    return home if isinstance(base, (int, float)) and rssi < base else None
+
+
+def fit_kind(fit: object) -> str:
+    """'close', 'near', 'any' or 'bleed' for a Window fit ('' when it doesn't
+    fit); a neighbour's AP's fits are the same with an 'n:' prefix."""
+    return fit.split(":")[-1] if isinstance(fit, str) else ""
 
 
 def signal_offset(rssi: Optional[int], ap: Optional[dict]) -> Tuple[Optional[float], float]:
@@ -112,21 +149,40 @@ class Window:
 
     def add(self, now: float, count: int, reason: Optional[int], target: str, sender: str,
             stale: object = False) -> None:
-        """``stale``: how the frame fits a trusted AP's stale-session deauth:
-        False (it doesn't), "close" (at its beacons' signal), "near" (a few dB
-        further off) or "any" (protected; its signal isn't judged)."""
+        """``stale``: how the frame fits an AP's stale-session deauth: False
+        (it doesn't), "close" (at its beacons' signal), "near" (a few dB
+        further off), "any" (protected; its signal isn't judged), each with an
+        "n:" prefix for a neighbour's AP, or "bleed" (an AP's frame heard from
+        a nearby channel: judged on its own channel, neutral here)."""
         self.items.append((now, count, reason, target, sender, stale))
         self.prune(now)
 
+    def _judged(self) -> list:
+        return [i for i in self.items if i[5] != "bleed"]
+
     def all_stale(self) -> bool:
-        """Every frame in the window fits a trusted AP's stale-session deauth,
-        and the burst as a whole is at the beacons' signal: at least as many
-        frames "close" as "near" (the median frame within the close margin)."""
-        if not self.items or not all(i[5] for i in self.items):
+        """Every frame in the window fits an AP's stale-session deauth (bleed
+        aside, with at least one that isn't bleed), and the burst as a whole is
+        at the beacons' signal: at least as many frames "close" as "near" (the
+        median frame within the close margin)."""
+        items = self._judged()
+        if not items or not all(i[5] for i in items):
             return False
-        close = sum(i[1] for i in self.items if i[5] == "close")
-        near = sum(i[1] for i in self.items if i[5] == "near")
+        close = sum(i[1] for i in items if fit_kind(i[5]) == "close")
+        near = sum(i[1] for i in items if fit_kind(i[5]) == "near")
         return close >= near
+
+    def neighbours_only(self) -> bool:
+        """Every judged frame is from a neighbour's AP."""
+        items = self._judged()
+        return bool(items) and all(isinstance(i[5], str) and i[5].startswith("n:") for i in items)
+
+    def neighbour_frames(self) -> int:
+        return sum(i[1] for i in self._judged() if isinstance(i[5], str) and i[5].startswith("n:"))
+
+    def own_senders(self) -> List[str]:
+        """Senders with judged frames that aren't a neighbour's."""
+        return sorted({i[4] for i in self._judged() if not (isinstance(i[5], str) and i[5].startswith("n:"))})
 
     def prune(self, now: float) -> None:
         while self.items and now - self.items[0][0] > self.span:
@@ -152,7 +208,8 @@ class Window:
 class Rules:
     def __init__(self, config: Optional[dict] = None, lookup: Optional[Lookup] = None,
                  node: str = "heimdallr", clock: Callable[[], float] = time.monotonic,
-                 wall: Callable[[], float] = time.time, own_ap: Optional[OwnApCheck] = None) -> None:
+                 wall: Callable[[], float] = time.time, own_ap: Optional[OwnApCheck] = None,
+                 ap_info: Optional[ApInfo] = None) -> None:
         self.cfg = dict(DEFAULTS)
         self.cfg.update({k: v for k, v in (config or {}).items() if k in DEFAULTS})
         if self.cfg["profile"] not in PROFILES:
@@ -161,7 +218,9 @@ class Rules:
         self._stale = {int(r) for r in self.cfg["ap_stale_reasons"] or [] if isinstance(r, int)}
         self._stale_also = {int(r) for r in self._handshake if r.lstrip("-").isdigit()} if self._stale else set()
         self.own_ap = own_ap
-        for key in ("troubleshoot_severity", "watch_severity", "ap_handshake_severity", "ap_stale_severity"):
+        self.ap_info = ap_info
+        for key in ("troubleshoot_severity", "watch_severity", "ap_handshake_severity", "ap_stale_severity",
+                    "neighbour_stale_severity"):
             if self.cfg[key] not in SEV_RANK:
                 raise ValueError("%s must be one of %s" % (key, ", ".join(SEV_RANK)))
         self._calls = 0
@@ -242,11 +301,17 @@ class Rules:
             return False, "broadcast (never rated lower)"
         prot = bool(rec.get("prot")) and reason is None
         if src and src == bssid:
+            ap = self._ap(src)
             own = self._own_signal(src, rec.get("rssi"))
+            tag, who = "", ""
             if own is None:
-                return False, "not one of your trusted radios"
+                if not ap:
+                    return False, "not one of your trusted radios"
+                rssi = rec.get("rssi")
+                own = signal_offset(rssi if isinstance(rssi, int) else None, ap)
+                tag, who = "n:", " (a neighbour's AP)"
             if prot:
-                return "any", "fits: protected (PMF), signal not judged"
+                return tag + "any", "fits%s: protected (PMF), signal not judged" % who
             if reason not in self._stale and reason not in self._stale_also:
                 return False, "reason %s isn't a stale-session or handshake reason" % (
                     "missing" if reason is None else reason)
@@ -254,16 +319,32 @@ class Rules:
             if off is None:
                 return False, "no signal to compare with its beacons"
             if off <= margin:
-                return "close", "fits: at its beacons' signal"
+                return tag + "close", "fits%s: at its beacons' signal" % who
             limit = max(margin, float(self.cfg["ap_stale_max_db"]))
             if off <= limit:
-                return "near", "fits: a few dB off its beacons (allowed while half the burst is close)"
+                return tag + "near", "fits%s: a few dB off its beacons (allowed while half the burst is close)" % who
+            home = bled(rec, ap)
+            if home is not None:
+                return "bleed", "heard from its own channel (ch %d), judged there" % home
             return False, "signal %g dB off its beacons (limit %g)" % (off, limit)
-        if prot and bssid and dst == bssid and self._own_signal(bssid, None) is not None:
-            return "any", "fits: a device logging off your AP, protected"
+        if prot and bssid and dst == bssid:
+            if self._own_signal(bssid, None) is not None:
+                return "any", "fits: a device logging off your AP, protected"
+            if self._ap(bssid):
+                return "n:any", "fits (a neighbour's AP): a device logging off it, protected"
         if bssid and dst == bssid:
             return False, "sent by a device to the AP, not by the AP"
         return False, "not sent as the AP itself"
+
+    def _ap(self, mac: str) -> Optional[dict]:
+        """The sensor's record for the AP radio ``mac``, if it has heard it beacon."""
+        if self.ap_info is None or not mac:
+            return None
+        try:
+            got = self.ap_info(mac)
+        except Exception:
+            return None
+        return got if isinstance(got, dict) else None
 
     def _due(self, key: tuple, severity: str, now: float) -> bool:
         rank = SEV_RANK[severity]
@@ -355,7 +436,9 @@ class Rules:
             ap_handshake = bool(src) and src == bssid and bool(self._handshake) \
                 and set(reasons) <= self._handshake
             ap_stale = not ap_handshake and bool(src) and src == bssid and w.all_stale()
+            neighbour = ap_stale and w.neighbours_only()
             sev = (self.cfg["ap_handshake_severity"] if ap_handshake
+                   else self.cfg["neighbour_stale_severity"] if neighbour
                    else self.cfg["ap_stale_severity"] if ap_stale else "high")
             if n >= int(self.cfg["flood_frames"]) and self._due(("src", src), sev, now):
                 targets = w.targets()
@@ -369,6 +452,17 @@ class Rules:
                         "AP %s repeatedly disconnected %s on ch %s: %d frames in %d s, mostly %s. "
                         "Usually a wrong password or security-settings mismatch on the device" % (
                             self._name(src), to, ch, n, span, describe(int(top))),
+                        src, target, extra))
+                elif neighbour:
+                    findings.append(self._finding(
+                        rec, sev, "deauth_neighbour_stale",
+                        "A neighbour's AP %s (not one of yours) turned away %s with stale sessions on ch %s: "
+                        "%d frames in %d s (%s), at about the signal of its own beacons. Its deauths can only "
+                        "disconnect its own devices, not yours; if one of your devices was disconnected, treat "
+                        "it as an attack" % (
+                            self._name(src), to, ch, n, span,
+                            "; ".join(describe(None, True) if r == "hidden" else describe(int(r))
+                                      for r in sorted(reasons, key=lambda r: (r == "hidden", r.zfill(3))))),
                         src, target, extra))
                 elif ap_stale:
                     findings.append(self._finding(
@@ -391,19 +485,33 @@ class Rules:
         cw.add(now, count, reason, dst, src, stale)
         senders = cw.senders()
         ch_stale = cw.all_stale()
-        ch_sev = self.cfg["ap_stale_severity"] if ch_stale else "high"
+        ch_neighbour = ch_stale and cw.neighbours_only()
+        ch_sev = (self.cfg["neighbour_stale_severity"] if ch_neighbour
+                  else self.cfg["ap_stale_severity"] if ch_stale else "high")
         if (cw.frames >= int(self.cfg["channel_flood_frames"])
                 and len(senders) >= int(self.cfg["channel_flood_senders"])
                 and self._due(("ch", ch), ch_sev, now)):
             extra = {"frames": cw.frames, "window_s": span, "senders": len(senders),
                      "reasons": cw.reasons()}
-            if ch_stale:
+            if ch_neighbour:
+                findings.append(self._finding(
+                    rec, ch_sev, "deauth_neighbour_stale",
+                    "%d neighbours' AP radios on ch %s (not yours) turned away devices with stale sessions: "
+                    "%d frames in %d s, each at about the signal of its own beacons. Their deauths can only "
+                    "disconnect their own devices, not yours; if one of your devices was disconnected, treat "
+                    "it as an attack" % (len(senders), ch, cw.frames, span),
+                    "multiple", "channel %s" % ch, extra))
+            elif ch_stale:
+                own_n = len(cw.own_senders())
+                theirs = cw.neighbour_frames()
+                extra["neighbour_frames"] = theirs
                 findings.append(self._finding(
                     rec, ch_sev, "deauth_ap_stale",
                     "%d of your AP radios on ch %s turned away devices with stale sessions: %d frames in %d s, "
-                    "each at about the signal of its own beacons. Usual when many devices arrive or wake at "
+                    "each at about the signal of its own beacons%s. Usual when many devices arrive or wake at "
                     "once; if the APs' own logs don't show it, treat it as spoofed" % (
-                        len(senders), ch, cw.frames, span),
+                        own_n, ch, cw.frames, span,
+                        " (%d of them from neighbours' APs doing the same)" % theirs if theirs else ""),
                     "multiple", "channel %s" % ch, extra))
             else:
                 findings.append(self._finding(

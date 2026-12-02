@@ -66,7 +66,7 @@ class WhyTest(unittest.TestCase):
     def test_breakdown_on_one_channel(self):
         rc, text = self.run_why(ch=11)
         self.assertEqual(rc, 0)
-        self.assertIn("ch 11: 119 frames from 5 senders; 68 don't fit", text)
+        self.assertIn("ch 11: 119 frames from 5 senders; 13 don't fit", text)
         self.assertIn("..:00:00:01  your radio  45 frames", text)
         self.assertIn("   40  fits: at its beacons' signal", text)
         self.assertIn("    3  fits: a few dB off its beacons", text)
@@ -75,11 +75,24 @@ class WhyTest(unittest.TestCase):
         self.assertIn("    4  signal too far off its beacons", text)
         self.assertIn("e.g. signal 15 dB off its beacons (limit 10) at -30 dBm", text)
         self.assertIn("..:00:00:07  an AP that isn't yours  55 frames", text)
-        self.assertIn("   55  not one of your trusted radios", text)
+        self.assertIn("   55  fits (a neighbour's AP): at its beacons' signal", text)
         self.assertIn("    1  fits: a device logging off your AP, protected", text)
         self.assertIn("not a known AP (a device, or a spoofed address)", text)
         self.assertIn("trust it in Heimdallr Nodes > Access Points", text)
         self.assertNotIn("ch 6", text)
+
+    def test_neighbour_twin_and_bleed(self):
+        t = dt.datetime.combine(self.day, dt.time(10, 30)).timestamp()
+        aps = json.loads(Path(self.cfg["aps_file"]).read_text())
+        aps[STRANGER] = dict(aps[AP], rssi=-50, rssi_avg=-50)   # a radio you marked as not yours
+        aps[AP]["ch"] = 6
+        Path(self.cfg["aps_file"]).write_text(json.dumps(aps))
+        self.cfg["distrusted_bssids"] = [STRANGER]
+        with open(self.cfg["frames_log"], "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(df(AP, STA, t, count=2, reason=7, rssi=-105)) + "\n")   # ch 6 radio, on ch 11
+        rc, text = self.run_why(ch=11)
+        self.assertIn("    9  not one of your trusted radios", text)          # the twin is never a neighbour
+        self.assertIn("    2  heard from its own channel (ch 6), judged there", text)
 
     def test_every_channel_and_safe_to_share(self):
         rc, text = self.run_why()

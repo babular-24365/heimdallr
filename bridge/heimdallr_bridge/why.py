@@ -73,7 +73,7 @@ def explain(cfg: dict, frames: Iterable[dict], aps: ApBook, own: OwnNetworks, ou
     def own_ap(mac: str, rssi: Optional[int]):
         return signal_offset(rssi, aps.get(mac)) if own.is_trusted(mac) else None
 
-    rules = Rules(cfg.get("alerts") or {}, own_ap=own_ap)
+    rules = Rules(cfg.get("alerts") or {}, own_ap=own_ap, ap_info=lambda mac: own.known_ap(mac, aps.get(mac)))
     chans: Dict[object, Dict[str, dict]] = defaultdict(dict)
     for rec in frames:
         src = (rec.get("src") or "").lower()

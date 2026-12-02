@@ -164,6 +164,18 @@ class OwnNetworks:
         b = (bssid or "").lower()
         return b not in self.distrusted and (b in self.manual or b in self._learned)
 
+    def known_ap(self, mac: str, ap: Optional[dict]) -> Optional[dict]:
+        """``ap`` (the sensor's record for radio ``mac``) for the rules' neighbour
+        and channel-bleed checks, or None for a radio that broadcasts one of
+        your networks without being trusted, or that you marked as not yours:
+        an evil-twin candidate is never judged as a harmless neighbour."""
+        if not ap:
+            return None
+        b = (mac or "").lower()
+        if self.is_trusted(b):
+            return ap
+        return None if self.is_own(ap) or b in self.distrusted else ap
+
     def trusted(self) -> Dict[str, dict]:
         out = dict(self._learned)
         for b in self.manual:
