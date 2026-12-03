@@ -164,6 +164,10 @@ def build_report(cfg: dict, now: Optional[float] = None, run: Runner = _run,
         heard = status.get("last_heard")
         age = "%ds ago" % (now - heard) if isinstance(heard, (int, float)) else "never"
         add("  State:           %s, last heard %s" % (status.get("state") or "?", age))
+        stuck = status.get("sensor_stuck")
+        if isinstance(stuck, dict) and status.get("state") == "searching":
+            add("  NOT ANSWERING:   plugged in, silent for %s s after %s remote reset(s); replug it"
+                % (stuck.get("silent_s", "?"), stuck.get("resets", "?")))
         add("  Firmware:        %s on %s" % (status.get("fw_version") or "?", status.get("chip") or "?"))
         up = hb.get("up_ms")
         add("  Uptime:          %s" % ("%.1f h" % (up / 3600000.0) if isinstance(up, (int, float)) else "?"))

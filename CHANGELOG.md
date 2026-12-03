@@ -9,6 +9,22 @@ Bridge versions before 0.5.0 are reconstructed from the history: the bridge
 itself reported `0.1.0` until 0.5.0, so a report saying `0.1.0` means "older
 than 0.5.0". Ragnar patches before 0.5.0 show as "applied (before 0.5.0)".
 
+## Bridge 0.13.3 (2026-12-02)
+
+- **A sensor that goes deaf after a reboot is reset automatically.** After
+  the remote Pi 4 rebooted (a Ragnar update), the XIAO kept blinking but
+  sent nothing over USB, and the tab said "Bridge searching" until someone
+  replugged it. A reset through the USB port's control lines (DTR low, RTS
+  pulsed, as the flashing tools do) brought it back without a replug. The
+  bridge now remembers each sensor that has answered by its USB serial
+  number (`/var/lib/heimdallr/sensors.json`) and, if one is plugged in but
+  sends nothing at all, resets it, at most once every 2 minutes. Other
+  Espressif boards on the Pi (an ESP-SDR, a Huginn) are never reset.
+- **"Sensor not answering" finding.** If a known sensor is still silent
+  after a reset for 5 minutes (`stuck_alert_s`), one medium
+  `sensor_not_answering` finding says so and asks for a replug, so a deaf
+  sensor is never silent. `--report` shows it too.
+
 ## Bridge 0.13.2 (2026-12-02)
 
 - **`--why` shows what the bridge decided at the time.** It used to check

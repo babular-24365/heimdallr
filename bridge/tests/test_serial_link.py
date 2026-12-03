@@ -99,6 +99,65 @@ class SerialLinkTest(unittest.TestCase):
         self.assertTrue(ports["/dev/ttyACM0"].closed)            # foreign board closed again
         self.assertEqual(ports["/dev/ttyACM1"].written, [])      # busy port never touched
 
+    def test_stuck_sensor_is_reset_once_in_a_while(self):
+        clock = Ticker(0.0)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "sensors.json")
+            mem = sl.SensorMemory(path, clock=lambda: clock.t)
+            serials = {"/dev/ttyACM0": "AA:BB:CC:00:00:01", "/dev/ttyACM1": "AA:BB:CC:00:00:02"}
+
+            class ResettablePort(FakePort):
+                resets = 0
+
+                def reset(self):
+                    ResettablePort.resets += 1
+
+            orig = sl.handshake
+            sl.handshake = lambda port, timeout=3.0: orig(port, timeout=0.5, clock=Ticker(0.1))
+
+            def attempt(chunks0, chunks1=()):
+                ports = {"/dev/ttyACM0": ResettablePort("/dev/ttyACM0", chunks0),
+                         "/dev/ttyACM1": ResettablePort("/dev/ttyACM1", list(chunks1))}
+                return sl.connect(None, list_candidates=lambda: sorted(ports), opener=lambda d: ports[d],
+                                  in_use=lambda d: [], memory=mem, serial_of=serials.get)
+            try:
+                self.assertEqual(attempt([HELLO]).device, "/dev/ttyACM0")      # answers: remembered
+                self.assertEqual(sl.SensorMemory(path).load().knows("AA:BB:CC:00:00:01"), True)
+                attempt([])                                                   # silent: reset
+                self.assertEqual(ResettablePort.resets, 1)
+                clock.t += 60
+                attempt([])                                                   # too soon for another
+                self.assertEqual(ResettablePort.resets, 1)
+                self.assertEqual(mem.stuck(), [{"device": "/dev/ttyACM0", "silent_s": 60, "resets": 1}])
+                clock.t += 61
+                attempt([])
+                self.assertEqual(ResettablePort.resets, 2)
+                attempt([b"garbage\n"])                                      # talking: never reset
+                self.assertEqual(ResettablePort.resets, 2)
+                attempt([HELLO])
+                self.assertEqual(mem.stuck(), [])                             # back: forgotten
+            finally:
+                sl.handshake = orig
+            # ttyACM1 (another Espressif board, never answered as a sensor) was silent every time
+            self.assertNotIn("AA:BB:CC:00:00:02", mem._known)
+
+    def test_unknown_board_is_never_reset(self):
+        mem = sl.SensorMemory(None)
+
+        class Port(FakePort):
+            def reset(self):
+                raise AssertionError("reset a board that never answered as a sensor")
+        orig = sl.handshake
+        sl.handshake = lambda port, timeout=3.0: orig(port, timeout=0.5, clock=Ticker(0.1))
+        try:
+            port = Port("/dev/ttyACM0", [])
+            self.assertIsNone(sl.connect(None, list_candidates=lambda: ["/dev/ttyACM0"], opener=lambda d: port,
+                                         in_use=lambda d: [], memory=mem, serial_of=lambda d: "11:22"))
+        finally:
+            sl.handshake = orig
+        self.assertTrue(port.closed)
+        self.assertEqual(mem.stuck(), [])
+
     def test_connect_none_found(self):
         self.assertIsNone(sl.connect(None, list_candidates=lambda: [], opener=None, in_use=lambda d: []))
 

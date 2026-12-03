@@ -157,6 +157,8 @@ Example findings (made-up addresses):
 | `clients_file` | `/var/lib/heimdallr/clients.json` | Devices seen joining, with PMF support |
 | `capture_dir` | `/run/heimdallr` | Wi-Fi Defense capture requests and files (in memory) |
 | `rescan_s`, `silence_s` | 5, 90 | How often to look for the sensor; reconnect after this long without hearing from it |
+| `sensors_file` | `/var/lib/heimdallr/sensors.json` | USB serial numbers of sensors that have answered. Only these are ever reset when they're plugged in but silent (at most once every 2 minutes) |
+| `stuck_alert_s` | 300 | A known sensor silent this long, even after a reset: one medium `sensor_not_answering` finding asking for a replug |
 
 Most changes apply within a few seconds without a restart (see point 9 above); the port, `ragnar_dir` and file paths need `sudo systemctl restart heimdallr-bridge`.
 
@@ -164,7 +166,8 @@ Most changes apply within a few seconds without a restart (see point 9 above); t
 
 - **Ports in use are skipped.** Before opening a port, the bridge checks whether another program already has it open (Ragnar's CYD link, its wardriving monitor, a terminal). If so, it leaves it alone.
 - **Ports it holds are locked.** It locks the port it uses, so programs that respect serial locks stay away.
-- **Other Espressif boards are left alone.** They're asked for `hello` once and closed again if they don't answer as Heimdallr.
+- **Other Espressif boards are left alone.** They're asked for `hello` once and closed again if they don't answer as Heimdallr. They're never reset.
+- **A deaf sensor is reset (bridge 0.13.3).** After the Pi reboots, a XIAO can keep running (light blinking) while its USB output stays stuck. If a sensor the bridge has talked to before (known by its USB serial number) is plugged in but sends nothing at all, the bridge restarts it through the USB port's control lines, the way flashing tools do, at most once every 2 minutes. If it's still silent 5 minutes later, a medium `sensor_not_answering` finding asks you to replug it.
 - **The CYD is a different kind of device.** It uses a CP210x/CH34x USB chip, which the bridge doesn't look at, and Ragnar's CYD link doesn't look at the XIAO's built-in USB.
 - **Not yet verified:** Ragnar's wardriving monitor also claims Espressif boards. Check on the Pi with wardriving on.
 

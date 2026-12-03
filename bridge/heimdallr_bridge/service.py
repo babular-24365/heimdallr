@@ -66,6 +66,8 @@ DEFAULTS = {
     "focus_sweep": True,                            # while focused, still visit one other channel every SWEEP_S
     "rescan_s": 5,                                  # how often to look for the node
     "silence_s": 90,                                # reconnect if the node goes quiet this long
+    "sensors_file": "/var/lib/heimdallr/sensors.json",  # sensors that answered before (USB serial numbers)
+    "stuck_alert_s": 300,                           # a known sensor plugged in but silent this long: finding
     "forget_request": None,                         # {"older_than_s", "at"}: the tab's "Forget old radios"
     "fresh_request": None,                          # {"at"}: the tab's "Start fresh"
     "findings_cleared_at": None,                    # the tab's "Clear" on Findings (display only; the bridge doesn't use it)
@@ -373,6 +375,8 @@ class Bridge:
         self._boot_wall = self._wall() - up / 1000.0 if isinstance(up, (int, float)) else None
 
     def connected(self, device: str, hello: dict) -> None:
+        self._stuck_alerted = False
+        self.status["sensor_stuck"] = None
         self._sync_clock(hello)
         self._node_capture = False          # until its cfg line says otherwise
         self.rules.reset()
@@ -394,9 +398,41 @@ class Bridge:
                             "disconnected_at": round(self._wall())})
         self._save()
 
-    def searching(self) -> None:
-        if self.status.get("state") != "searching":
-            self.status["state"] = "searching"
+    def searching(self, stuck: Optional[List[dict]] = None) -> None:
+        """No node connected. ``stuck``: known sensors plugged in but silent
+        (serial_link.SensorMemory.stuck); one finding per episode once one has
+        been silent for ``stuck_alert_s``, even after a remote reset."""
+        stuck = stuck or []
+        changed = self.status.get("state") != "searching"
+        self.status["state"] = "searching"
+        worst = max(stuck, key=lambda s: s["silent_s"]) if stuck else None
+        if (worst or None) != self.status.get("sensor_stuck"):
+            self.status["sensor_stuck"] = worst
+            changed = True
+        if worst is None:
+            self._stuck_alerted = False
+        elif (worst["silent_s"] >= float(self.cfg.get("stuck_alert_s", 300)) and worst["resets"] >= 1
+              and not getattr(self, "_stuck_alerted", False)):
+            self._stuck_alerted = True
+            if self.cfg["alerts"]["profile"] != "off":
+                self.findings.write({
+                    "ts": round(self._wall(), 3),
+                    "severity": "medium",
+                    "detector": "sensor_not_answering",
+                    "summary": ("The Heimdallr sensor on %s is plugged in but has sent nothing for %d min, even "
+                                "after %d remote reset%s. Nothing is watching for Wi-Fi attacks until it's back: "
+                                "unplug it, wait 5 seconds, plug it back in, then restart the bridge "
+                                "(sudo systemctl restart heimdallr-bridge)."
+                                % (worst["device"], worst["silent_s"] // 60, worst["resets"],
+                                   "" if worst["resets"] == 1 else "s")),
+                    "src": "heimdallr",
+                    "target": worst["device"],
+                    "module": "heimdallr:sensor",
+                })
+                self.status["findings_written"] = self.status.get("findings_written", 0) + 1
+            log.warning("the sensor on %s has been silent for %d s after %d reset(s); it needs a replug",
+                        worst["device"], worst["silent_s"], worst["resets"])
+        if changed:
             self._save()
 
     # -- Wi-Fi Defense captures (design section 12) ------------------------------
@@ -634,12 +670,13 @@ def run(cfg: dict, bridge: Bridge, stop: threading.Event, config_path: Optional[
     rescan = float(cfg["rescan_s"])
     silence = float(cfg["silence_s"])
     watcher = ConfigWatcher(config_path)
+    sensors = serial_link.SensorMemory(cfg.get("sensors_file")).load()
     while not stop.is_set():
         watcher.poll(bridge)
         bridge.poll_capture()               # answers "not connected" while there's no node
-        link = serial_link.connect(cfg.get("port"))
+        link = serial_link.connect(cfg.get("port"), memory=sensors)
         if link is None:
-            bridge.searching()
+            bridge.searching(sensors.stuck())
             stop.wait(rescan)
             continue
         log.info("connected to node %s on %s (fw %s)", link.hello.get("node"), link.device, link.hello.get("ver"))
