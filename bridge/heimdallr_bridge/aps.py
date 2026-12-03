@@ -26,6 +26,7 @@ FIELDS = ("ssid", "hidden", "ch", "sec", "pmf", "rssi", "wps", "wps_locked", "tk
 BASELINE = ("rssi_avg", "rssi_dev", "rssi_n")   # firmware 0.4.0+: the radio's signal baseline
 FORGET_AFTER_S = 30 * 24 * 3600     # drop radios not heard for 30 days
 MAX_RESTARTS = 5                    # restarts kept per radio
+MAX_SEC_CHANGES = 5                 # security changes kept per radio
 PMF_TEXT = {0: "no PMF", 1: "PMF optional", 2: "PMF required"}
 
 
@@ -69,7 +70,12 @@ class ApBook:
         two kinds of record: ``why: gone`` (the radio stopped beaconing) and
         ``why: back`` with ``down_ms`` (heard again after that). A gone radio
         keeps ``gone_since`` until it's back; each return is kept in
-        ``restarts`` as ``{"down", "up"}`` (wall times, the last few)."""
+        ``restarts`` as ``{"down", "up"}`` (wall times, the last few).
+
+        Every change of security (``sec``) or PMF on a radio already known is
+        kept in ``sec_changes`` as ``{"ts", "sec": [was, now], "pmf": [was,
+        now]}``, upgrades too, so a grade that moves can be explained (bridge
+        0.14.1). Downgrades of your own radios are also findings."""
         bssid = (rec.get("bssid") or "").lower()
         if len(bssid) != 17:
             return False
@@ -95,6 +101,12 @@ class ApBook:
                 new[key] = rec[key]
         if old and old.get("ssid") and not rec.get("ssid"):
             new["ssid"] = old["ssid"]       # keep a hidden network's revealed name
+        if old and any(k in rec and old.get(k) is not None and rec[k] is not None and old[k] != rec[k]
+                       for k in ("sec", "pmf")):
+            changes = list(new.get("sec_changes") or [])
+            changes.append({"ts": now, "sec": [old.get("sec"), new.get("sec")],
+                            "pmf": [old.get("pmf"), new.get("pmf")]})
+            new["sec_changes"] = changes[-MAX_SEC_CHANGES:]
         down = rec.get("down_ms")
         if why == "back" and isinstance(down, (int, float)) and down > 0:
             restarts = list(new.get("restarts") or [])

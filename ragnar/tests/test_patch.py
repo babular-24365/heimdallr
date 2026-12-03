@@ -534,13 +534,24 @@ class PatchTest(unittest.TestCase):
         self.assertEqual(g({"sec": "enterprise", "pmf": 1})[0], "good")
         self.assertEqual(g({"sec": "wpa2", "pmf": 1, "ft": True}), ("good", ["ft"]), "802.11r is information only")
         self.assertEqual(g({"sec": "wpa2", "pmf": 0}), ("fair", ["pmf_off"]))
-        self.assertEqual(g({"sec": "wpa2/wpa3", "pmf": 1}), ("fair", ["transition"]))
+        self.assertEqual(g({"sec": "wpa2/wpa3", "pmf": 1}), ("good", ["transition"]),
+                         "transition is never weaker than WPA2 alone")
+        self.assertEqual(g({"sec": "wpa2/wpa3", "pmf": 1, "pmkid": 1})[0], "fair")
         self.assertEqual(g({"sec": "wpa3", "pmf": 2, "wps": 1})[0], "weak", "WPS on is weak, whatever else")
         self.assertEqual(g({"sec": "wpa2", "pmf": 1, "wps": 2})[1], ["wps_active"])
         self.assertEqual(g({"sec": "wpa2", "pmf": 1, "tkip": True})[0], "weak")
         self.assertEqual(g({"sec": "open", "pmf": 0})[0], "weak")
         self.assertEqual(g({"sec": "owe", "pmf": 2})[0], "good")
         self.assertEqual(g({"sec": "other"})[0], None)
+
+    def test_security_changes_shown(self):
+        aps = json.loads(Path(v.APS_PATH).read_text(encoding="utf-8"))
+        aps[MINE]["sec_changes"] = [{"ts": self.now - 30 * 86400, "sec": ["open", "wpa2"], "pmf": [0, 1]},
+                                    {"ts": self.now - 3600, "sec": ["wpa2", "wpa2/wpa3"], "pmf": [1, 1]},
+                                    {"bad": True}]
+        self.write(v.APS_PATH, aps)
+        row = next(a for a in v.snapshot(self.now)["aps"] if a["bssid"] == MINE)
+        self.assertEqual(row["sec_changes"], [{"ts": self.now - 3600, "sec": ["wpa2", "wpa2/wpa3"], "pmf": [1, 1]}])
 
     def test_report_card_is_the_worst_radio(self):
         aps = json.loads(Path(v.APS_PATH).read_text(encoding="utf-8"))

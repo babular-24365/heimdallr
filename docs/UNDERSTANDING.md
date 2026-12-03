@@ -188,12 +188,21 @@ network weak.
 | Grade | When |
 |---|---|
 | **weak** | Open (not Enhanced Open), WEP, WPA1, TKIP allowed, or WPS on |
-| **fair** | WPA2/WPA3 transition mode, or WPA2-Personal with PMF off |
-| **good** | WPA2-Personal with PMF on, Enterprise with PMF not required, or Enhanced Open |
+| **fair** | WPA2-Personal with PMF off, or an AP that hands out PMKIDs on a password network |
+| **good** | WPA2-Personal with PMF on, WPA2/WPA3 transition mode, Enterprise with PMF not required, or Enhanced Open |
 | **strong** | WPA3, or Enterprise with PMF required |
 
-- **Transition mode** is often needed while older devices remain: PMF
-  Readiness shows which ones. It's "fair", not a failure.
+- **Transition mode** (WPA2/WPA3) grades "good" with a badge (patch
+  0.15.1; it was "fair" before). Devices that can use WPA3 do, older ones
+  use WPA2, so it's never weaker than WPA2 alone. An attacker can still push
+  devices down to WPA2: switch to WPA3 only once PMF Readiness shows every
+  device can.
+- **A grade that moved** with nobody touching the AP: look under the radio's
+  security in Access Points. Since bridge 0.14.1 a radio of yours says
+  "changed 3 h ago: wpa2 → wpa2/wpa3" for a week after any change, upgrades
+  included (a weaker setting is also a HIGH finding). If nobody changed the
+  AP's settings, find out who. A radio that keeps flipping back and forth on
+  its own is more likely the sensor misreading it: please report it.
 - **WPS active** means someone pressed the WPS button: for about two
   minutes, any device can join. If nobody did, find out who.
 - **WPS locked** means the AP stopped accepting WPS PINs, usually after

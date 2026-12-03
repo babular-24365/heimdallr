@@ -49,6 +49,23 @@ class ApBookTest(unittest.TestCase):
         a = book.get(RADIO.upper())
         self.assertEqual((a["ssid"], a["ch"], a["node"]), ("Office WiFi", 40, "n1"))
 
+    def test_security_changes_are_kept(self):
+        book = ApBook(None, clock=self.clock)
+        book.learn(ap_rec())
+        self.assertNotIn("sec_changes", book.get(RADIO))
+        book.learn(ap_rec(why="refresh"))                         # same: nothing kept
+        self.clock.t += 60
+        self.assertTrue(book.learn(ap_rec(sec="wpa2/wpa3")))      # an upgrade is kept too
+        self.clock.t += 60
+        book.learn(ap_rec(sec="wpa2/wpa3", pmf=2))
+        book.learn({"t": "ap", "bssid": RADIO, "why": "back", "down_ms": 5000})   # no sec: not a change
+        self.assertEqual(book.get(RADIO)["sec_changes"], [
+            {"ts": 1795876719, "sec": ["wpa2", "wpa2/wpa3"], "pmf": [1, 1]},
+            {"ts": 1795876779, "sec": ["wpa2/wpa3", "wpa2/wpa3"], "pmf": [1, 2]}])
+        for i in range(10):
+            book.learn(ap_rec(sec="wpa2" if i % 2 else "wpa3"))
+        self.assertEqual(len(book.get(RADIO)["sec_changes"]), aps_mod.MAX_SEC_CHANGES)
+
     def test_hidden_network_keeps_revealed_name(self):
         book = ApBook(None, clock=self.clock)
         book.learn(ap_rec(ssid="Back Office", hidden=True))      # name from a probe response

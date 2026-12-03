@@ -502,10 +502,10 @@ index 124c390..6dc0e5e 100755
          return resp
 diff --git a/docs/heimdallr.md b/docs/heimdallr.md
 new file mode 100644
-index 0000000..cb05482
+index 0000000..ace6016
 --- /dev/null
 +++ b/docs/heimdallr.md
-@@ -0,0 +1,179 @@
+@@ -0,0 +1,183 @@
 +# Heimdallr — passive 2.4/5 GHz deauth sensor
 +
 +Heimdallr is a **passive Wi-Fi sensor**: a Seeed XIAO ESP32-C5 cabled to the Pi
@@ -526,6 +526,10 @@ index 0000000..cb05482
 +- **Access Points** — a **Your networks** report card on top grades each
 +  network of yours by its weakest radio (weak / fair / good / strong), with
 +  the issues behind the grade (WPS on, TKIP, transition mode, PMF off, ...).
++  WPA2/WPA3 transition mode grades Good, like WPA2, with a badge: it is never
++  weaker than WPA2 alone. With bridge 0.14.1, a radio of yours whose security
++  changed in the last 7 days says so under its security ("changed 3 h ago:
++  wpa2 → wpa2/wpa3"), upgrades included.
 +  **Show radios** narrows the list to that network, and **Explain with AI**
 +  writes the fixes in order. A grade can't see the Wi-Fi password's strength
 +  or an Enterprise network's login method. Below it, every AP radio heard,
@@ -1075,10 +1079,10 @@ index 0000000..a733b14
 +    return note_deep_cards(mark_neighbour_twins(result), raw)
 diff --git a/heimdallr_view.py b/heimdallr_view.py
 new file mode 100644
-index 0000000..c2a561d
+index 0000000..eba263c
 --- /dev/null
 +++ b/heimdallr_view.py
-@@ -0,0 +1,1646 @@
+@@ -0,0 +1,1660 @@
 +#!/usr/bin/env python3
 +"""heimdallr_view.py — read-only view of Heimdallr sensor nodes for the Mesh tab.
 +
@@ -1107,7 +1111,7 @@ index 0000000..c2a561d
 +import time
 +
 +# Version of this Heimdallr patch to Ragnar (heimdallr_bridge --report reads it).
-+VERSION = '0.15.0'
++VERSION = '0.15.1'
 +
 +STATUS_PATH = '/var/lib/heimdallr/status.json'
 +APS_PATH = '/var/lib/heimdallr/aps.json'
@@ -1315,8 +1319,10 @@ index 0000000..c2a561d
 +            'Turn WPS off on this AP.'),
 +    'wps_active': ('weak', 'WPS active', 'Someone pressed the WPS button: for about two minutes, any device '
 +                   'can join. If nobody here did, find out who.'),
-+    'transition': ('fair', 'Transition', 'Accepts both WPA2 and WPA3, so an attacker can push devices down '
-+                   'to WPA2. Needed while older devices remain; PMF Readiness shows which.'),
++    'transition': (None, 'Transition', 'Accepts both WPA2 and WPA3: devices that can use WPA3 do, older ones '
++                   'use WPA2, so it is never weaker than WPA2 alone (graded Good). An attacker can still push '
++                   'devices down to WPA2; WPA3 only is Strong once every device supports it, and PMF Readiness '
++                   'shows which do not.'),
 +    'pmf_off': ('fair', 'PMF off', 'Devices can be knocked off with forged deauths. See PMF Readiness.'),
 +    'wps_locked': (None, 'WPS locked', 'The AP has locked WPS PIN entry, usually after failed attempts: '
 +                   'someone may have tried to guess the PIN. Turn WPS off.'),
@@ -1359,9 +1365,20 @@ index 0000000..c2a561d
 +        return min(caps, key=GRADES.index), issues
 +    if sec == 'wpa3' or (sec == 'enterprise' and pmf == 2):
 +        return 'strong', issues
-+    if sec in ('wpa2', 'enterprise', 'owe'):
++    if sec in ('wpa2', 'wpa2/wpa3', 'enterprise', 'owe'):
 +        return 'good', issues
 +    return None, issues
++
++
++def _sec_changes(a, now, days=7):
++    """The radio's security changes in the last ``days`` (bridge 0.14.1+),
++    newest last: [{"ts", "sec": [was, now], "pmf": [was, now]}]."""
++    out = []
++    for c in a.get('sec_changes') or []:
++        if (isinstance(c, dict) and isinstance(c.get('ts'), (int, float)) and c['ts'] >= now - days * 86400
++                and isinstance(c.get('sec'), list) and isinstance(c.get('pmf'), list)):
++            out.append({'ts': c['ts'], 'sec': c['sec'][:2], 'pmf': c['pmf'][:2]})
++    return out
 +
 +
 +def _report_card(raw_aps, settings, learned):
@@ -2665,6 +2682,7 @@ index 0000000..c2a561d
 +                'trust': _trust_state(bssid, a.get('ssid') or '', settings, learned),
 +                'gone_since': a.get('gone_since'),
 +                'last_restart': (a.get('restarts') or [None])[-1],
++                'sec_changes': _sec_changes(a, now),
 +                'grade': _radio_grade(a)[0],
 +                'issues': _radio_grade(a)[1],
 +            })
@@ -2772,7 +2790,7 @@ index 0f1ba54..72c0cc1 100755
  
  # Directories globbed for `*.jsonl`; the basename becomes the source name. This is
 diff --git a/web/index_modern.html b/web/index_modern.html
-index dfbfc43..089a933 100644
+index dfbfc43..01377a7 100644
 --- a/web/index_modern.html
 +++ b/web/index_modern.html
 @@ -4085,9 +4085,9 @@
@@ -2982,17 +3000,17 @@ index dfbfc43..089a933 100644
 +                    </div>
 +                </div>
 +            </div><!-- /mesh-view-heimdallr -->
-+            <script src="/web/scripts/heimdallr.js?v=0.15.0" defer></script>
++            <script src="/web/scripts/heimdallr.js?v=0.15.1" defer></script>
 +
              <!-- File Transfer view -->
              <div id="mesh-view-transfer" class="hidden">
                  <div class="glass rounded-xl p-6">
 diff --git a/web/scripts/heimdallr.js b/web/scripts/heimdallr.js
 new file mode 100644
-index 0000000..b8fe744
+index 0000000..7078940
 --- /dev/null
 +++ b/web/scripts/heimdallr.js
-@@ -0,0 +1,755 @@
+@@ -0,0 +1,773 @@
 +// Heimdallr Nodes tab (Ragnar Mesh → Heimdallr Nodes): passive 2.4/5 GHz deauth
 +// sensors on USB, read through the Heimdallr bridge's files by heimdallr_view.py.
 +// Kept in its own file, like skyview.js, so Ragnar's own script and its cache
@@ -3245,6 +3263,24 @@ index 0000000..b8fe744
 +    return '';
 +}
 +
++// Bridge 0.14.1+: security changes of your own radios in the last 7 days, upgrades too.
++// A weaker setting is also a HIGH finding; this note explains a grade that moved.
++function _heimdallrSecNote(a) {
++    const ch = a.sec_changes || [];
++    if (!ch.length || !['manual', 'learned', 'same_ap'].includes(a.trust)) return '';
++    const pmfText = { 0: 'PMF off', 1: 'PMF optional', 2: 'PMF required' };
++    const last = ch[ch.length - 1];
++    const parts = [];
++    if (last.sec[0] !== last.sec[1]) parts.push(`${last.sec[0] || '?'} → ${last.sec[1] || '?'}`);
++    if (last.pmf[0] !== last.pmf[1]) parts.push(`${pmfText[last.pmf[0]] || '?'} → ${pmfText[last.pmf[1]] || '?'}`);
++    const ago = _cydAgo(Math.max(0, Math.round(Date.now() / 1000 - last.ts)));
++    const tip = "The sensor heard this radio's security settings change. If nobody changed the AP's settings, "
++        + "find out who. A change that keeps flipping back and forth with no one touching the AP is more "
++        + "likely the sensor misreading it: tell the Heimdallr project.";
++    const more = ch.length > 1 ? ` · ${ch.length} changes in 7 days` : '';
++    return ` <div class="text-xs ${ch.length > 2 ? 'text-amber-400' : 'text-gray-500'}" title="${escapeAttr(tip)}">changed ${escapeHtml(ago)}: ${escapeHtml(parts.join(', '))}${more}</div>`;
++}
++
 +// Last heard: within the sensor's 10-minute report cycle is "on air"; older is fading.
 +function _heimdallrHeardCls(ts) {
 +    if (!ts) return 'text-gray-500';
@@ -3400,7 +3436,7 @@ index 0000000..b8fe744
 +        <td class="py-1.5 pr-3 whitespace-nowrap">${_heimdallrTrustCell(a)}</td>
 +        <td class="py-1.5 pr-3 text-gray-400 whitespace-nowrap">${escapeHtml(a.band || '')}</td>
 +        <td class="py-1.5 pr-3">${escapeHtml(String(a.ch ?? ''))}</td>
-+        <td class="py-1.5 pr-3">${escapeHtml(a.sec || '')}${_heimdallrBadges((a.issues || []).filter(c => !(c === 'pmf_off' || c === 'hidden')))}</td>
++        <td class="py-1.5 pr-3">${escapeHtml(a.sec || '')}${_heimdallrBadges((a.issues || []).filter(c => !(c === 'pmf_off' || c === 'hidden')))}${_heimdallrSecNote(a)}</td>
 +        <td class="py-1.5 pr-3 ${a.pmf === 0 ? 'text-amber-400' : 'text-gray-300'}">${escapeHtml(pmfText[a.pmf] ?? '')}</td>
 +        <td class="py-1.5 pr-3 text-gray-400 whitespace-nowrap">${a.rssi != null ? escapeHtml(String(a.rssi)) + ' dBm' : ''}</td>
 +        <td class="py-1.5 pr-3 whitespace-nowrap ${_heimdallrHeardCls(a.last_seen)}">${a.last_seen ? escapeHtml(_cydAgo(Math.max(0, Math.round(Date.now() / 1000 - a.last_seen)))) : ''}${_heimdallrRestartNote(a)}</td>

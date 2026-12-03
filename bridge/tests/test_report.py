@@ -42,7 +42,10 @@ class ReportTest(unittest.TestCase):
                                  "chip": "esp32c5", "focus_channels": [36], "sweep_s": 10,
                                  "heartbeat": {"up_ms": 7200000, "mgmt": 5000, "frames": 42, "dropped": 0,
                                                "n_channels": 13, "sweeps": 7}})
-        write(p("aps.json"), {MINE: {"ssid": "Office WiFi", "ch": 36, "sec": "wpa2", "pmf": 1},
+        write(p("aps.json"), {MINE: {"ssid": "Office WiFi", "ch": 36, "sec": "wpa2", "pmf": 1,
+                                     "sec_changes": [{"ts": NOW - 3600, "sec": ["wpa2", "wpa2/wpa3"], "pmf": [1, 1]},
+                                                     {"ts": NOW - 1800, "sec": ["wpa2/wpa3", "wpa2"], "pmf": [1, 1]},
+                                                     {"ts": NOW - 30 * 86400, "sec": ["open", "wpa2"], "pmf": [0, 1]}]},
                               NEIGHBOUR: {"ssid": "Cafe Guest", "ch": 6, "sec": "open", "pmf": 0, "wps": 1, "tkip": False, "ft": False},
                               "0e:99:88:77:66:56": {"ssid": "", "hidden": True, "ch": 11, "sec": "wpa2", "pmf": 0}})
         write(p("trusted.json"), {"learned": {MINE: {"ssid": "Office WiFi", "how": "learned"}}})
@@ -91,7 +94,8 @@ class ReportTest(unittest.TestCase):
                      "42 deauth/disassoc", "focused on 1 of your channel(s)", "Your networks:   1",
                      "Channel focus:   on, sweep on", "Handshake watch: on", "Leak check:      off",
                      "Sweep:           one other channel every 10 s, 7 visit(s) so far", "Watch/ignore/known entries: 1 / 0 / 1",
-                     "Radios:          3", "Hidden:          1", "WPS on:          1, TKIP allowed: 0, 802.11r: 0", "Your radios:     1 (1 trusted)",
+                     "Radios:          3", "Hidden:          1",
+                     "Security changed: 2 time(s) on 1 radio(s) in 7 days", "WPS on:          1, TKIP allowed: 0, 802.11r: 0", "Your radios:     1 (1 trusted)",
                      "Seen joining:    2", "would lose Wi-Fi 1", "ready 1", "Private address: 1",
                      "Timeline:        1 device(s), events: join 2, kicked 1",
                      "Last 24 h:       1 (high 1)", "Last 7 days:     2 (high 2)"):

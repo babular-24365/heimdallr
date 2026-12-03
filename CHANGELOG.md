@@ -9,6 +9,23 @@ Bridge versions before 0.5.0 are reconstructed from the history: the bridge
 itself reported `0.1.0` until 0.5.0, so a report saying `0.1.0` means "older
 than 0.5.0". Ragnar patches before 0.5.0 show as "applied (before 0.5.0)".
 
+## Bridge 0.14.1, Ragnar patch 0.15.1 (2026-12-03)
+
+- **Transition mode grades Good.** A WPA2/WPA3 transition network was graded
+  Fair, below plain WPA2 (Good), though it's never weaker than WPA2 alone:
+  devices that can use WPA3 do. It now grades Good and keeps its badge,
+  whose note says an attacker can still push devices down to WPA2 and that
+  WPA3 only is Strong once PMF Readiness shows every device can.
+- **Security changes are noted, upgrades too.** On the remote site a
+  network went from Good to Fair overnight with nobody touching the AP: all
+  its radios read WPA2/WPA3, but nothing recorded when that changed, because
+  only weaker settings raise a finding. The bridge now keeps each radio's
+  last five security or PMF changes (`sec_changes` in `aps.json`), Access
+  Points shows "changed 3 h ago: wpa2 → wpa2/wpa3" under a radio of yours
+  for a week (amber after three changes, which suggests the sensor is
+  misreading it), and `--report` counts them.
+- Patch 0.15.1 needs Ragnar `964cb09` or newer, like 0.15.0.
+
 ## Firmware 0.7.0, bridge 0.14.0, Ragnar patch 0.15.0 (2026-12-03)
 
 Tested for a day on the office Pi 5: two busy mornings, wrong-password

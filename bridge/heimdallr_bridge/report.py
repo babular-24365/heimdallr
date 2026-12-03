@@ -224,6 +224,11 @@ def build_report(cfg: dict, now: Optional[float] = None, run: Runner = _run,
     add("  Radios:          %d (%s)" % (len(vals), _counts(Counter(band(a.get("ch")) for a in vals))))
     add("  Security:        %s" % _counts(Counter(a.get("sec") or "?" for a in vals)))
     add("  PMF:             %s" % _counts(Counter(PMF_WORD.get(a.get("pmf"), "?") for a in vals)))
+    week = [c for a in vals for c in (a.get("sec_changes") or [])
+            if isinstance(c, dict) and isinstance(c.get("ts"), (int, float)) and c["ts"] >= now - 7 * 86400]
+    if week:
+        add("  Security changed: %d time(s) on %d radio(s) in 7 days" % (
+            len(week), sum(1 for a in vals if any(c in week for c in (a.get("sec_changes") or [])))))
     add("  Hidden:          %d" % sum(1 for a in vals if a.get("hidden")))
     if any("wps" in a for a in vals):
         add("  WPS on:          %d, TKIP allowed: %d, 802.11r: %d" % (
