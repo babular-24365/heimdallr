@@ -92,8 +92,8 @@ class NeighbourTwinTest(unittest.TestCase):
 
     def test_both_scan_paths_use_it(self):
         src = Path(RAGNAR_DIR, "wifi_defense.py").read_text(encoding="utf-8")
-        self.assertIn("heimdallr_capture.mark_neighbour_twins(result)", src)
-        self.assertIn("return mark_neighbour_twins(result)",
+        self.assertIn("heimdallr_capture.note_deep_cards(heimdallr_capture.mark_neighbour_twins(result))", src)
+        self.assertIn("return note_deep_cards(mark_neighbour_twins(result), raw)",
                       Path(RAGNAR_DIR, "heimdallr_capture.py").read_text(encoding="utf-8"))
 
 

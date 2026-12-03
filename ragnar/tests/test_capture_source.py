@@ -207,7 +207,7 @@ class CaptureSourceTest(unittest.TestCase):
         self.assertEqual(res["interface"], "heimdallr")
         self.assertEqual(res["source"], "heimdallr")
         self.assertIn(res["threat"], ("critical", "warning"))
-        self.assertIn("deep scan not available", res["sensor_note"])
+        self.assertIn("firmware 0.7.0", res["sensor_note"])
         self.assertFalse(res["deep"])
 
 

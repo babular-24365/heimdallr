@@ -89,7 +89,7 @@ class ReportTest(unittest.TestCase):
         for want in ("Bridge service:  active", "Ragnar:          b983b12 2026-11-25", "Ragnar patch:    0.5.0 applied",
                      "Firmware:        0.3.0 on esp32c5", "Uptime:          2.0 h",
                      "42 deauth/disassoc", "focused on 1 of your channel(s)", "Your networks:   1",
-                     "Channel focus:   on, sweep on",
+                     "Channel focus:   on, sweep on", "Handshake watch: on", "Leak check:      off",
                      "Sweep:           one other channel every 10 s, 7 visit(s) so far", "Watch/ignore/known entries: 1 / 0 / 1",
                      "Radios:          3", "Hidden:          1", "WPS on:          1, TKIP allowed: 0, 802.11r: 0", "Your radios:     1 (1 trusted)",
                      "Seen joining:    2", "would lose Wi-Fi 1", "ready 1", "Private address: 1",

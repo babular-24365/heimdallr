@@ -9,6 +9,76 @@ Bridge versions before 0.5.0 are reconstructed from the history: the bridge
 itself reported `0.1.0` until 0.5.0, so a report saying `0.1.0` means "older
 than 0.5.0". Ragnar patches before 0.5.0 show as "applied (before 0.5.0)".
 
+## Firmware 0.7.0, bridge 0.14.0, Ragnar patch 0.15.0 (2026-12-03)
+
+Tested for a day on the office Pi 5: two busy mornings, wrong-password
+tests, deep scans with and without the leak check. Patch 0.15.0 needs Ragnar
+`964cb09` or newer (Ragnar added a Forseti source next to Heimdallr's in
+`watchtower.py`); on an older Ragnar, keep patch 0.14.0 until you update it.
+Bridge 0.14.0 includes 0.13.3's sensor reset.
+
+
+- **Handshakes, PMKIDs and saved-network leaks** (design section 13). The
+  sensor now also looks at data frames and sends a summary of each 4-way
+  handshake message: which message, and whether message 1 carries a PMKID.
+  Never anything crackable: no nonces, MIC, key data or PMKID values leave
+  the sensor. New findings for your networks:
+  - `pmkid_exposed` (low): your AP hands out a PMKID; a **PMKID** badge on
+    the report card for password networks
+  - `pmkid_harvest` (medium, high for 3+ in a minute): its PMKID went to a
+    device that never answered, as PMKID-grabbing tools do
+  - `handshake_harvest` (high; medium when the deauth was your AP's own, at
+    its signal): a device logged in again right after a deauth that wasn't
+    your AP's stale-session deauth
+  - `pnl_leak` (low): one of your devices asks for 4+ networks that aren't
+    yours by name. **Off by default**: tick "Check for leaked saved-network
+    names" in Settings. Only your devices with fixed addresses are read; the
+    names never reach the AI.
+- **Wi-Fi Defense deep scan with the sensor.** Tick Deep scan with the sensor
+  chosen: its handshake summaries (and, with the leak check on, probe
+  requests) are turned into frames for Ragnar's own wifiwatch, so its PMKID
+  harvest, handshake harvest and PNL leak cards work as with a USB adapter.
+  Ragnar's ratings stay; a "Heimdallr:" note is added where Heimdallr reads a
+  card differently (a PMKID is an AP setting; a handshake after your own AP's
+  stale-session deauth is a normal reconnect), for adapters too.
+- **Timeline:** "logged in (full handshake)" and "handshake started but not
+  finished", usually a wrong password. The note appears when the device
+  tries again, when the AP disconnects it right after messages 1-2, or 30 s
+  after message 2 with nothing more: in the office test the AP rejected
+  wrong passwords silently and the phone moved to another network, so the
+  last attempt was never noted. Notes are dated when the attempt started and
+  listed in time order. A disconnect by the AP within 5 s of
+  joining, before any handshake was seen, says "right after joining: often
+  a wrong password" (reasons 14, 15, 23) or "possibly" (reason 2, which is
+  also an ordinary expired session). In the office test a phone given a
+  wrong password was disconnected 4 times with reason 2 one second after
+  joining, and the timeline said nothing about the password.
+- `python3 -m heimdallr_bridge.timeline | head` no longer ends in a
+  `BrokenPipeError`, and an event kind the reader doesn't know prints by name
+  instead of as "left: None".
+- **Settings:** "Watch handshakes" (on) and "Check for leaked saved-network
+  names" (off, asks before turning on). `--report` shows both, and the
+  sensor's data-frame and handshake counters.
+- Explain gets facts and a fixed Check line for each new finding, and for
+  bridge 0.13.1's `deauth_neighbour_stale`.
+- Needs all three: reflash (firmware 0.7.0), update the bridge and the patch.
+
+## Bridge 0.13.3 (2026-12-02)
+
+- **A sensor that goes deaf after a reboot is reset automatically.** After
+  the remote Pi 4 rebooted (a Ragnar update), the XIAO kept blinking but
+  sent nothing over USB, and the tab said "Bridge searching" until someone
+  replugged it. A reset through the USB port's control lines (DTR low, RTS
+  pulsed, as the flashing tools do) brought it back without a replug. The
+  bridge now remembers each sensor that has answered by its USB serial
+  number (`/var/lib/heimdallr/sensors.json`) and, if one is plugged in but
+  sends nothing at all, resets it, at most once every 2 minutes. Other
+  Espressif boards on the Pi (an ESP-SDR, a Huginn) are never reset.
+- **"Sensor not answering" finding.** If a known sensor is still silent
+  after a reset for 5 minutes (`stuck_alert_s`), one medium
+  `sensor_not_answering` finding says so and asks for a replug, so a deaf
+  sensor is never silent. `--report` shows it too.
+
 ## Bridge 0.13.2 (2026-12-02)
 
 - **`--why` shows what the bridge decided at the time.** It used to check

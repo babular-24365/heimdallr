@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "config.h"
+#include "eap.h"
 #include "esp_timer.h"
 #include "focus.h"
 #include "frame.h"
@@ -51,6 +52,7 @@ static atomic_bool   s_busy;       /* from the start until the fdone line is pri
 static atomic_uint   s_gen;        /* bumped at each start, so the callback resets its tables */
 static atomic_uint   s_dropped;
 static uint8_t       s_pin;        /* pinned channel, 0 = plan */
+static atomic_bool   s_probes;     /* deep capture with the leak check on: probe requests too */
 static uint32_t      s_start_ms;
 static uint32_t      s_secs;
 static char          s_id[CAP_ID_LEN];
@@ -69,7 +71,7 @@ static uint32_t now_ms(void)
 static bool wanted(uint8_t sub)
 {
     return sub == 0 || sub == 2 || sub == 5 || sub == 8 || sub == HD_SUB_DISASSOC || sub == 11 ||
-           sub == HD_SUB_DEAUTH;
+           sub == HD_SUB_DEAUTH || (sub == 4 && atomic_load(&s_probes));
 }
 
 /* One beacon per radio per second: true if this one should be sent; *n = beacons it stands for. */
@@ -137,6 +139,9 @@ void hd_capture_sniff(const uint8_t *p, uint32_t len, int8_t rssi, uint8_t ch)
     }
 
     uint16_t n = 1;
+    if (sub == 4 && (len < 26 || p[24] != 0 || p[25] == 0)) {
+        return;   /* wildcard probe request */
+    }
     if (sub == 8 && !beacon_due(p + 16, now, &n)) {
         return; /* counted into the next line for this radio, not dropped */
     }
@@ -168,6 +173,14 @@ void hd_capture_sniff(const uint8_t *p, uint32_t len, int8_t rssi, uint8_t ch)
             e.ssid_len = b.hidden ? 0 : (b.ssid_len > 32 ? 32 : b.ssid_len);
             memcpy(e.ssid, b.ssid, e.ssid_len);
         }
+    } else if (sub == 4) {
+        uint8_t sta[6];
+        char ssid[33];
+        if (!hd_parse_probe_req(p, len, sta, ssid, &e.ssid_len)) {
+            return;   /* a wildcard probe names no network: nothing to learn from it */
+        }
+        e.has_ssid = 2;   /* a name, no security */
+        memcpy(e.ssid, ssid, e.ssid_len);
     }
     if (xQueueSend(s_q, &e, 0) != pdTRUE) {
         atomic_fetch_add(&s_dropped, n);
@@ -195,7 +208,11 @@ static void print_ev(const cap_ev_t *e)
     if (e->has_ssid) {
         char ssid[32 * 6 + 1];
         hd_json_escape(e->ssid, e->ssid_len, ssid, sizeof(ssid));
-        snprintf(extra + k, sizeof(extra) - k, ",\"ss\":\"%s\",\"sec\":\"%s\"", ssid, hd_sec_name(e->sec));
+        if (e->has_ssid == 2) {
+            snprintf(extra + k, sizeof(extra) - k, ",\"ss\":\"%s\"", ssid);
+        } else {
+            snprintf(extra + k, sizeof(extra) - k, ",\"ss\":\"%s\",\"sec\":\"%s\"", ssid, hd_sec_name(e->sec));
+        }
     }
     snprintf(line, sizeof(line), "{\"t\":\"f\",\"k\":%u,\"s\":\"%s\",\"d\":\"%s\",\"b\":\"%s\",\"ch\":%u,\"r\":%d,\"ms\":%lu%s}",
              e->sub, a2, a1, a3, e->ch, e->rssi, (unsigned long)e->ms, extra);
@@ -328,13 +345,18 @@ void hd_capture_cmd(const cJSON *root)
     }
 
     strlcpy(s_id, id->valuestring, sizeof(s_id));
+    hd_config_t cfg;
+    hd_config_get(&cfg);
+    bool deep = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(root, "deep"));
+    atomic_store(&s_probes, deep && cfg.pnl);
     s_secs = (uint32_t)s->valueint;
     s_pin = (uint8_t)pin;
     atomic_store(&s_dropped, 0);
     xQueueReset(s_q);
-    char line[96];
-    snprintf(line, sizeof(line), "{\"t\":\"fstart\",\"id\":\"%s\",\"s\":%lu,\"ch\":%u}", s_id,
-             (unsigned long)s_secs, s_pin);
+    char line[160];
+    snprintf(line, sizeof(line), "{\"t\":\"fstart\",\"id\":\"%s\",\"s\":%lu,\"ch\":%u,\"deep\":%s,\"eapol\":%s,\"probes\":%s}",
+             s_id, (unsigned long)s_secs, s_pin, deep ? "true" : "false", cfg.eapol ? "true" : "false",
+             atomic_load(&s_probes) ? "true" : "false");
     hd_out_line(line);
     if (pin) {
         hd_focus_start(s_pin, s_secs, "capture", 0); /* the hopper stays on it for the window */

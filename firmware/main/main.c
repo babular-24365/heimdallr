@@ -10,6 +10,7 @@
 #include "ap.h"
 #include "capture.h"
 #include "cmd.h"
+#include "eap.h"
 #include "config.h"
 #include "esp_event.h"
 #include "esp_wifi.h"
@@ -27,14 +28,23 @@
 
 static void sniff_cb(void *buf, wifi_promiscuous_pkt_type_t type)
 {
+    const wifi_promiscuous_pkt_t *pkt = (const wifi_promiscuous_pkt_t *)buf;
+    if (type == WIFI_PKT_DATA) {
+        /* Only received while "eapol" is on; anything but a handshake frame
+         * returns within a few byte checks. */
+        if (pkt->rx_ctrl.rx_state == 0) {
+            hd_eap_sniff(pkt->payload, pkt->rx_ctrl.sig_len, (int8_t)pkt->rx_ctrl.rssi, hd_report_channel());
+        }
+        return;
+    }
     if (type != WIFI_PKT_MGMT) {
         return;
     }
-    const wifi_promiscuous_pkt_t *pkt = (const wifi_promiscuous_pkt_t *)buf;
     if (pkt->rx_ctrl.rx_state != 0) {
         return; /* the radio flagged this frame as received with errors */
     }
     hd_report_count_mgmt();
+    hd_eap_probe_sniff(pkt->payload, pkt->rx_ctrl.sig_len, (int8_t)pkt->rx_ctrl.rssi, hd_report_channel());
     hd_ap_sniff(pkt->payload, pkt->rx_ctrl.sig_len, (int8_t)pkt->rx_ctrl.rssi, hd_report_channel());
     hd_sta_sniff(pkt->payload, pkt->rx_ctrl.sig_len, (int8_t)pkt->rx_ctrl.rssi, hd_report_channel());
     hd_join_sniff(pkt->payload, pkt->rx_ctrl.sig_len, (int8_t)pkt->rx_ctrl.rssi, hd_report_channel());
@@ -51,6 +61,20 @@ static void sniff_cb(void *buf, wifi_promiscuous_pkt_type_t type)
         memcpy(f.raw, pkt->payload, f.raw_len);
     }
     hd_report_submit(&f);
+}
+
+void hd_sniffer_apply(void)
+{
+    hd_config_t c;
+    hd_config_get(&c);
+    wifi_promiscuous_filter_t filter = {
+        .filter_mask = WIFI_PROMIS_FILTER_MASK_MGMT | (c.eapol ? WIFI_PROMIS_FILTER_MASK_DATA : 0)};
+    esp_err_t err = esp_wifi_set_promiscuous_filter(&filter);
+    if (err != ESP_OK) {
+        char msg[80];
+        snprintf(msg, sizeof(msg), "frame filter rejected (%s)", esp_err_to_name(err));
+        hd_report_err(msg);
+    }
 }
 
 static esp_err_t tune(uint8_t ch)
@@ -217,8 +241,7 @@ static void wifi_start_sniffer(void)
     }
 #endif
 
-    wifi_promiscuous_filter_t filter = {.filter_mask = WIFI_PROMIS_FILTER_MASK_MGMT};
-    ESP_ERROR_CHECK(esp_wifi_set_promiscuous_filter(&filter));
+    hd_sniffer_apply();
     ESP_ERROR_CHECK(esp_wifi_set_promiscuous_rx_cb(sniff_cb));
     ESP_ERROR_CHECK(esp_wifi_set_promiscuous(true));
 }
@@ -237,6 +260,7 @@ void app_main(void)
     hd_sta_init();
     hd_join_init();
     hd_capture_init();
+    hd_eap_init();
     hd_config_init();
     hd_cmd_start();
 

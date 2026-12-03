@@ -1,4 +1,5 @@
 #include "report.h"
+#include "eap.h"
 
 #include <stdatomic.h>
 #include <stdio.h>
@@ -160,8 +161,9 @@ void hd_report_cfg(void)
     char line[LINE_LEN];
     int n = snprintf(line, sizeof(line),
                      "{\"t\":\"cfg\",\"node\":\"%s\",\"dwell_ms\":%u,\"focus_frames\":%u,\"focus_secs\":%u,"
-                     "\"sweep_s\":%u,\"capture\":true,\"channels\":[",
-                     c.node, c.dwell_ms, c.focus_frames, c.focus_secs, c.sweep_s);
+                     "\"sweep_s\":%u,\"capture\":true,\"deep\":true,\"eapol\":%s,\"pnl\":%s,\"channels\":[",
+                     c.node, c.dwell_ms, c.focus_frames, c.focus_secs, c.sweep_s, c.eapol ? "true" : "false",
+                     c.pnl ? "true" : "false");
     for (int i = 0; i < c.n_channels && n < (int)sizeof(line) - 8; i++) {
         n += snprintf(line + n, sizeof(line) - n, "%s%u", i ? "," : "", c.channels[i]);
     }
@@ -261,19 +263,22 @@ static void print_heartbeat(void)
 {
     hd_config_t c;
     hd_config_get(&c);
-    uint32_t new_aps, new_rand;
+    uint32_t new_aps, new_rand, data, eap, eap_drop, probes;
     hd_ap_new_counts(&new_aps, &new_rand);
-    char line[LINE_LEN + 128];
+    hd_eap_counts(&data, &eap, &eap_drop, &probes);
+    char line[LINE_LEN + 224];
     snprintf(line, sizeof(line),
              "{\"t\":\"hb\",\"node\":\"%s\",\"up_ms\":%lu,\"mgmt\":%u,\"frames\":%u,\"dropped\":%u,\"lines\":%u,"
              "\"out_dropped\":%u,\"ch\":%u,\"n_channels\":%u,\"focus_ch\":%u,\"sweep_s\":%u,\"sweeps\":%u,"
-             "\"aps\":%lu,\"new_aps\":%lu,\"new_aps_rand\":%lu,\"joins\":%lu,\"heap\":%lu}",
+             "\"aps\":%lu,\"new_aps\":%lu,\"new_aps_rand\":%lu,\"joins\":%lu,\"heap\":%lu,"
+             "\"data\":%lu,\"eap\":%lu,\"eap_dropped\":%lu,\"probes\":%lu}",
              c.node, (unsigned long)uptime_ms(), atomic_load(&s_mgmt), atomic_load(&s_frames),
              atomic_load(&s_dropped),
              atomic_load(&s_lines), atomic_load(&s_out_drop), atomic_load(&s_ch), c.n_channels,
              hd_focus_channel(), c.sweep_s, atomic_load(&s_sweeps), (unsigned long)hd_ap_count(),
              (unsigned long)new_aps, (unsigned long)new_rand, (unsigned long)hd_sta_count(),
-             (unsigned long)xPortGetFreeHeapSize());
+             (unsigned long)xPortGetFreeHeapSize(), (unsigned long)data, (unsigned long)eap,
+             (unsigned long)eap_drop, (unsigned long)probes);
     hd_out_line(line);
 }
 
@@ -295,6 +300,7 @@ static void report_task(void *arg)
         hd_ap_poll();
         hd_join_poll();
         hd_sta_poll();
+        hd_eap_poll();
         now = xTaskGetTickCount();
         if ((int32_t)(now - window_end) >= 0) {
             flush_agg();

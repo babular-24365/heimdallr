@@ -157,6 +157,8 @@ Type or send one JSON object per line:
 | `{"cmd":"focus","off":true}` | Ends any focus now and resumes the channel plan |
 | `{"cmd":"set","focus_frames":40,"focus_secs":600}` | Auto focus trigger and duration (saved). `focus_frames: 0` turns auto focus off. |
 | `{"cmd":"set","sweep_s":10}` | Slow sweep (saved): every 10 s, visit one channel outside the list for one dwell. `0` turns it off; otherwise 5 to 3600. |
+| `{"cmd":"set","eapol":true,"pnl":false}` | Handshake summaries (`eapol`, on by default) and the saved-network leak check (`pnl`, off by default), both saved. See [Handshakes and saved networks](#handshakes-and-saved-networks). |
+| `{"cmd":"pnl","macs":["aa:bb:cc:dd:ee:ff"]}` | The devices whose probe requests are summarized while `pnl` is on (up to 32, not saved; the bridge sends them). Answers `{"t":"pnl","devices":N}`. |
 | `{"cmd":"capture","s":15,"ch":0,"id":"a1b2"}` | Wi-Fi Defense capture: one line per frame for `s` seconds (3 to 120); `ch` 0 keeps the channel plan, a channel number stays on it for the window. See [Wi-Fi Defense capture](#wi-fi-defense-capture). |
 | `{"cmd":"capture","off":true}` | Ends a capture now |
 | `{"cmd":"debug","on":true}` | Adds the frame length and first 64 raw bytes (`"raw"`) to each `df` line, for checking unexpected frames. Not saved; off after a reboot. |
@@ -212,9 +214,30 @@ the sensor prints one line per management frame:
   - `ms` is the time since the capture started.
   - Beacons and probe responses add the network name (`ss`) and its security (`sec`).
 - **Beacons:** at most one per radio per second. `n` says how many beacons the line stands for.
-- **Limits:** at most 400 lines a second. Beacons are dropped first, once the second has passed 300 lines, and `fdone` counts the frames dropped. Probe requests and data frames are never sent.
+- **Limits:** at most 400 lines a second. Beacons are dropped first, once the second has passed 300 lines, and `fdone` counts the frames dropped. Data frames are never sent, and probe requests only in a deep capture with the leak check on.
 - **Channels:** with `ch` 0, the sensor keeps its channel plan, including any focus or sweep, and `chs` lists the channels it heard. With a channel number, it focuses there for the window (`"why":"capture"` in the focus line), then goes back to its plan.
 - **Its own work** (deauth lines, AP reports, the detectors) carries on throughout.
+- **Deep scan** (firmware 0.7.0): `"deep":true` in the command adds probe requests that name a network (`k` 4, with `ss`, no `sec`), only when the leak check (`pnl`) is on. Handshake messages come as `eap` lines meanwhile, see below. `fstart` says what's included: `"deep":true,"eapol":true,"probes":false`.
+
+## Handshakes and saved networks
+
+Firmware 0.7.0 also receives data frames, while `eapol` is on, and looks at each for a few bytes: anything that isn't an unencrypted EAPOL-Key frame of 400 bytes or less is dropped at once. Each 4-way handshake message becomes a **summary**:
+
+```json
+{"t":"eap","msg":1,"pmkid":true,"sta":"<device>","bssid":"<AP>","to_ap":false,"ch":11,"rssi":-61,"up_ms":123456}
+```
+
+- `msg` is the handshake message (1 to 4) from the Key Information bits; 0 for other EAPOL-Key frames (group key updates). `pmkid` says whether message 1 carries a PMKID.
+- **Nothing crackable leaves the sensor:** no nonces, MIC, replay counter, key data or PMKID value. The bridge uses the summaries to spot PMKID grabbing and handshake capture.
+- At most 20 lines a second; the rest are counted.
+
+With the **leak check** on (`pnl`, off by default), probe requests that name a network, from the devices the bridge listed with `{"cmd":"pnl"}`, become lines too, each device and name at most once a minute:
+
+```json
+{"t":"probe","sta":"<device>","ss":"<network name>","ch":6,"rssi":-58,"up_ms":123456}
+```
+
+Other devices' probe requests never leave the sensor (except in a deep Wi-Fi Defense capture, above). The heartbeat adds `data` (data frames looked at), `eap`, `eap_dropped` and `probes`; the `cfg` line adds `"deep":true` and the two settings.
 
 ## Defaults
 

@@ -31,6 +31,8 @@ STALE_S = 600           # capture files Ragnar never collected are removed after
 
 # Keys a frame line may carry (anything else from the sensor is dropped).
 FRAME_KEYS = ("t", "k", "s", "d", "b", "ch", "r", "ms", "p", "rc", "n", "ss", "sec")
+# Handshake summaries during a deep capture (firmware 0.7.0+): never anything crackable.
+EAP_KEYS = ("t", "msg", "pmkid", "sta", "bssid", "to_ap", "ch", "rssi")
 
 NO_SENSOR = "The Heimdallr sensor isn't connected to the bridge."
 OLD_FIRMWARE = "Update the Heimdallr sensor's firmware to 0.6.0 or newer to use it with Wi-Fi Defense."
@@ -96,6 +98,7 @@ class CaptureDesk:
             return
         secs = req.get("seconds")
         ch = req.get("channel") or 0
+        deep = req.get("deep") is True
         if (not isinstance(secs, int) or isinstance(secs, bool) or not SECS_MIN <= secs <= SECS_MAX
                 or not isinstance(ch, int) or isinstance(ch, bool) or not 0 <= ch <= 255):
             self._write_error(cap_id, "Capture length must be %d-%d s and the channel 0-255." % (SECS_MIN, SECS_MAX))
@@ -116,10 +119,14 @@ class CaptureDesk:
             log.warning("can't write capture file: %s", exc)
             return
         self.active = {"id": cap_id, "secs": secs, "ch": ch, "fh": fh, "part": part, "lines": 0,
-                       "started": False, "deadline": self._clock() + secs + GRACE_S, "at": round(self._wall())}
+                       "started": False, "deadline": self._clock() + secs + GRACE_S, "at": round(self._wall()),
+                       "deep": deep, "t0": self._clock()}
         log.info("Wi-Fi Defense capture %s: %d s, %s", cap_id, secs, "ch %d" % ch if ch else "channel plan")
         try:
-            send({"cmd": "capture", "s": secs, "ch": ch, "id": cap_id})
+            cmd = {"cmd": "capture", "s": secs, "ch": ch, "id": cap_id}
+            if deep:
+                cmd["deep"] = True
+            send(cmd)
         except OSError:
             self._finish(error=GONE)
 
@@ -134,8 +141,16 @@ class CaptureDesk:
         if t == "f":
             a["fh"].write(json.dumps({k: rec[k] for k in FRAME_KEYS if k in rec}, separators=(",", ":")) + "\n")
             a["lines"] += 1
+        elif t == "eap":
+            if a["deep"] and a["started"]:
+                line = {k: rec[k] for k in EAP_KEYS if k in rec}
+                line["ms"] = int((self._clock() - a["t0"]) * 1000)
+                a["fh"].write(json.dumps(line, separators=(",", ":")) + "\n")
+                a["lines"] += 1
         elif t == "fstart" and rec.get("id") == a["id"]:
             a["started"] = True
+            a["t0"] = self._clock()
+            a["deep_info"] = {k: rec.get(k) for k in ("deep", "eapol", "probes") if k in rec}
         elif t == "fdone" and rec.get("id") == a["id"]:
             self._finish(done=rec)
 
@@ -156,6 +171,8 @@ class CaptureDesk:
         end = {"t": "fdone", "id": a["id"], "secs": a["secs"], "ch": a["ch"], "lines": a["lines"]}
         if done is not None:
             end.update({k: done.get(k) for k in ("dropped", "chs", "why") if k in done})
+        if a.get("deep"):
+            end["deep"] = dict(a.get("deep_info") or {}, asked=True)
         if error:
             end["error"] = error
         try:

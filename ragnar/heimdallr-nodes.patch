@@ -121,7 +121,7 @@ index 9f8996a..50dce9a 100755
              return {**data, "note": "current state only; past scans are not recorded here"}
      except Exception:  # pragma: no cover - shaping is best-effort
 diff --git a/ai_service.py b/ai_service.py
-index 54018f2..153c135 100755
+index 124c390..6dc0e5e 100755
 --- a/ai_service.py
 +++ b/ai_service.py
 @@ -1065,16 +1065,25 @@ If the environment is healthy, say so plainly. Keep it tight and practical."""
@@ -502,10 +502,10 @@ index 54018f2..153c135 100755
          return resp
 diff --git a/docs/heimdallr.md b/docs/heimdallr.md
 new file mode 100644
-index 0000000..4ad72aa
+index 0000000..cb05482
 --- /dev/null
 +++ b/docs/heimdallr.md
-@@ -0,0 +1,171 @@
+@@ -0,0 +1,179 @@
 +# Heimdallr — passive 2.4/5 GHz deauth sensor
 +
 +Heimdallr is a **passive Wi-Fi sensor**: a Seeed XIAO ESP32-C5 cabled to the Pi
@@ -569,6 +569,8 @@ index 0000000..4ad72aa
 +|---|---|---|
 +| `deauth_broadcast` | high | Deauth sent to every device at once: the classic attack pattern |
 +| `deauth_flood` | high | Many deauths from one sender in seconds |
++| `deauth_ap_stale` | medium | Your own AP turning away devices that came back with a session it had ended (arrival, breaks): every frame from your trusted radio, at its own signal |
++| `deauth_neighbour_stale` | low | A neighbour's AP doing the same to its own devices: it can't disconnect yours |
 +| `deauth_ap_handshake` | medium | An AP repeatedly dropping devices for handshake or timeout reasons: usually the AP or a wrong password, not an attack |
 +| `evil_twin` | high | A radio that isn't yours broadcasting one of your network names |
 +| `own_ap_clone` | high | One of your AP radios switching back and forth between two sets of settings: two transmitters share its address |
@@ -579,6 +581,10 @@ index 0000000..4ad72aa
 +| `own_ap_channel_switch` | low | Your AP announced a channel switch: usually radar on a DFS channel, or auto-channel |
 +| `csa_spoof` | high | A fake channel switch: your AP stayed on its channel, or the announcement's signal wasn't your AP's |
 +| `join_flood` | medium–high | An AP flooded with join requests from made-up devices; high for your own APs |
++| `pmkid_exposed` | low | Your AP hands out a PMKID (fast roaming / PMKSA caching): crackable offline if the password is weak |
++| `pmkid_harvest` | medium–high | Your AP's PMKID went to a device that never answered: how PMKID-grabbing tools work |
++| `handshake_harvest` | medium–high | A device logged in again right after a deauth that wasn't your AP's own (deauth-and-capture) |
++| `pnl_leak` | low | One of your devices asks for its saved networks by name; only with the leak check on in Settings |
 +| `heimdallr_disconnect`, `heimdallr_watch` | low–medium | Single disconnects, in the Troubleshoot profile or for watched devices |
 +
 +## Alert profiles
@@ -645,8 +651,10 @@ index 0000000..4ad72aa
 +- the status line lists the channels heard, and says if the sensor dropped
 +  frames (it sends at most 400 a second), which makes the counts a lower
 +  bound
-+- Airtime & link quality, Client isolation and the deep scan still need a
-+  USB adapter, and the sensor can't hear 6 GHz
++- Airtime & link quality and Client isolation still need a USB adapter, and
++  the sensor can't hear 6 GHz. The **deep scan** works with firmware 0.7.0:
++  the sensor sends handshake summaries (never anything crackable), and the
++  PNL leak check needs the leak check on in Heimdallr Settings
 +- the sensor keeps doing its own job meanwhile, so an attack can show up in
 +  Wi-Fi Defense and in Heimdallr's Findings
 +
@@ -679,10 +687,10 @@ index 0000000..4ad72aa
 +three bytes before they reach the AI.
 diff --git a/heimdallr_capture.py b/heimdallr_capture.py
 new file mode 100644
-index 0000000..993ec7c
+index 0000000..a733b14
 --- /dev/null
 +++ b/heimdallr_capture.py
-@@ -0,0 +1,214 @@
+@@ -0,0 +1,382 @@
 +"""Heimdallr sensor as a capture source for WiFi Defense (Heimdallr patch).
 +
 +WiFi Defense normally needs a USB adapter in monitor mode. The Heimdallr sensor
@@ -698,13 +706,22 @@ index 0000000..993ec7c
 +``wifi_defense._frame_to_event()`` makes, and runs ``wifi_defense.analyze()``
 +unchanged.
 +
-+What it can't do: Airtime & link quality, Client isolation and the deep scan
-+need data frames, which the sensor doesn't send; and the sensor has no 6 GHz.
++Deep scan (firmware 0.7.0+): the sensor adds a summary of each 4-way handshake
++message (which message, whether a PMKID was present; never anything
++crackable) and, when the owner turned Heimdallr's saved-network leak check on,
++the probe requests that name a network. ``wifiwatch_frames()`` builds minimal
++802.11 frames from those lines and feeds them to Ragnar's own wifiwatch, so the
++deep-scan cards (PMKID harvest, handshake harvest, PNL leak) come from the same
++code as with a USB adapter.
++
++What it can't do: Airtime & link quality and Client isolation need all data
++frames, which the sensor doesn't send; and the sensor has no 6 GHz.
 +"""
 +
 +import json
 +import os
 +import secrets
++import struct
 +import time
 +
 +IFACE = "heimdallr"
@@ -719,7 +736,10 @@ index 0000000..993ec7c
 +MONITOR_NOTE = ("No need: the Heimdallr sensor is always listening. Choose it and press Scan.")
 +DATA_FRAMES_NOTE = ("This needs a USB adapter in monitor mode: the Heimdallr sensor only "
 +                    "sends management frames.")
-+DEEP_NOTE = "deep scan not available with the Heimdallr sensor (it needs EAPOL frames)"
++DEEP_NOTE = "deep scan needs the sensor's firmware 0.7.0 or newer (it adds handshake summaries)"
++EAPOL_OFF_NOTE = "deep scan: handshake checks are off in Heimdallr Settings, so PMKID and handshake capture weren't checked"
++PNL_OFF_NOTE = ("deep scan: the saved-network leak check is off (Heimdallr Settings), so leaks weren't "
++                "checked; no result there doesn't mean no leaks")
 +
 +_KINDS = {0: "assoc_req", 2: "reassoc_req", 5: "probe_resp", 8: "beacon",
 +          10: "disassoc", 11: "auth", 12: "deauth"}
@@ -778,8 +798,9 @@ index 0000000..993ec7c
 +    return [ev] + [dict(ev) for _ in range(copies - 1)]
 +
 +
-+def read_capture(path, t0):
-+    """Parse a finished capture file -> (events, done-line dict)."""
++def read_capture(path, t0, raw=None):
++    """Parse a finished capture file -> (events, done-line dict). With ``raw``
++    (a list), every frame and eap line is also appended to it, for the deep scan."""
 +    events, done = [], {}
 +    with open(path, encoding="utf-8") as fh:
 +        for line in fh:
@@ -791,12 +812,16 @@ index 0000000..993ec7c
 +                continue
 +            if rec.get("t") == "f":
 +                events.extend(line_to_events(rec, t0))
++                if raw is not None:
++                    raw.append(rec)
++            elif rec.get("t") == "eap" and raw is not None:
++                raw.append(rec)
 +            elif rec.get("t") == "fdone":
 +                done = rec
 +    return events, done
 +
 +
-+def capture(seconds, channel=None, directory=None, sleep=time.sleep, clock=time.monotonic):
++def capture(seconds, channel=None, directory=None, sleep=time.sleep, clock=time.monotonic, deep=False, raw=None):
 +    """Ask the bridge for a capture and wait for it -> (events, done) or {"error": ...}."""
 +    directory = directory or CAPTURE_DIR
 +    if not os.path.isdir(directory):
@@ -804,6 +829,8 @@ index 0000000..993ec7c
 +                         "sudo systemctl start heimdallr-bridge." % directory}
 +    cap_id = secrets.token_hex(6)
 +    req = {"id": cap_id, "seconds": int(seconds), "channel": int(channel or 0)}
++    if deep:
++        req["deep"] = True
 +    tmp = os.path.join(directory, ".request-%s.tmp" % cap_id)
 +    final = os.path.join(directory, "capture-%s.jsonl" % cap_id)
 +    t0 = time.time()
@@ -820,7 +847,7 @@ index 0000000..993ec7c
 +                             "Check it with: journalctl -u heimdallr-bridge -n 30"}
 +        sleep(POLL_S)
 +    try:
-+        events, done = read_capture(final, t0)
++        events, done = read_capture(final, t0, raw)
 +    finally:
 +        try:
 +            os.remove(final)
@@ -880,29 +907,178 @@ index 0000000..993ec7c
 +    return result
 +
 +
++# -- deep scan: frames for wifiwatch -------------------------------------------------
++
++def _mac_bytes(mac):
++    try:
++        b = bytes(int(x, 16) for x in (mac or "").split(":"))
++    except ValueError:
++        return None
++    return b if len(b) == 6 else None
++
++
++def _freq(ch):
++    if not isinstance(ch, int) or ch <= 0:
++        return None
++    if ch == 14:
++        return 2484
++    return 2407 + 5 * ch if ch < 14 else 5000 + 5 * ch
++
++
++# Key Information for 4-way messages 1-4 (pairwise, HMAC-SHA1/AES): ack / mic / secure / install bits.
++_KEY_INFO = {1: 0x008A, 2: 0x010A, 3: 0x13CA, 4: 0x030A}
++_ZERO_PMKID_KDE = bytes([0xDD, 0x14, 0x00, 0x0F, 0xAC, 0x04]) + bytes(16)
++
++
++def frame_bytes(rec):
++    """A minimal 802.11 frame (no radiotap) standing for one sensor line, or
++    None. Only what wifiwatch reads is real: addresses, reason code, network
++    name, which handshake message and whether a PMKID was present. Nonces, MIC
++    and the PMKID itself are zeros: the sensor never sends them."""
++    seq = b"\x00\x00"
++    if rec.get("t") == "eap":
++        msg, sta, bssid = rec.get("msg"), _mac_bytes(rec.get("sta")), _mac_bytes(rec.get("bssid"))
++        if msg not in _KEY_INFO or sta is None or bssid is None:
++            return None
++        to_ap = rec.get("to_ap") is True
++        hdr = bytes([0x08, 0x01 if to_ap else 0x02, 0, 0])
++        hdr += (bssid + sta + bssid) if to_ap else (sta + bssid + bssid)
++        kd = _ZERO_PMKID_KDE if msg == 1 and rec.get("pmkid") is True else b""
++        key = (bytes([2]) + struct.pack(">HH", _KEY_INFO[msg], 16) + bytes(8 + 32 + 16 + 8 + 8 + 16)
++               + struct.pack(">H", len(kd)) + kd)
++        eapol = bytes([2, 3]) + struct.pack(">H", len(key)) + key
++        return hdr + seq + bytes([0xAA, 0xAA, 0x03, 0, 0, 0, 0x88, 0x8E]) + eapol
++    k = rec.get("k")
++    a1, a2, a3 = _mac_bytes(rec.get("d")), _mac_bytes(rec.get("s")), _mac_bytes(rec.get("b"))
++    if a1 is None or a2 is None or a3 is None:
++        return None
++    prot = 0x40 if rec.get("p") else 0
++    if k in (10, 12):
++        rc = rec.get("rc") if isinstance(rec.get("rc"), int) else 0
++        return bytes([0xC0 if k == 12 else 0xA0, prot, 0, 0]) + a1 + a2 + a3 + seq + struct.pack("<H", rc)
++    if k == 4 and isinstance(rec.get("ss"), str) and rec["ss"]:
++        ss = rec["ss"].encode("utf-8")[:32]
++        return bytes([0x40, 0, 0, 0]) + a1 + a2 + a3 + seq + bytes([0, len(ss)]) + ss
++    return None
++
++
++def wifiwatch_frames(raw, t0):
++    """(frame bytes, time, frequency) for each line wifiwatch's deep-scan
++    detectors use (deauth/disassoc, probe requests, handshake messages), in order."""
++    out = []
++    for rec in sorted(raw, key=lambda r: r.get("ms") if isinstance(r.get("ms"), (int, float)) else 0):
++        frame = frame_bytes(rec)
++        if frame is not None:
++            ms = rec.get("ms") if isinstance(rec.get("ms"), (int, float)) else 0
++            out.append((frame, t0 + ms / 1000.0, _freq(rec.get("ch"))))
++    return out
++
++
++def _trusted_radios():
++    """Your trusted AP radios (Heimdallr's trust), for the notes on deep-scan cards."""
++    try:
++        import heimdallr_view as v
++        settings = v._settings(v._read_json(v.CONFIG_PATH))
++        aps = v._read_json(v.APS_PATH)
++        aps = aps if isinstance(aps, dict) else {}
++        trust = v._read_json(v.TRUST_PATH)
++        learned = trust.get('learned') if isinstance(trust, dict) and isinstance(trust.get('learned'), dict) else {}
++        return {b for b, a in aps.items() if isinstance(a, dict)
++                and v._trust_state(b, a.get('ssid'), settings, learned) in ('manual', 'learned', 'same_ap')}
++    except Exception:
++        return set()
++
++
++STALE_REASONS = (2, 6, 7)
++PMKID_CARD_NOTE = ("Heimdallr: putting a PMKID in the first handshake message is an AP setting, not an "
++                   "attack by itself (Heimdallr lists it as pmkid_exposed). Heimdallr alerts when that "
++                   "message goes unanswered, which is how PMKID-grabbing tools work.")
++STALE_CARD_NOTE = ("Heimdallr: the deauth before this handshake came from your own AP with a stale-session "
++                   "reason, so this is most likely an ordinary reconnect. If you can't account for it, treat "
++                   "it as a capture.")
++
++
++def note_deep_cards(result, raw=None, trusted=None):
++    """Ragnar's deep-scan cards keep Ragnar's rating; this adds a Heimdallr note
++    where Heimdallr's sharper rule reads it differently (design 13.4)."""
++    if not isinstance(result, dict) or not isinstance(result.get("detections"), list):
++        return result
++    last_deauth = {}
++    if raw:
++        trusted = _trusted_radios() if trusted is None else trusted
++        for rec in raw:
++            if rec.get("t") == "f" and rec.get("k") in (10, 12):
++                last_deauth[(rec.get("d") or "").lower()] = rec
++    for d in result["detections"]:
++        note = None
++        if d.get("type") == "pmkid_harvest":
++            note = PMKID_CARD_NOTE
++        elif d.get("type") == "handshake_harvest":
++            rec = last_deauth.get((d.get("station") or "").lower())
++            src = ((rec or {}).get("s") or "").lower()
++            if rec and src == (rec.get("b") or "").lower() and src in (trusted or set()) \
++                    and rec.get("rc") in STALE_REASONS:
++                note = STALE_CARD_NOTE
++        if note and note not in (d.get("detail") or ""):
++            d["detail"] = ("%s · %s" % (d["detail"], note)) if d.get("detail") else note
++            d["heimdallr_note"] = note
++    return result
++
++
++def _deep_notes(done, status):
++    """Why a deep scan with the sensor checked less than it could."""
++    if not ((status or {}).get("node_config") or {}).get("deep") is True:
++        return [DEEP_NOTE]
++    info = done.get("deep") if isinstance(done.get("deep"), dict) else {}
++    notes = []
++    if info.get("eapol") is False:
++        notes.append(EAPOL_OFF_NOTE)
++    if info.get("probes") is False:
++        notes.append(PNL_OFF_NOTE)
++    return notes
++
++
 +def do_scan(seconds, channel=None, deep=False):
 +    """WiFi Defense's do_scan() for the sensor: same result shape, same analyze()."""
 +    import wifi_defense
-+    got = capture(seconds, channel)
++    status = _read_status() if deep else None
++    supported = bool(((status or {}).get("node_config") or {}).get("deep") is True)
++    raw = [] if deep and supported else None
++    t0 = time.time()
++    got = capture(seconds, channel, deep=deep and supported, raw=raw)
 +    if isinstance(got, dict):
 +        return got
 +    events, done = got
 +    result = wifi_defense.analyze(events, baseline=wifi_defense.get_baseline(), window_secs=seconds,
 +                                  thresholds=wifi_defense.get_thresholds())
 +    result["deep"] = False
++    if raw is not None:
++        watch = wifi_defense._new_wifiwatch()
++        if watch is not None:
++            try:
++                for frame, ts, freq in wifiwatch_frames(raw, t0):
++                    watch.handle(frame, ts, freq)
++                extra = wifi_defense._wifiwatch_detections(getattr(watch, "_ragnar_alerts", []))
++                if extra:
++                    result["detections"].extend(extra)
++                    result["threat"] = wifi_defense._threat_level(result["detections"])
++                result["deep"] = True
++            except Exception:
++                pass
++    notes = _deep_notes(done, status) if deep else []
 +    result.update({
 +        "interface": IFACE, "monitor": None, "seconds": seconds, "channel": channel,
 +        "timestamp": int(time.time()), "source": "heimdallr",
 +        "channels_heard": done.get("chs") or [], "dropped": done.get("dropped") or 0,
-+        "sensor_note": source_note(done, channel) + ("; " + DEEP_NOTE if deep else ""),
++        "sensor_note": "; ".join([source_note(done, channel)] + notes),
 +    })
-+    return mark_neighbour_twins(result)
++    return note_deep_cards(mark_neighbour_twins(result), raw)
 diff --git a/heimdallr_view.py b/heimdallr_view.py
 new file mode 100644
-index 0000000..9c414ef
+index 0000000..c2a561d
 --- /dev/null
 +++ b/heimdallr_view.py
-@@ -0,0 +1,1564 @@
+@@ -0,0 +1,1646 @@
 +#!/usr/bin/env python3
 +"""heimdallr_view.py — read-only view of Heimdallr sensor nodes for the Mesh tab.
 +
@@ -931,7 +1107,7 @@ index 0000000..9c414ef
 +import time
 +
 +# Version of this Heimdallr patch to Ragnar (heimdallr_bridge --report reads it).
-+VERSION = '0.14.0'
++VERSION = '0.15.0'
 +
 +STATUS_PATH = '/var/lib/heimdallr/status.json'
 +APS_PATH = '/var/lib/heimdallr/aps.json'
@@ -1101,6 +1277,8 @@ index 0000000..9c414ef
 +        'distrusted_bssids': lst(cfg.get('distrusted_bssids')),
 +        'focus_own_channels': bool(cfg.get('focus_own_channels')),
 +        'focus_sweep': cfg.get('focus_sweep', True) is not False,
++        'watch_handshakes': cfg.get('watch_handshakes', True) is not False,
++        'pnl_check': cfg.get('pnl_check') is True,
 +        'profile': alerts.get('profile') if alerts.get('profile') in PROFILES else 'alert',
 +        'watch': lst(alerts.get('watch')),
 +        'ignore': lst(alerts.get('ignore')),
@@ -1146,6 +1324,9 @@ index 0000000..9c414ef
 +           'with it on.'),
 +    'hidden': (None, 'Hidden', 'Hiding the name adds no security, and devices ask for it by name wherever '
 +               'they go.'),
++    'pmkid': ('fair', 'PMKID', 'Puts a PMKID in the first handshake message (PMKSA caching or fast roaming), '
++              'so anyone in range can try to crack the password offline without a device joining. A long '
++              'random password makes that impractical; WPA3 avoids it.'),
 +}
 +CARD_LIMITS = ("A grade can't see the Wi-Fi password's strength, or which login method an Enterprise "
 +               "network uses: check those too.")
@@ -1171,6 +1352,8 @@ index 0000000..9c414ef
 +        issues.append('ft')
 +    if a.get('hidden'):
 +        issues.append('hidden')
++    if a.get('pmkid') and sec in ('wpa2', 'wpa2/wpa3'):
++        issues.append('pmkid')                     # a PMKID only helps crack a password (PSK)
 +    caps = [ISSUES[i][0] for i in issues if ISSUES[i][0]]
 +    if caps:
 +        return min(caps, key=GRADES.index), issues
@@ -1333,7 +1516,8 @@ index 0000000..9c414ef
 +
 +def update_settings(payload, path=None):
 +    """Validate and merge settings into the bridge config; returns the new settings.
-+    Keys (all optional): own_ssids, profile, focus_own_channels, focus_sweep, watch, ignore,
++    Keys (all optional): own_ssids, profile, focus_own_channels, focus_sweep, watch_handshakes,
++    pnl_check, watch, ignore,
 +    and the single actions trust / untrust (one BSSID). Other config keys are
 +    kept as they are. Raises ValueError for invalid input."""
 +    path = path or CONFIG_PATH
@@ -1387,6 +1571,11 @@ index 0000000..9c414ef
 +        cfg['focus_own_channels'] = bool(payload['focus_own_channels'])
 +    if 'focus_sweep' in payload:
 +        cfg['focus_sweep'] = bool(payload['focus_sweep'])
++    for key in ('watch_handshakes', 'pnl_check'):
++        if key in payload:
++            if not isinstance(payload[key], bool):
++                raise ValueError('%s must be true or false' % key)
++            cfg[key] = payload[key]
 +    if 'watch' in payload:
 +        alerts['watch'] = _clean_macs(payload['watch'], prefixes=True)
 +    if 'ignore' in payload:
@@ -1499,6 +1688,11 @@ index 0000000..9c414ef
 +        for e in reversed([e for e in d.get('events') or [] if isinstance(e, dict)]):
 +            out = {k: e.get(k) for k in ('ts', 'last_ts', 'kind', 'ssid', 'bssid', 'from', 'ch',
 +                                          'rssi', 'reason', 'why', 'count', 'sub')}
++            if e.get('kind') == 'handshake':
++                out['why'] = 'logged in (full handshake)'
++            elif e.get('kind') == 'handshake_incomplete':
++                out['why'] = ('handshake started but not finished (messages %s): usually a wrong password'
++                              % '-'.join(str(x) for x in e.get('msgs') or []))
 +            out['ap'] = ap_label(e.get('bssid'))
 +            out['radio'] = radio(e.get('bssid'))
 +            if e.get('from'):
@@ -1675,6 +1869,10 @@ index 0000000..9c414ef
 +        "Heimdallr can't see your AP's own log. Look in it for disconnects around this time. "
 +        "If they're there, your AP sent these frames: normal. If they aren't, the frames were "
 +        "spoofed: treat it as an attack.",
++    'deauth_neighbour_stale':
++        "A neighbour's AP can only disconnect its own devices. If any of your devices lost Wi-Fi at this "
++        "time, the frames weren't what they seem: treat it as an attack. If one of your own radios shows "
++        "here as a neighbour's, it isn't trusted yet: check it and click Trust in Access Points.",
 +    'deauth_flood':
 +        "Without PMF anyone can forge deauths, so Heimdallr can't prove who sent them. Look in "
 +        "your AP's own log for disconnects around this time. If they're there and the sender is "
@@ -1714,6 +1912,20 @@ index 0000000..9c414ef
 +    'join_flood':
 +        "Many join requests from random addresses within seconds is what flooding tools make. If "
 +        "your devices had trouble connecting at this time, treat it as an attack.",
++    'pmkid_exposed':
++        "Not an attack. If the network's password is long and random, a PMKID can't be cracked in "
++        "practice. If it isn't, change it, or move to WPA3.",
++    'pmkid_harvest':
++        "Look for a device you don't know joining your network around this time. If the AP's client "
++        "list shows nobody new, a tool grabbed the PMKID: change the network's password to a long "
++        "random one, or move to WPA3.",
++    'handshake_harvest':
++        "The deauth before this handshake wasn't your AP's own. If your AP's log doesn't show it "
++        "disconnecting this device, someone forced it to reconnect to capture its handshake: treat it "
++        "as an attack, and make sure the password is long and random.",
++    'pnl_leak':
++        "On that device, forget networks it no longer uses and turn off auto-join for open ones. If "
++        "you can't tell which device it is, find it by its address in your AP's client list.",
 +}
 +
 +
@@ -1835,9 +2047,13 @@ index 0000000..9c414ef
 +        info = device_info(m)
 +        allev = [e for e in (tl.get(m) or {}).get('events') or [] if isinstance(e, dict)]
 +        kinds = {k: sum(int(e.get('count') or 1) for e in allev if e.get('kind') == k)
-+                 for k in ('join', 'roam', 'kicked', 'left')}
++                 for k in ('join', 'roam', 'kicked', 'left', 'handshake', 'handshake_incomplete')}
 +        facts = ['Recorded: %d join(s), %d roam(s), %d disconnect(s) by an AP, %d time(s) it left on its own.'
 +                 % (kinds['join'], kinds['roam'], kinds['kicked'], kinds['left'])]
++        if kinds['handshake'] or kinds['handshake_incomplete']:
++            facts.append('Handshakes: %d finished (logged in), %d started but not finished. Handshakes that stop '
++                         'after message 2 usually mean a wrong password or a security setting the device '
++                         "doesn't support." % (kinds['handshake'], kinds['handshake_incomplete']))
 +        why = {}
 +        for e in allev:
 +            if e.get('kind') in ('kicked', 'left') and e.get('why'):
@@ -1872,11 +2088,18 @@ index 0000000..9c414ef
 +                                         'own_sec', 'own_pmf', 'was') if want.get(k) is not None}
 +    subject['time'] = time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(want['ts']))
 +    subject['summary'] = _mask(want.get('summary'))
++    if want.get('detector') == 'pnl_leak':
++        # The network names a device asks for are often homes and hotels: never to the model.
++        subject['summary'] = ("Your device asked by name for %s networks that aren't yours."
++                              % (want.get('network_count') or 'several'))
 +    if want.get('detector') == 'deauth_ap_stale' and isinstance(subject['summary'], str):
 +        # The AP-log check is added as fixed text after the answer (explain_footer):
 +        # small models turn "if the log doesn't show it" into a claim about a log
 +        # they have never seen.
 +        subject['summary'] = re.split(r";\s*if the APs?'s? own logs?", subject['summary'])[0]
++    if want.get('detector') == 'deauth_neighbour_stale' and isinstance(subject['summary'], str):
++        # Same reason: "if one of your devices was disconnected" is in the fixed Check line.
++        subject['summary'] = re.split(r";\s*if one of your devices", subject['summary'])[0]
 +    if isinstance(want.get('reasons'), dict):
 +        subject['reasons'] = {_reason(k): n for k, n in want['reasons'].items()}
 +    if want.get('reason') is not None:
@@ -1912,7 +2135,9 @@ index 0000000..9c414ef
 +            'related_findings': related, 'sensor': sensor}
 +
 +
-+NEW_DETECTORS = ('karma_ap', 'beacon_flood', 'join_flood', 'csa_spoof', 'own_ap_channel_switch')
++NEW_DETECTORS = ('karma_ap', 'beacon_flood', 'join_flood', 'csa_spoof', 'own_ap_channel_switch',
++                 'pmkid_exposed', 'pmkid_harvest', 'handshake_harvest', 'pnl_leak',
++                 'deauth_neighbour_stale')
 +RESTART_NEAR_S = 300      # a restart this close to a finding is mentioned in its facts
 +
 +
@@ -2022,6 +2247,30 @@ index 0000000..9c414ef
 +    elif det == 'own_ap_channel_switch':
 +        facts.append('The AP announced a move to ch %s. Access points do this after detecting radar on a DFS '
 +                     'channel (52-144) or when auto-channel picks a better one.' % (f.get('to') or '?'))
++    elif det == 'pmkid_exposed':
++        facts.append("This is a setting of the owner's AP, not an attack: it includes a PMKID in the first "
++                     'handshake message (PMKSA caching or fast roaming). Anyone in range can take a PMKID and '
++                     'try to crack the network password offline; with a long random password that is '
++                     'impractical. Heimdallr never stores the PMKID itself.')
++    elif det == 'pmkid_harvest':
++        facts.append("The owner's AP sent the first handshake message, with a PMKID, %s time(s) within a minute "
++                     'to %s device(s) that never answered with message 2 within 2 s. PMKID-grabbing tools join, '
++                     'take that message and leave. A device walking out of range, or the sensor missing a weak '
++                     "device's answer, can also leave one unanswered: one is weak evidence, several within a "
++                     'minute are strong. Heimdallr never stores the PMKID itself.'
++                     % (f.get('unanswered') or 1, f.get('devices') or 1))
++    elif det == 'handshake_harvest':
++        facts.append('The device completed handshake messages %s, %s s after a %s deauth that was NOT the '
++                     "owner's AP turning away a stale session. Forcing a reconnect lets an attacker capture "
++                     'the handshake to crack the password offline (deauth-and-capture). Heimdallr never '
++                     'stores handshake contents.'
++                     % ('-'.join(str(m) for m in f.get('msgs') or []) or 'several', f.get('deauth_lead_s', '?'),
++                        f.get('deauth') or 'unicast'))
++    elif det == 'pnl_leak':
++        facts.append("One of the owner's devices asked by name for %s networks that aren't the owner's within "
++                     '5 minutes (the names are not shown here). Devices that name their saved networks can be '
++                     'lured by an evil twin using one of those names. The usual fix is on the device: forget '
++                     'old networks, no auto-join for open ones.' % (f.get('network_count') or 'several'))
 +    new_kind = det in NEW_DETECTORS
 +    if isinstance(f.get('reasons'), dict):
 +        facts.append('Reason codes: %s.' % '; '.join('%s x%s' % (_reason(k), n) for k, n in f['reasons'].items()))
@@ -2036,6 +2285,14 @@ index 0000000..9c414ef
 +                     'associated") describe the session, NOT an unauthorized device. Normal at arrival, after '
 +                     'breaks and after lunch. Nobody has checked the AP\'s own log: you do not have it, so '
 +                     'never say what it shows.')
++    if det == 'deauth_neighbour_stale':
++        facts.append('Heimdallr rated this low because every frame came from an access point that is NOT the '
++                     'owner\'s (a neighbour\'s, heard beaconing), sent as that AP itself, with stale-session '
++                     'reasons, at about the signal of its own beacons: the neighbour\'s AP turning away its own '
++                     'devices that came back with a session it had ended. A deauth sent under a neighbour AP\'s '
++                     'address can only disconnect devices joined to THAT AP; the owner\'s devices ignore it. It '
++                     'is not about the owner\'s network. Nobody has checked whether any of the owner\'s devices '
++                     'lost Wi-Fi at that time: you do not know, so never say whether they did.')
 +    ap = aps.get(bssid) or aps.get(src) or {}
 +    # Signal check: deauths "from" an AP that arrive about as strongly as that
 +    # AP's own beacons most likely came from it; a forger elsewhere usually
@@ -2448,6 +2705,7 @@ index 0000000..9c414ef
 +        'last_forget': (status or {}).get('last_forget') if isinstance(status, dict) else None,
 +        'last_fresh': (status or {}).get('last_fresh') if isinstance(status, dict) else None,
 +        'untrusted': sum(1 for a in aps if a['trust'] in ('untrusted', 'distrusted')),
++        'deep': (status or {}).get('deep') if isinstance(status, dict) else None,
 +    }
 +
 +    return {
@@ -2498,13 +2756,13 @@ index 9356cd1..29df004 100755
  
  
 diff --git a/watchtower.py b/watchtower.py
-index 7b1553c..9c83376 100755
+index 0f1ba54..72c0cc1 100755
 --- a/watchtower.py
 +++ b/watchtower.py
-@@ -225,6 +225,11 @@ DEFAULT_SOURCES = {
-     # second WiFi-Defense vantage point.
-     'cydsensor': {'label': 'CYD Sensor (2.4 GHz WiFi Defense)',
-                   'paths': ['/var/log/ragnar/cydsensor.jsonl']},
+@@ -230,6 +230,11 @@ DEFAULT_SOURCES = {
+     # with severity medium/high/critical and target = the impersonated BSSID. docs/forseti.md.
+     'forseti': {'label': 'Forseti (crystal-fingerprint evil twins, HackRF)',
+                 'paths': ['/var/log/ragnar/forseti.jsonl']},
 +    # Heimdallr deauth sensor (XIAO ESP32-C5 on USB, heimdallr-bridge.service):
 +    # every deauth/disassoc with sender, target, reason and signal on 2.4 + 5 GHz,
 +    # scored by the bridge (detector deauth_flood joins wifi_dos incidents).
@@ -2514,10 +2772,10 @@ index 7b1553c..9c83376 100755
  
  # Directories globbed for `*.jsonl`; the basename becomes the source name. This is
 diff --git a/web/index_modern.html b/web/index_modern.html
-index dd7ea11..4a61004 100644
+index dfbfc43..089a933 100644
 --- a/web/index_modern.html
 +++ b/web/index_modern.html
-@@ -4084,9 +4084,9 @@
+@@ -4085,9 +4085,9 @@
                  <div class="overflow-x-auto">
                      <table class="w-full text-sm">
                          <thead><tr class="text-left text-gray-400 border-b border-slate-800">
@@ -2529,7 +2787,7 @@ index dd7ea11..4a61004 100644
                      </table>
                  </div>
              </div>
-@@ -4441,6 +4441,7 @@
+@@ -4442,6 +4442,7 @@
                      <button id="mesh-nav-transfer" onclick="showMeshView('transfer')" class="px-3 py-1.5 rounded-lg text-sm bg-slate-700 text-gray-300 hover:text-white transition-colors">File Transfer<span id="mesh-inbox-badge" class="hidden ml-1.5 text-xs bg-amber-500 text-slate-900 font-bold px-1.5 rounded-full">0</span></button>
                      <button id="mesh-nav-share" onclick="showMeshView('share')" class="px-3 py-1.5 rounded-lg text-sm bg-slate-700 text-gray-300 hover:text-white transition-colors">Mesh Share</button>
                      <button id="mesh-nav-cyd" onclick="showMeshView('cyd')" class="px-3 py-1.5 rounded-lg text-sm bg-slate-700 text-gray-300 hover:text-white transition-colors">CYD Nodes</button>
@@ -2537,7 +2795,7 @@ index dd7ea11..4a61004 100644
                  </div>
              </div>
  
-@@ -4819,6 +4820,183 @@
+@@ -4820,6 +4821,191 @@
                  </div>
              </div><!-- /mesh-view-cyd -->
  
@@ -2686,6 +2944,14 @@ index dd7ea11..4a61004 100644
 +                            <p id="heimdallr-set-sweep-now" class="text-xs text-gray-500 mt-1 ml-12"></p>
 +                        </div>
 +
++                        <div class="mt-4">
++                            <label class="flex items-start gap-2 text-sm cursor-pointer"><input id="heimdallr-set-handshakes" type="checkbox" class="mt-1 rounded bg-slate-900 border-slate-700">
++                                <span><span class="text-gray-200">Watch handshakes</span> <span class="text-gray-500">— alerts when someone grabs your network's PMKID or forces devices to reconnect to capture their handshake (both are ways to crack the Wi-Fi password offline). The sensor sends only which handshake message it heard, never anything crackable.</span></span></label>
++                            <label class="flex items-start gap-2 text-sm cursor-pointer mt-2"><input id="heimdallr-set-pnl" type="checkbox" class="mt-1 rounded bg-slate-900 border-slate-700">
++                                <span><span class="text-gray-200">Check for leaked saved-network names</span> <span class="text-gray-500">— off by default. Reports when one of your devices asks for 4 or more networks that aren't yours by name, which is what an evil twin needs to lure it. Reads only your own devices' requests; also lets a Wi-Fi Defense deep scan with the sensor check every nearby device.</span></span></label>
++                            <p id="heimdallr-set-deep-now" class="text-xs text-gray-500 mt-1 ml-6"></p>
++                        </div>
++
 +                        <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mt-4">
 +                            <div>
 +                                <div class="font-semibold text-sm mb-1">Watch list</div>
@@ -2716,17 +2982,17 @@ index dd7ea11..4a61004 100644
 +                    </div>
 +                </div>
 +            </div><!-- /mesh-view-heimdallr -->
-+            <script src="/web/scripts/heimdallr.js?v=0.14.0" defer></script>
++            <script src="/web/scripts/heimdallr.js?v=0.15.0" defer></script>
 +
              <!-- File Transfer view -->
              <div id="mesh-view-transfer" class="hidden">
                  <div class="glass rounded-xl p-6">
 diff --git a/web/scripts/heimdallr.js b/web/scripts/heimdallr.js
 new file mode 100644
-index 0000000..1d266c2
+index 0000000..b8fe744
 --- /dev/null
 +++ b/web/scripts/heimdallr.js
-@@ -0,0 +1,731 @@
+@@ -0,0 +1,755 @@
 +// Heimdallr Nodes tab (Ragnar Mesh → Heimdallr Nodes): passive 2.4/5 GHz deauth
 +// sensors on USB, read through the Heimdallr bridge's files by heimdallr_view.py.
 +// Kept in its own file, like skyview.js, so Ragnar's own script and its cache
@@ -3224,6 +3490,8 @@ index 0000000..1d266c2
 +    roam: ['text-sky-400', 'Roamed'],
 +    kicked: ['text-red-400', 'Disconnected by AP'],
 +    left: ['text-amber-400', 'Left'],
++    handshake: ['text-green-300', 'Logged in'],
++    handshake_incomplete: ['text-amber-400', 'Login not finished'],
 +};
 +
 +// -- Device names: hints for unnamed devices, and naming them in Heimdallr -------
@@ -3400,6 +3668,15 @@ index 0000000..1d266c2
 +        sp.textContent = t;
 +        sp.className = 'text-xs mt-1 ml-12 ' + (s.focus_own_channels && !own.sweep_s ? 'text-amber-400' : 'text-gray-500');
 +    }
++    const deep = own.deep || {};
++    const dn = document.getElementById('heimdallr-set-deep-now');
++    if (dn) {
++        let t = '';
++        if (deep.supported === false) t = "This sensor doesn't send handshake summaries yet: update its firmware to 0.7.0 or later with the web flasher.";
++        else if (deep.supported && deep.pnl_check) t = `Leak check on: watching ${deep.pnl_devices || 0} of your devices with fixed addresses.`;
++        dn.textContent = t;
++        dn.className = 'text-xs mt-1 ml-6 ' + (deep.supported === false ? 'text-amber-400' : 'text-gray-500');
++    }
 +    const ro = d.settings_writable === false;
 +    document.getElementById('heimdallr-settings-readonly')?.classList.toggle('hidden', !ro);
 +    const save = document.getElementById('heimdallr-set-save');
@@ -3428,6 +3705,17 @@ index 0000000..1d266c2
 +        sweep.disabled = !s.focus_own_channels;
 +        if (focus) focus.onchange = () => { sweep.disabled = !focus.checked; };
 +    }
++    const hs = document.getElementById('heimdallr-set-handshakes');
++    if (hs) hs.checked = s.watch_handshakes !== false;
++    const pnl = document.getElementById('heimdallr-set-pnl');
++    if (pnl) {
++        pnl.checked = !!s.pnl_check;
++        pnl.onchange = () => {
++            if (pnl.checked && !window.confirm('Check for leaked saved-network names?\n\nThe sensor will read the network names your own devices (fixed addresses only) ask for by name, and report a device that names 4 or more networks that aren\'t yours. Those names (often homes and hotels) appear in the finding. Passers-by are never read, and the names never reach the AI.\n\nIn a Wi-Fi Defense deep scan with the sensor, every nearby device\'s probe requests are checked, as with a USB adapter.')) {
++                pnl.checked = false;
++            }
++        };
++    }
 +    const w = document.getElementById('heimdallr-set-watch');
 +    if (w) w.value = (s.watch || []).join('\n');
 +    const ig = document.getElementById('heimdallr-set-ignore');
@@ -3444,6 +3732,8 @@ index 0000000..1d266c2
 +        profile,
 +        focus_own_channels: !!(document.getElementById('heimdallr-set-focus') || {}).checked,
 +        focus_sweep: !!(document.getElementById('heimdallr-set-sweep') || {}).checked,
++        watch_handshakes: !!(document.getElementById('heimdallr-set-handshakes') || {}).checked,
++        pnl_check: !!(document.getElementById('heimdallr-set-pnl') || {}).checked,
 +        watch: lines('heimdallr-set-watch'),
 +        ignore: lines('heimdallr-set-ignore'),
 +    };
@@ -3459,7 +3749,7 @@ index 0000000..1d266c2
 +    });
 +}
 diff --git a/web/scripts/ragnar_modern.js b/web/scripts/ragnar_modern.js
-index 4b0c0e1..502b38e 100644
+index 3932def..18c8fc1 100644
 --- a/web/scripts/ragnar_modern.js
 +++ b/web/scripts/ragnar_modern.js
 @@ -5356,7 +5356,7 @@ async function wifidefAnalyzeAI() {
@@ -3536,7 +3826,7 @@ index 4b0c0e1..502b38e 100644
          <td class="py-1 pr-2">${a.channel == null ? '—' : a.channel}</td>
          <td class="py-1 pr-2">${a.rssi == null ? '—' : a.rssi + ' dBm'}</td>
          <td class="py-1 pr-2">${a.beacons}</td></tr>`).join('');
-@@ -28990,8 +28997,8 @@ let _xferPollTimer = null;
+@@ -29048,8 +29055,8 @@ let _xferPollTimer = null;
  
  // Toggle the Ragnar Mesh sub-views (Overview / File Transfer / Mesh Share).
  function showMeshView(view) {
@@ -3547,7 +3837,7 @@ index 4b0c0e1..502b38e 100644
      Object.entries(views).forEach(([k, id]) => document.getElementById(id)?.classList.toggle('hidden', k !== view));
      Object.entries(navs).forEach(([k, id]) => {
          const el = document.getElementById(id);
-@@ -29006,6 +29013,10 @@ function showMeshView(view) {
+@@ -29064,6 +29071,10 @@ function showMeshView(view) {
      else _xferStopPolling();
      if (view === 'share') loadMeshShare();
      if (view === 'cyd') { loadCydNodes(); loadCydTokens(); }
@@ -3558,7 +3848,7 @@ index 4b0c0e1..502b38e 100644
  }
  
  // ── CYD hybrid nodes ─────────────────────────────────────────────────────────
-@@ -33387,7 +33398,8 @@ function displayAIInsights(insights) {
+@@ -33445,7 +33456,8 @@ function displayAIInsights(insights) {
                  const bs = pd.by_severity || {};
                  postureStat.textContent = `— ${pd.total_alerts || 0} alert(s)`
                      + (bs.critical ? ` · ${bs.critical} critical` : '')
@@ -3569,7 +3859,7 @@ index 4b0c0e1..502b38e 100644
              postureSection.style.display = 'block';
          } else if (postureSection) {
 diff --git a/webapp_modern.py b/webapp_modern.py
-index de28a63..b2c3201 100755
+index 04563eb..fedd995 100755
 --- a/webapp_modern.py
 +++ b/webapp_modern.py
 @@ -64,6 +64,7 @@ import cyd_node
@@ -3580,7 +3870,7 @@ index de28a63..b2c3201 100755
  import meshtastic_node
  from safe_vault import SafeVault, SafeError, SafeLockedError
  from wifi_interfaces import gather_wifi_interfaces, gather_ethernet_interfaces, is_ethernet_available, get_active_ethernet_interface
-@@ -3708,6 +3709,37 @@ def cyd_nodes():
+@@ -3710,6 +3711,37 @@ def cyd_nodes():
                      'serial': _cyd_bridge.status()})
  
  
@@ -3618,7 +3908,7 @@ index de28a63..b2c3201 100755
  @app.route('/api/cyd/serial/toggle', methods=['POST'])
  def cyd_serial_toggle():
      """Enable/disable the USB-serial bridge (persisted in config)."""
-@@ -31560,9 +31592,14 @@ def _build_ai_posture():
+@@ -31562,9 +31594,14 @@ def _build_ai_posture():
              wt = _wt_get()
              summ = wt.summary()
              recent = wt.recent(limit=12, min_severity=None)
@@ -3635,7 +3925,7 @@ index de28a63..b2c3201 100755
              'total_alerts': summ.get('total', 0),
              'worst': summ.get('worst'),
              'by_severity': summ.get('by_severity', {}),
-@@ -31573,6 +31610,9 @@ def _build_ai_posture():
+@@ -31575,6 +31612,9 @@ def _build_ai_posture():
                          'codes': a.get('codes'), 'title': a.get('title')}
                         for a in recent],
          }
@@ -3645,7 +3935,7 @@ index de28a63..b2c3201 100755
      except Exception as exc:
          logger.debug(f"[ai] posture build failed: {exc}")
          return None
-@@ -31745,6 +31785,13 @@ def _wifidef_ai_context(wids, airtime, isolation):
+@@ -31747,6 +31787,13 @@ def _wifidef_ai_context(wids, airtime, isolation):
                   'detail': d.get('detail')}
                  for d in (wids.get('detections') or [])[:20]],
          }
@@ -3659,7 +3949,7 @@ index de28a63..b2c3201 100755
      if isinstance(airtime, dict) and (airtime.get('aps') or airtime.get('findings')):
          ctx['airtime'] = {
              'frames': airtime.get('frames'),
-@@ -31790,6 +31837,15 @@ def ai_wifidef_analyze():
+@@ -31792,6 +31839,15 @@ def ai_wifidef_analyze():
          if not context:
              return jsonify({'enabled': True, 'analysis': None,
                              'message': 'Run a WiFi Defense scan first, then Analyze with AI.'})
@@ -3675,7 +3965,7 @@ index de28a63..b2c3201 100755
          analysis = ai_service.analyze_wifi_defense(context)
          return jsonify({
              'enabled': True,
-@@ -31801,6 +31857,72 @@ def ai_wifidef_analyze():
+@@ -31803,6 +31859,72 @@ def ai_wifidef_analyze():
          return jsonify({'error': str(e)}), 500
  
  
@@ -3748,7 +4038,7 @@ index de28a63..b2c3201 100755
  @app.route('/api/ai/network-summary')
  def get_ai_network_summary():
      """Get AI-generated network security summary"""
-@@ -32023,6 +32145,8 @@ _CHAT_TOOL_ROUTES = {
+@@ -32025,6 +32147,8 @@ _CHAT_TOOL_ROUTES = {
      'get_incidents':            ('GET',  '/api/net/incidents'),
      'get_scan_status':          ('GET',  '/api/scan/status'),
      'get_wifi_status':          ('GET',  '/api/wifi/scan-control'),
@@ -3757,7 +4047,7 @@ index de28a63..b2c3201 100755
      'run_network_scan':         ('GET',  '/api/scan/combined-network'),
      'start_vulnerability_scan': ('POST', '/api/manual/scan/vulnerability'),
      'deep_scan_host':           ('POST', '/api/scan/deep'),
-@@ -32106,6 +32230,32 @@ def _chat_dispatch(tool, args, cookie):
+@@ -32108,6 +32232,32 @@ def _chat_dispatch(tool, args, cookie):
              return {'ok': False, 'error': str(exc)}
      method, path = route
      body = {}
@@ -3791,7 +4081,7 @@ index de28a63..b2c3201 100755
          ip = str((args or {}).get('ip', '')).strip()
          if not ip:
 diff --git a/wifi_defense.py b/wifi_defense.py
-index eac6b54..7a22df2 100755
+index eac6b54..ef176a3 100755
 --- a/wifi_defense.py
 +++ b/wifi_defense.py
 @@ -231,6 +231,13 @@ def list_monitor_capable():
@@ -3978,13 +4268,14 @@ index eac6b54..7a22df2 100755
      watch = _new_wifiwatch() if deep else None
      capfn = ((lambda m, s, channel=None: _capture(m, s, channel=channel, watch=watch))
               if watch is not None else _capture)
-@@ -2311,6 +2392,11 @@ def do_scan(interface, seconds=15, channel=None, auto_enable=True, deep=False):
+@@ -2311,6 +2392,12 @@ def do_scan(interface, seconds=15, channel=None, auto_enable=True, deep=False):
      result.update({"interface": interface, "monitor": mon,
                     "seconds": seconds, "channel": channel,
                     "timestamp": int(time.time())})
-+    try:  # Heimdallr patch: evil twins on networks that aren't yours become warnings
++    try:  # Heimdallr patch: evil twins on networks that aren't yours become warnings;
++        # deep-scan cards get Heimdallr's note where its rule reads them differently
 +        import heimdallr_capture
-+        result = heimdallr_capture.mark_neighbour_twins(result)
++        result = heimdallr_capture.note_deep_cards(heimdallr_capture.mark_neighbour_twins(result))
 +    except Exception:
 +        pass
      return result

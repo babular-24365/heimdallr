@@ -59,6 +59,8 @@ static void load_defaults(hd_config_t *c)
     c->focus_frames = CONFIG_HEIMDALLR_FOCUS_FRAMES;
     c->focus_secs = CONFIG_HEIMDALLR_FOCUS_SECS;
     c->sweep_s = CONFIG_HEIMDALLR_SWEEP_S;
+    c->eapol = true;
+    c->pnl = false;
 
     uint8_t mac[6] = {0};
     esp_read_mac(mac, ESP_MAC_WIFI_STA);
@@ -77,6 +79,8 @@ static void save(const hd_config_t *c)
     nvs_set_u16(h, "ffr", c->focus_frames);
     nvs_set_u16(h, "fsec", c->focus_secs);
     nvs_set_u16(h, "swp", c->sweep_s);
+    nvs_set_u8(h, "eap", c->eapol ? 1 : 0);
+    nvs_set_u8(h, "pnl", c->pnl ? 1 : 0);
     nvs_commit(h);
     nvs_close(h);
 }
@@ -121,6 +125,13 @@ void hd_config_init(void)
     }
     if (nvs_get_u16(h, "swp", &v) == ESP_OK && (v == 0 || (v >= HD_SWEEP_S_MIN && v <= HD_SWEEP_S_MAX))) {
         s_cfg.sweep_s = v;
+    }
+    uint8_t b;
+    if (nvs_get_u8(h, "eap", &b) == ESP_OK) {
+        s_cfg.eapol = b != 0;
+    }
+    if (nvs_get_u8(h, "pnl", &b) == ESP_OK) {
+        s_cfg.pnl = b != 0;
     }
     nvs_close(h);
 }

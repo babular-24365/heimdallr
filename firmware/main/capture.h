@@ -11,9 +11,12 @@
  * USB monitor adapter). The sensor keeps doing its own work meanwhile.
  *
  * {"cmd":"capture","s":15,"ch":0,"id":"abc123"}   ch 0 = keep the channel plan
+ * {"cmd":"capture",...,"deep":true}               also probe requests naming a network (k 4, with
+ *                                                  "ss"), only when the leak check ("pnl") is on.
+ *                                                  Handshakes come as eap lines (eap.h) meanwhile.
  * {"cmd":"capture","off":true}                     end the current capture now
  *
- * {"t":"fstart","id":"abc123","s":15,"ch":0}
+ * {"t":"fstart","id":"abc123","s":15,"ch":0,"deep":false,"eapol":true,"probes":false}
  * {"t":"f","k":12,"s":"<sender>","d":"<receiver>","b":"<bssid>","ch":6,"r":-61,"ms":1234,"p":1,"rc":7}
  *     k: management subtype (0 assoc req, 2 reassoc req, 5 probe response,
  *        8 beacon, 10 disassoc, 11 auth, 12 deauth); p: protected frame;

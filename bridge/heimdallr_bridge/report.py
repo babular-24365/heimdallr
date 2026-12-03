@@ -164,6 +164,10 @@ def build_report(cfg: dict, now: Optional[float] = None, run: Runner = _run,
         heard = status.get("last_heard")
         age = "%ds ago" % (now - heard) if isinstance(heard, (int, float)) else "never"
         add("  State:           %s, last heard %s" % (status.get("state") or "?", age))
+        stuck = status.get("sensor_stuck")
+        if isinstance(stuck, dict) and status.get("state") == "searching":
+            add("  NOT ANSWERING:   plugged in, silent for %s s after %s remote reset(s); replug it"
+                % (stuck.get("silent_s", "?"), stuck.get("resets", "?")))
         add("  Firmware:        %s on %s" % (status.get("fw_version") or "?", status.get("chip") or "?"))
         up = hb.get("up_ms")
         add("  Uptime:          %s" % ("%.1f h" % (up / 3600000.0) if isinstance(up, (int, float)) else "?"))
@@ -180,6 +184,15 @@ def build_report(cfg: dict, now: Optional[float] = None, run: Runner = _run,
                 add("  Sweep:           one other channel every %d s, %s visit(s) so far" % (sweep, hb.get("sweeps", "?")))
             else:
                 add("  Sweep:           off: other channels go unheard")
+        deep = status.get("deep") if isinstance(status.get("deep"), dict) else {}
+        if deep.get("supported"):
+            hs = status.get("handshakes") if isinstance(status.get("handshakes"), dict) else {}
+            add("  Handshakes:      %s data frames checked, %s handshake messages (%s dropped), %s full handshakes" % (
+                hb.get("data", "?"), hb.get("eap", "?"), hb.get("eap_dropped", "?"), hs.get("full_handshakes", "?")))
+            add("  PMKIDs:          %s first messages with a PMKID, %s unanswered" % (
+                hs.get("pmkid_m1", "?"), hs.get("unanswered", "?")))
+        elif status.get("fw_version"):
+            add("  Handshakes:      not in this firmware (0.7.0 or later)")
     else:
         add("  No status file yet: the bridge hasn't run, or can't write %s" % cfg.get("status_file"))
 
@@ -192,6 +205,8 @@ def build_report(cfg: dict, now: Optional[float] = None, run: Runner = _run,
                                                   len(cfg.get("distrusted_bssids") or [])))
     add("  Channel focus:   %s" % (("on, sweep " + ("on" if cfg.get("focus_sweep", True) else "off"))
                                      if cfg.get("focus_own_channels") else "off"))
+    add("  Handshake watch: %s" % ("on" if cfg.get("watch_handshakes", True) else "off"))
+    add("  Leak check:      %s" % ("on" if cfg.get("pnl_check") else "off"))
     add("  Watch/ignore/known entries: %d / %d / %d" % (len(alerts.get("watch") or []),
                                                        len(alerts.get("ignore") or []),
                                                        len(cfg.get("known") or {})))

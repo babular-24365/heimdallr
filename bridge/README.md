@@ -25,6 +25,12 @@ What it does:
    - `own_ap_channel_switch` (low) when one of your APs announces a channel switch; `csa_spoof` (high) when it stays on the old channel 10 s after the switch was due, or the announcement's signal is far from its usual one
    - `join_flood` (high for your APs, medium for others): 50 or more join requests from 20 or more devices in 10 s; restart notes apply
 8. **Keeps a timeline per device** in `/var/lib/heimdallr/timeline.json`: when it joined which AP, roamed (and from where), was disconnected by the AP or left, with the reason in plain English. Repeats within a minute are merged with a count; 40 events per device, 300 devices, 7 days. Shown in the Timeline section of Ragnar's Heimdallr Nodes tab, or `python3 -m heimdallr_bridge.timeline [mac]`. The sensor hops channels, so it catches part of each device's story; channel focus catches far more.
+   **Handshakes and saved networks** (firmware 0.7.0, `handshakes.py`): the sensor sends a summary of each 4-way handshake message (which one, and whether message 1 carries a PMKID; never anything crackable). For your own networks:
+   - `pmkid_exposed` (low, once a day per radio): one of your radios puts a PMKID in handshake message 1 (PMKSA caching or fast roaming). Not an attack, but crackable offline with a weak password. The report card shows a **PMKID** badge on password networks.
+   - `pmkid_harvest`: your AP sent message 1 with a PMKID to a device that never answered within 2 s, which is how PMKID-grabbing tools work. One is `medium` (the sensor may have missed a weak device's answer), 3 or more within a minute `high`.
+   - `handshake_harvest`: a device completed 2+ handshake messages within 10 s of a deauth to it that wasn't your AP's own stale-session deauth: deauth-and-capture. `high`; `medium` when the deauth came from your AP at its own signal for another reason (a restart looks like that). After a genuine stale-session deauth the reconnect is normal and only counted.
+   - `pnl_leak` (low, once a day per device), only with `pnl_check` on: one of your devices (fixed address) asked by name for 4+ networks that aren't yours within 5 minutes. The bridge sends the sensor the list of your devices; nobody else's requests are read.
+   - `watch_handshakes` (default on) and `pnl_check` (default off) are the Settings tick boxes. The timeline shows "logged in (full handshake)" and "handshake started but not finished", which usually means a wrong password (noted when the device tries again, when the AP disconnects it within 10 s, or 30 s after message 2 with nothing more, since many APs reject a wrong password silently). A disconnect by the AP within 5 s of joining, with no handshake seen, says "right after joining: often a wrong password" (reasons 14, 15, 23) or "possibly" (reason 2).
 9. **Can focus the sensor on your channels** (`focus_own_channels`). Deauth attacks on your network happen on your APs' channels, so listening only there catches far more. Turning it off restores the sensor's previous channel list. While focused, the **slow sweep** (`focus_sweep`, on by default) has the sensor visit one other channel every 10 seconds, so an impersonator of your network on another channel is still heard within a few minutes. It needs firmware 0.5.0 or later, and `--report` says when it's off or unavailable.
 10. **Applies config changes live.** The bridge checks its config file every few seconds and applies changes to the alert profile, thresholds, AP names, your networks, trust and channel focus without a restart. The port, Ragnar's folder and file paths still need `sudo systemctl restart heimdallr-bridge`.
 11. **Keeps a status file,** `/var/lib/heimdallr/status.json`: connected or searching, the port, the node name, firmware version and its latest heartbeat.
@@ -157,6 +163,8 @@ Example findings (made-up addresses):
 | `clients_file` | `/var/lib/heimdallr/clients.json` | Devices seen joining, with PMF support |
 | `capture_dir` | `/run/heimdallr` | Wi-Fi Defense capture requests and files (in memory) |
 | `rescan_s`, `silence_s` | 5, 90 | How often to look for the sensor; reconnect after this long without hearing from it |
+| `sensors_file` | `/var/lib/heimdallr/sensors.json` | USB serial numbers of sensors that have answered. Only these are ever reset when they're plugged in but silent (at most once every 2 minutes) |
+| `stuck_alert_s` | 300 | A known sensor silent this long, even after a reset: one medium `sensor_not_answering` finding asking for a replug |
 
 Most changes apply within a few seconds without a restart (see point 9 above); the port, `ragnar_dir` and file paths need `sudo systemctl restart heimdallr-bridge`.
 
@@ -164,7 +172,8 @@ Most changes apply within a few seconds without a restart (see point 9 above); t
 
 - **Ports in use are skipped.** Before opening a port, the bridge checks whether another program already has it open (Ragnar's CYD link, its wardriving monitor, a terminal). If so, it leaves it alone.
 - **Ports it holds are locked.** It locks the port it uses, so programs that respect serial locks stay away.
-- **Other Espressif boards are left alone.** They're asked for `hello` once and closed again if they don't answer as Heimdallr.
+- **Other Espressif boards are left alone.** They're asked for `hello` once and closed again if they don't answer as Heimdallr. They're never reset.
+- **A deaf sensor is reset (bridge 0.13.3).** After the Pi reboots, a XIAO can keep running (light blinking) while its USB output stays stuck. If a sensor the bridge has talked to before (known by its USB serial number) is plugged in but sends nothing at all, the bridge restarts it through the USB port's control lines, the way flashing tools do, at most once every 2 minutes. If it's still silent 5 minutes later, a medium `sensor_not_answering` finding asks you to replug it.
 - **The CYD is a different kind of device.** It uses a CP210x/CH34x USB chip, which the bridge doesn't look at, and Ragnar's CYD link doesn't look at the XIAO's built-in USB.
 - **Not yet verified:** Ragnar's wardriving monitor also claims Espressif boards. Check on the Pi with wardriving on.
 
