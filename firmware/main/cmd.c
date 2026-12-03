@@ -5,6 +5,7 @@
 
 #include "ap.h"
 #include "capture.h"
+#include "eap.h"
 #include "cJSON.h"
 #include "config.h"
 #include "driver/usb_serial_jtag.h"
@@ -93,11 +94,32 @@ static void handle_set(const cJSON *root)
         c.sweep_s = (uint16_t)sw->valueint;
     }
 
+    const cJSON *eapol = cJSON_GetObjectItemCaseSensitive(root, "eapol");
+    if (eapol != NULL) {
+        if (!cJSON_IsBool(eapol)) {
+            hd_report_err("eapol must be true or false");
+            return;
+        }
+        c.eapol = cJSON_IsTrue(eapol);
+    }
+    const cJSON *pnl = cJSON_GetObjectItemCaseSensitive(root, "pnl");
+    if (pnl != NULL) {
+        if (!cJSON_IsBool(pnl)) {
+            hd_report_err("pnl must be true or false");
+            return;
+        }
+        c.pnl = cJSON_IsTrue(pnl);
+    }
+
     char err[96];
     if (hd_config_set(&c, err, sizeof(err)) != ESP_OK) {
         hd_report_err(err);
         return;
     }
+    if (!c.pnl) {
+        hd_eap_pnl_clear();   /* leak check off: no probe request leaves the sensor */
+    }
+    hd_sniffer_apply();
     hd_report_cfg();
 }
 
@@ -165,6 +187,8 @@ static void handle_line(char *line)
         hd_out_line(msg);
     } else if (strcmp(cmd->valuestring, "capture") == 0) {
         hd_capture_cmd(root);
+    } else if (strcmp(cmd->valuestring, "pnl") == 0) {
+        hd_eap_pnl_cmd(root);
     } else if (strcmp(cmd->valuestring, "aps") == 0) {
         hd_ap_request_dump();
     } else if (strcmp(cmd->valuestring, "reset") == 0) {

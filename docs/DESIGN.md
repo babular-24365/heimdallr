@@ -431,3 +431,110 @@ Heimdallr already has a list of your networks (the Nodes tab's settings, `own_ss
 - **Networks that aren't yours:** the finding stays, as a warning (`neighbour_twin`, "Untrusted radio on a network that isn't yours"), with "press Trust current APs to add it. If you can't identify it, treat it as an evil twin."
 - **No list of your networks set** (or Ragnar without Heimdallr): unchanged.
 - **Scores:** the ESP32 attack-tool verdict doesn't score it, as it doesn't score a duplicate SSID; the Pineapple verdict scores it as a duplicate SSID (8, against 16 for an evil twin). The Report labels it "NOT YOUR NETWORK".
+
+## 13. Deep scan with the sensor: handshakes, PMKIDs and leaked network lists (designed 2026-12-01: firmware 0.7.0, bridge 0.14.0, patch 0.15.0)
+
+Goal: everything Ragnar's Wi-Fi Defense **deep scan** gives with a monitor-mode adapter also works with the sensor, with nothing to set up, and Heimdallr itself watches for the same attacks around the clock.
+
+### 13.1 What Ragnar's deep scan needs
+
+A deep scan (`do_scan(deep=True)`) captures management frames plus EAPOL data frames and feeds every raw frame to Ragnar's `wifiwatch` (`python/wifiwatch.py`, `WifiWatch.handle(raw, ts)`). Wi-Fi Defense keeps only the three detectors its normal scan doesn't have (`_WIFIWATCH_KEEP`):
+
+| wifiwatch detector | Severity there | Frames it needs | Fires when |
+|---|---|---|---|
+| `pmkid_harvest` | critical | EAPOL message 1 from the AP, with or without a PMKID in its key data | any message 1 carries a PMKID |
+| `handshake_harvest` | critical | deauth/disassoc frames, then EAPOL messages to and from that device | 2+ handshake messages for a device within 10 s of a deauth to it |
+| `pnl_leak` | warning | probe requests with a network name | one device (not a randomized address) asks for 4+ different names within 5 minutes |
+
+The sensor sends management frames only (`WIFI_PROMIS_FILTER_MASK_MGMT` in `main.c`), and its capture lines leave out probe requests, so today `heimdallr_capture.do_scan()` returns a normal scan with "deep scan not available with the Heimdallr sensor (it needs EAPOL frames)".
+
+### 13.2 Rule one: never collect anything crackable
+
+A captured 4-way handshake (nonces + MIC) or a PMKID is exactly what an attacker cracks offline for the Wi-Fi password. Heimdallr must detect those being collected without collecting them itself. The firmware therefore sends a **summary** of each EAPOL-Key frame and drops the rest on the sensor:
+- which message (1-4, from the Key Information bits, the same way wifiwatch works it out)
+- whether message 1 carries a PMKID (a yes/no, never the 16-byte value)
+- the device, the AP, the direction, protected or not, channel, signal, time
+- never the nonces, MIC, replay counter, key data or the PMKID itself
+
+Nothing that leaves the sensor, and so nothing in a log, a finding, a report or the AI's context, can be used to crack a password.
+
+### 13.3 Firmware 0.7.0
+
+- **Data frames, EAPOL only.** The promiscuous filter adds `WIFI_PROMIS_FILTER_MASK_DATA`. The receive callback checks a data frame in a few byte comparisons (frame type, MAC header length from the DS and QoS bits, LLC/SNAP `AA AA 03 00 00 00 88 8E`) and returns at once for anything else, before any copy or queue. Encrypted data never gets past the first check (protected bit set).
+- **New line `"t":"eap"`:** `{"t":"eap","msg":1,"pmkid":true,"sta":"…","bssid":"…","to_ap":false,"ch":11,"rssi":-61,"up_ms":…}`. Always on, outside captures too: joins happen a few times a minute at most, so the line rate is small. Rate cap: 20 lines a second, with a `eap_dropped` count in the heartbeat.
+- **Probe requests (only when the leak check is on, 13.6):** in a capture with `"deep":true` (13.4), the capture sends `f` lines for probe requests with their network name, like the other management frames. Outside captures, the sensor sends a probe-request summary only for devices the bridge has asked about (13.5, `pnl_watch`), never for every passer-by. With the leak check off, the sensor sends no probe requests at all.
+- **Heartbeat:** `data_seen` (data frames checked), `eap_seen`, `eap_dropped`, so a busy channel's load shows in `--report`.
+- **Config:** `eapol` (default on) and `pnl` (default **off**), settable over serial like `sweep_s`. Older bridges ignore the new lines.
+- **Unknown to test first:** the cost of looking at every data frame on a busy office channel. The callback must stay well under the frame rate; if it doesn't, the plan B is to check only frames short enough to be EAPOL-Key (under about 300 bytes), which drops nearly all bulk data at the length check.
+
+### 13.4 Wi-Fi Defense deep scan with the sensor (patch 0.15.0)
+
+Turnkey means: tick **Deep scan** with the sensor chosen and get the same cards as with an adapter.
+- `heimdallr_capture.do_scan(deep=True)` sends `{"cmd":"capture",…,"deep":true}`. The capture then includes EAPOL summaries, and probe requests when the leak check is on. With it off, the deep scan runs the handshake and PMKID checks only and the result says "Saved-network leak check is off (Heimdallr Settings)", so a clean result isn't mistaken for "no leaks".
+- The patch builds a minimal 802.11 frame from each summary (a probe request with its SSID element; a deauth with its reason; an EAPOL-Key frame with the right Key Information bits and, for a PMKID, a PMKID KDE filled with zeros) and feeds it to the same `WifiWatch` (`wifi_defense._new_wifiwatch()`), then folds the results in with `_wifiwatch_detections()`. wifiwatch itself is not changed, so Ragnar's cards, scores and Report work as they do with an adapter.
+- The zeroed PMKID and absent nonces are fine for wifiwatch: it only checks that a PMKID element is there.
+- The "deep scan not available" note goes away for firmware 0.7.0+; older firmware keeps it, with "update the sensor's firmware to 0.7.0".
+- The HaleHound 24/7 watch and Ragnar's CYD action already ask for a deep scan; with 0.7.0 they get one from the sensor too.
+- Wi-Fi Defense's own rules are kept as they are, including their critical ratings. Heimdallr's sharper versions (13.5) explain the difference: on a busy network, wifiwatch's `handshake_harvest` also fires on ordinary reconnects after an AP's own deauths, and its `pmkid_harvest` on any AP that includes a PMKID. The deep-scan cards get a Heimdallr note when the bridge's verdict for the same device and time is milder ("Heimdallr: this followed your AP's own stale-session deauth"), never by hiding the card.
+
+### 13.5 Always-on detectors in the bridge (bridge 0.14.0)
+
+Heimdallr watches for these all day, with rules that know which APs are yours and which deauths were your APs' own:
+
+- **`pmkid_exposed` (low, once a day per radio):** one of your radios includes a PMKID in handshake message 1. That's an AP setting (PMKSA caching or fast roaming), not an attack, but it means anyone in range can get something crackable without a device joining. Report card badge "PMKID". Fix: a long random passphrase, or WPA3.
+- **`pmkid_harvest` (high):** your AP sends message 1 with a PMKID to a device that never answers with message 2 within 2 seconds, for 3 or more devices within a minute, or 3 or more times to one device. That's the pattern of PMKID-grabbing tools: they join, take message 1 and leave. One or two unanswered (a device walking out of range) is `medium`, following the rule that a false positive beats a missed attack. The sensor may miss a weak device's message 2, so the finding says how many devices the sensor did hear answering.
+- **`handshake_harvest` (high):** a device completes 2+ handshake messages within 10 seconds of a deauth to it, **and that deauth didn't fit the stale-session rule** (from an address that isn't your trusted radio, at the wrong signal, a broadcast flood, or a reason that isn't stale-session). That's deauth-and-capture. After your own AP's genuine stale-session deauth, the reconnect is normal and only adds a line to the `deauth_ap_stale` finding: "N devices reconnected with a full handshake".
+- **`pnl_leak` (low, only when the leak check is on):** one of **your** devices (seen joining your networks, with a fixed address) asks for 4+ different network names within 5 minutes. Those names are what an evil twin would copy to lure it. Fix: forget old networks on the device, and turn off auto-join for open ones. Passers-by and randomized addresses are ignored by the always-on detector (13.7).
+
+Each gets Explain facts and a fixed **Check** line (section 13.6), a Watchtower finding and a `--why`-style breakdown where it helps (`--why` gains the handshake that followed each deauth).
+
+### 13.6 The Nodes tab, Explain and Settings
+
+- **Findings:** the four detectors above, with the usual Explain button.
+- **Check lines (fixed text):**
+  - `pmkid_harvest`: "Look for a device you don't know joining your network around this time. If the AP's client list shows nobody new, a tool grabbed the PMKID: change the network's password to a long random one, or move to WPA3."
+  - `handshake_harvest`: "The deauth before this handshake wasn't your AP's own. If your AP's log doesn't show disconnecting this device, someone forced it to reconnect to capture its handshake: treat it as an attack, and make sure the password is long and random."
+  - `pmkid_exposed`: "Not an attack. If the password is long and random, the PMKID can't be cracked in practice. If it isn't, change it, or use WPA3."
+  - `pnl_leak`: "On that device, forget networks it no longer uses and turn off auto-join for open ones."
+- **Report card:** badge "PMKID" on a radio that exposes one (counted under weaknesses only when the network uses a password, not Enterprise).
+- **Timeline:** a device's handshakes show as "joined (full handshake)" or "handshake started, not finished", which also helps with "why does this laptop keep dropping".
+- **Settings:** two tick boxes, greyed with "needs firmware 0.7.0" on older firmware:
+  - "Watch handshakes (PMKID and handshake capture)": **on** by default. It records no names and nothing crackable.
+  - "Check for leaked saved-network names": **off** by default, because it reads the network names devices ask for. Turning it on explains what it does and asks once. It covers both the always-on check of your devices and the probe requests in a sensor deep scan; turning it off again stops the sensor sending probe requests and leaves existing `pnl_leak` findings in place until cleared.
+- **AI:** Explain gets counts and short MACs, never network names from probe requests and never handshake contents.
+
+### 13.7 Privacy
+
+- **EAPOL summaries:** kept in memory for the rules; written only into findings. The frames log keeps deauths only, as now.
+- **Probe requests outside a capture:** the bridge sends the sensor the addresses of your own devices with fixed addresses (`pnl_watch`, refreshed when the list changes). The sensor summarizes only their probe requests, so passers-by's saved networks never leave it.
+- **Probe requests in a deep scan:** every device's, as with an adapter. That's Ragnar's deep scan doing what it does, started by the owner, and it stays in the scan result.
+- **Findings:** a `pnl_leak` finding names the networks (that's the point: the owner has to recognize them); `--report` counts only.
+- **Not stored anywhere:** nonces, MICs, key data, PMKID values.
+
+### 13.8 Compatibility and release
+
+- Firmware 0.7.0, bridge 0.14.0, patch 0.15.0, released together after an office test, like 0.6.0.
+- Older firmware with the new bridge: the detectors and the deep-scan option say "needs firmware 0.7.0". Newer firmware with an older bridge: `eap` lines are ignored (the bridge already skips unknown types).
+- Built by the firmware workflow on a `fw-0.7.0` tag (the first real test of the release-to-main redeploy).
+
+### 13.9 Tests
+
+- **Unit:** the firmware's EAPOL parser against wifiwatch's on the same bytes (messages 1-4, PMKID present or not, QoS and non-QoS headers); bridge rules for each detector, including an office morning (stale deauths then normal reconnects: no `handshake_harvest`) and a forged deauth then handshake (high); the patch's frame builder fed to the real `WifiWatch`, which must give the same cards as the equivalent scapy frames (like 12.8's equivalence test).
+- **Office, passive:** a morning arrival with `eap` lines flowing; every join shows as a full handshake; `data_seen` and `eap_dropped` on the busiest channel; whether your APs expose a PMKID (`pmkid_exposed`).
+- **Office, optional and only with the owner's go-ahead:** a phone with a wrong password (message 1-2, no 3: "handshake started, not finished"); an authorized PMKID test against your own network with a tool on a laptop, to see `pmkid_harvest` fire.
+- **Unknowns:** CPU load on a busy channel (13.3); how often the sensor misses a device's message 2; whether channel hopping misses handshakes (with channel focus on your channels it shouldn't).
+
+### 13.10 Decisions for the owner
+
+1. The saved-network leak check is opt-in (off by default, one setting for both the always-on check and the sensor's deep scan; decided 2026-12-01). When it's on: your own devices only for the always-on check, or also passers-by? Recommended: your own only (a deep scan still covers everyone on demand).
+2. Wi-Fi Defense's own critical `handshake_harvest` and `pmkid_harvest` cards: keep them as Ragnar rates them, with a Heimdallr note when Heimdallr's sharper rule disagrees (as above), or have the patch apply Heimdallr's rule to the cards too? Recommended: keep Ragnar's rating, add the note; it's Ragnar's rule, and the note is a smaller change to suggest to Pierre.
+3. The optional authorized PMKID test in the office: yes or no.
+
+**Built 2026-12-01** (firmware 0.7.0, bridge 0.14.0, patch 0.15.0; untested on hardware), as designed, with these differences:
+- **Firmware:** the EAPOL parser also skips the HT Control field (order bit on QoS data). Data frames are only received while `eapol` is on (the promiscuous filter is set from the settings). Frames over 400 bytes are dropped before parsing (plan B from 13.3, built in from the start: EAPOL-Key frames are far shorter). The capture adds eap lines through the bridge rather than the sensor's capture queue: the bridge writes them into the capture file with `ms` from the capture's start.
+- **`pmkid_harvest`:** one unanswered message 1 is `medium` (at most once per AP per 10 minutes), 3 or more within a minute `high`. The office test decides whether one is too noisy (a weak device's message 2 the sensor misses).
+- **`handshake_harvest`** looks at the latest deauth to the device, or the latest broadcast deauth from its AP, in the 10 s before. The bridge passes each deauth's stale-session fit (`rules.stale_check`) and whether it came from your radio within the signal limit.
+- **Ragnar's card notes** only for `pmkid_harvest` (always) and `handshake_harvest` (when the deauth before it, in the same capture, came from your trusted radio as the AP with reason 2, 6 or 7). Not built: `--why` listing the handshake after each deauth.
+- **No host tests of the C parser** (no host compiler here): the bridge and patch sides are unit-tested, including Ragnar's real wifiwatch firing on the frames the patch builds; the firmware parser is checked on the office air (TESTING 7c).
+
+**Decided 2026-12-01:** (1) the leak check is opt-in, and when on, the always-on check covers your own devices only; a deep scan covers everyone, on demand. (2) Ragnar's own deep-scan cards keep Ragnar's rating, with a Heimdallr note when its rule disagrees. (3) The optional PMKID test is decided on the office test day, with the owner's go-ahead at the time.

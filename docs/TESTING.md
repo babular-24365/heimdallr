@@ -236,6 +236,28 @@ Needs firmware 0.6.0, bridge 0.10.0 and patch 0.13.0. Reload the web UI with
 If the status line ever says "the sensor dropped N frames", note N and where
 you were: it tells us how busy the air was for the sensor's USB link.
 
+### 7c. Handshakes and deep scan (15 min)
+
+Needs firmware 0.7.0, bridge 0.14.0 and patch 0.15.0. Reload with **Ctrl+F5**.
+
+1. Run `python3 -m heimdallr_bridge --report` (in `/opt/heimdallr/bridge`) and look at **Handshakes** under Sensor.
+2. Disconnect a phone from one of your networks and reconnect it. Then open its **Timeline**.
+3. Type a wrong password for one of your networks on a phone or laptop, then cancel.
+4. Open **Settings** and look at the two new tick boxes. Tick **Check for leaked saved-network names**, read the question, accept, Save.
+5. In **Wi-Fi Defense**, choose the sensor, tick **Deep scan**, 30 s, Scan. Untick the leak check in Heimdallr Settings and scan again.
+6. Leave it running through a busy hour (arrival or lunch).
+
+| Check | Pass |
+|---|---|
+| 7c.1 `--report` shows data frames checked and handshake messages counting; `eap_dropped` stays 0 or small | The sensor keeps up with the data frames on your busiest channel |
+| 7c.2 The phone's timeline shows "logged in (full handshake)" | The sensor heard the login |
+| 7c.3 The wrong password shows "handshake started but not finished (messages 1-2): usually a wrong password", or a disconnect "right after joining: … wrong password". Android uses a different private address per network: look for a new device at the top of the Timeline | One of the two, within about a minute; if neither, the sensor may have been on another channel: tick "Listen only on your networks' channels" and try again |
+| 7c.4 Both tick boxes are there; the leak check asks before turning on, and then says how many of your devices it watches | No error on Save |
+| 7c.5 The deep scan's status line has no "firmware 0.7.0" note; with the leak check off it says the leak check was off | `deep` scans run like normal ones |
+| 7c.6 *(if your APs hand out PMKIDs)* One `pmkid_exposed` (low) per radio, and a **PMKID** badge on the report card | Informational |
+| 7c.7 No `handshake_harvest` or `pmkid_harvest` (high) during the busy hour, unless you know of an attack | Mediums: note how many, and send `--why`-style details if you can |
+| 7c.8 The Heimdallr Nodes tab and the frame counters keep going as before | Listening to data frames doesn't slow the rest down |
+
 ## 8. Leave it running for a day
 
 Leave everything as it is (profile **Alert**) for 24 hours, then look at
@@ -245,6 +267,7 @@ Leave everything as it is (profile **Alert**) for 24 hours, then look at
 |---|---|
 | 8.1 The node is still green, frames still counting | No crashes or stalls |
 | 8.1b No `karma_ap`, `beacon_flood`, `join_flood` or `csa_spoof` findings, unless you know of an attack | Report any you get, with the summary |
+| 8.1c *(firmware 0.7.0)* No high `pmkid_harvest` or `handshake_harvest`, unless you know of an attack | Note any mediums and when they came |
 | 8.2 Note each **high** finding | Was it a real problem, a misbehaving AP of yours, or a false alarm? Your judgement is the most useful part of this test. |
 
 ## 9. AI features (optional, 15 min)

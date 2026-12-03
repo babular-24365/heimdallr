@@ -219,6 +219,31 @@ Turning WPS or TKIP on, like weaker security or PMF, also raises a high
 Each finding says which of these applies. If you can't account for one,
 treat it as an attack: find the transmitter by its signal strength.
 
+## Handshakes, PMKIDs and saved networks
+
+With firmware 0.7.0 the sensor also watches devices logging in to your
+networks (the 4-way handshake). It sends only which handshake message it
+heard, never anything that could be used to crack a password.
+
+| Finding | What it means | Innocent cause |
+|---|---|---|
+| `pmkid_exposed` (low) | Your AP hands out a PMKID, which can be cracked offline if the password is weak | It's an AP setting (fast roaming or PMKSA caching), not an attack. Use a long random password, or WPA3 |
+| `pmkid_harvest` | Your AP sent its PMKID to a device that never answered: how PMKID-grabbing tools work | A device walking out of range, or the sensor missing a weak device's answer. One is medium; several in a minute are high |
+| `handshake_harvest` | A device logged in again right after a deauth that wasn't your AP's own: someone may have forced it, to capture the handshake | Your AP's broadcast deauths when it restarts (medium) |
+| `pnl_leak` (low) | One of your devices asks for networks it remembers by name, which an evil twin can copy | Older laptops and some IoT devices do this; forget old networks on the device |
+
+The leak check is **off** until you turn it on in Settings, because it reads
+the network names your devices ask for (often homes and hotels). It only
+reads your own devices, never passers-by, and the names never reach the AI.
+
+The device timeline also shows each login: "logged in (full handshake)", or
+"handshake started but not finished", which usually means a wrong password.
+When the sensor missed the handshake but saw the AP disconnect a device
+within seconds of joining, the disconnect says "right after joining: often
+a wrong password" (or "possibly", for a reason that also means an expired
+session). If nobody you know was typing a password then, find out which
+device it is: something may be guessing your password.
+
 ## Wi-Fi Defense with the sensor
 
 With the Ragnar patch, Ragnar's Wi-Fi Defense tab can use the Heimdallr
@@ -234,8 +259,15 @@ way. A few things differ from an adapter:
 - **Counts can be a lower bound.** The sensor sends at most 400 frames a
   second over USB. In very busy air it drops some beacons, and the status
   line says how many it dropped. A flood is still a flood.
-- **No 6 GHz,** and no Airtime, Client isolation or deep scan: those need
-  data frames, which the sensor doesn't send.
+- **No 6 GHz,** and no Airtime or Client isolation: those need all data
+  frames, which the sensor doesn't send.
+- **Deep scan works with firmware 0.7.0:** the sensor adds handshake
+  summaries, so Ragnar's PMKID-harvest and handshake-harvest cards work as
+  with an adapter. The PNL leak card needs the leak check on in Heimdallr
+  Settings; the status line says when it was off. Ragnar's own cards keep
+  their rating; where Heimdallr reads one differently (a PMKID is your AP's
+  setting, or the deauth before a handshake was your own AP's), the card adds
+  a "Heimdallr:" note.
 - **The same attack can show up twice:** once in Wi-Fi Defense and once in
   Heimdallr's Findings, because both are watching. That's expected.
 

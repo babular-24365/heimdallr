@@ -16,6 +16,8 @@ typedef struct {
     uint16_t focus_frames; /* deauths on one channel within 10 s that trigger focus; 0 = auto focus off */
     uint16_t focus_secs;   /* how long a focus lasts (extended while activity continues) */
     uint16_t sweep_s;      /* every sweep_s seconds, visit one channel outside the plan for one dwell; 0 = off */
+    bool     eapol;        /* summarize 4-way handshake messages (eap lines); on by default */
+    bool     pnl;          /* the owner turned the saved-network leak check on (probe lines); off by default */
 } hd_config_t;
 
 #define HD_FOCUS_SECS_MIN 10

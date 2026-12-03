@@ -37,6 +37,7 @@ from .clients import ClientBook
 from .ownnet import OwnNetworks, family as own_family, finding_text as own_finding_text
 from .outputs import JsonlWriter, NullWriter, StatusFile, StdoutWriter
 from .ragnar_devices import DEFAULT_RAGNAR_DIR, DeviceDirectory
+from .handshakes import HandshakeWatch
 from .rules import DEFAULTS as RULE_DEFAULTS, Rules, signal_offset
 from .timeline import Timeline
 
@@ -64,6 +65,8 @@ DEFAULTS = {
     "distrusted_bssids": [],                        # radios you marked as not yours (Untrust)
     "focus_own_channels": False,                    # listen only on your networks' channels
     "focus_sweep": True,                            # while focused, still visit one other channel every SWEEP_S
+    "watch_handshakes": True,                       # PMKID and handshake-capture checks (firmware 0.7.0+)
+    "pnl_check": False,                             # saved-network leak check: opt-in, reads probe requests
     "rescan_s": 5,                                  # how often to look for the node
     "silence_s": 90,                                # reconnect if the node goes quiet this long
     "sensors_file": "/var/lib/heimdallr/sensors.json",  # sensors that answered before (USB serial numbers)
@@ -128,6 +131,11 @@ class Bridge:
         self._node_channels: Optional[List[int]] = None      # the node's current channel plan
         self._node_sweep: Optional[int] = None               # the node's sweep_s; None = firmware without sweep
         self.attacks = AttackDetector(self.aps, self.own, wall, lambda: self.rules.node)
+        self.handshakes = HandshakeWatch(self.aps, self.own, self.clients, wall, lambda: self.rules.node,
+                                         name=self._device_name)
+        self.handshakes.configure(cfg.get("watch_handshakes", True), cfg.get("pnl_check", False))
+        self._node_deep: Optional[dict] = None                # the node's eapol / pnl settings; None = before 0.7.0
+        self._pnl_sent: Optional[List[str]] = None            # the device list last sent for the leak check
         self.capture = CaptureDesk(cfg.get("capture_dir"), clock=clock, wall=wall)
         self._node_capture = False                            # the node's firmware takes capture commands
         self.status = {
@@ -139,6 +147,19 @@ class Bridge:
         }
         self._forget_old_radios(cfg.get("forget_request"))   # one made while the bridge was down
         self._start_fresh(cfg.get("fresh_request"))
+
+    def _device_name(self, mac: str) -> str:
+        """A device as findings name it: its name from Ragnar, else its address."""
+        who = None
+        if self._lookup is not None:
+            try:
+                who = self._lookup(mac)
+            except Exception:
+                who = None
+        if who and who.get("match") not in (None, "unknown", "invalid", "private") and who.get("label"):
+            return "%s [%s]" % (who["label"], mac)
+        c = self.clients.get(mac) or {}
+        return "%s [%s]" % (c["name"], mac) if c.get("name") else mac
 
     def _own_ap_signal(self, mac: str, rssi: Optional[int]):
         """For the rules: None unless this is one of your trusted AP radios,
@@ -191,10 +212,12 @@ class Bridge:
         self._forget_old_radios(cfg.get("forget_request"))
         self._start_fresh(cfg.get("fresh_request"))
         self.cfg = cfg
+        self.handshakes.configure(cfg.get("watch_handshakes", True), cfg.get("pnl_check", False))
         self.status["profile"] = cfg["alerts"]["profile"]
         self._own_status()
         self._save()
         self.update_focus()
+        self.update_deep()
 
     def _forget_old_radios(self, req: object) -> None:
         """The tab's "Forget old radios": drop learned APs not heard for
@@ -283,6 +306,32 @@ class Bridge:
         self.status["focus_channels"] = self.own.channels(self.aps.all()) if focus else None
         self.status["sweep_s"] = self._node_sweep     # None: the firmware can't sweep
 
+    def update_deep(self) -> None:
+        """Keep the sensor's handshake summaries (eapol) and saved-network leak
+        check (pnl, with the list of your devices) in step with the settings.
+        Firmware 0.7.0+; older firmware doesn't report these and is left alone."""
+        self.status["deep"] = {
+            "supported": self._node_deep is not None,
+            "watch_handshakes": bool(self.cfg.get("watch_handshakes", True)),
+            "pnl_check": bool(self.cfg.get("pnl_check", False)),
+        }
+        if self.send is None or self._node_deep is None:
+            return
+        want = {"eapol": bool(self.cfg.get("watch_handshakes", True)), "pnl": bool(self.cfg.get("pnl_check", False))}
+        change = {k: v for k, v in want.items() if self._node_deep.get(k) != v}
+        if change:
+            log.info("sensor settings: %s", change)
+            self.send(dict({"cmd": "set"}, **change))
+            self._node_deep.update(change)
+        if want["pnl"]:
+            devices = self.handshakes.own_devices()
+            if devices != self._pnl_sent:
+                self.send({"cmd": "pnl", "macs": devices})
+                self._pnl_sent = devices
+        else:
+            self._pnl_sent = None
+        self.status["deep"]["pnl_devices"] = len(self._pnl_sent or [])
+
     def _own_finding(self, rec: dict, result: dict) -> dict:
         kind = result["kind"]
         own = self.own.profile(rec.get("ssid"), self.aps.all()) if kind == "evil_twin" else None
@@ -369,6 +418,31 @@ class Bridge:
 
     # -- connection events ---------------------------------------------------
 
+    def _frame_ts(self, rec: dict) -> float:
+        """Wall time of a line stamped with the node's uptime (up_ms)."""
+        wall = self._wall()
+        up = rec.get("up_ms")
+        if isinstance(up, (int, float)) and self._boot_wall is not None:
+            ts = self._boot_wall + up / 1000.0
+            if ts <= wall + 5:
+                return ts
+        return wall
+
+    def _deauth_for_handshakes(self, rec: dict, ts: float) -> None:
+        """Tell the handshake watch about a deauth: did it fit your AP's own
+        stale-session deauth, and was it from your radio at its own signal?"""
+        src = (rec.get("src") or "").lower()
+        dst = (rec.get("dst") or "").lower()
+        bssid = (rec.get("bssid") or "").lower()
+        reason = rec.get("reason") if isinstance(rec.get("reason"), int) else None
+        fit, _ = self.rules.stale_check(src, dst, bssid, reason, rec)
+        if fit == "bleed" or (isinstance(fit, str) and fit.startswith("n:")):
+            fit = False     # heard from another channel, or a neighbour's AP: not your AP's reconnect
+        own = self._own_ap_signal(src, rec.get("rssi") if isinstance(rec.get("rssi"), int) else None)
+        limit = float(self.cfg["alerts"].get("ap_stale_max_db", 10))
+        at_signal = own is not None and own[0] is not None and own[0] <= max(own[1], limit)
+        self.handshakes.deauth(rec, fit, at_signal, ts)
+
     def _sync_clock(self, hello: dict) -> None:
         """The node stamps frames with its uptime; a live hello tells us when it booted."""
         up = hello.get("up_ms")
@@ -379,6 +453,8 @@ class Bridge:
         self.status["sensor_stuck"] = None
         self._sync_clock(hello)
         self._node_capture = False          # until its cfg line says otherwise
+        self._node_deep = None
+        self._pnl_sent = None
         self.rules.reset()
         self.rules.node = str(hello.get("node") or "heimdallr")
         self.status.update({
@@ -484,13 +560,30 @@ class Bridge:
                 self._note_restart(finding, finding.get("bssid") or finding.get("src"))
                 self.findings.write(finding)
             self.status["findings_written"] += len(out)
+            self._deauth_for_handshakes(rec, entry["ts"])
             return out
         if t == "hb":
             self.status["heartbeat"] = {k: rec.get(k) for k in (
                 "up_ms", "mgmt", "frames", "dropped", "out_dropped", "ch", "n_channels", "focus_ch", "sweep_s", "sweeps", "aps", "new_aps", "new_aps_rand",
-                "joins", "heap")}
+                "joins", "heap", "data", "eap", "eap_dropped", "probes")}
+            self.status["handshakes"] = dict(self.handshakes.stats)
             self._save()
-            return self._attack_findings(self.attacks.heartbeat(rec))
+            self.update_deep()               # your device list changes as devices join
+            self.timeline.expire(self._wall())   # handshakes that stopped silently
+            self.timeline.save()
+            out = self.attacks.heartbeat(rec) + self.handshakes.tick(self._wall())
+            return self._attack_findings(out)
+        if t == "eap":
+            self.capture.handle(rec)         # a deep Wi-Fi Defense scan uses them too
+            ts = self._frame_ts(rec)
+            self.timeline.on_eap(rec, ts=ts)
+            self.timeline.save()
+            return self._attack_findings(self.handshakes.eap(rec, ts))
+        if t == "probe":
+            return self._attack_findings(self.handshakes.probe(rec, self._frame_ts(rec)))
+        if t == "pnl":
+            self.status.setdefault("deep", {})["pnl_devices_on_sensor"] = rec.get("devices")
+            return []
         elif t == "cfg":
             self.status["node_config"] = {k: v for k, v in rec.items() if k != "t"}
             if isinstance(rec.get("channels"), list):
@@ -498,8 +591,11 @@ class Bridge:
             sw = rec.get("sweep_s")
             self._node_sweep = sw if isinstance(sw, int) and not isinstance(sw, bool) else None
             self._node_capture = rec.get("capture") is True
+            self._node_deep = ({"eapol": rec.get("eapol") is True, "pnl": rec.get("pnl") is True}
+                               if rec.get("deep") is True else None)
             self._save()
             self.update_focus()
+            self.update_deep()
         elif t in ("karma", "csa", "joins"):
             self.frames.write(dict(rec, rx_ts=round(self._wall(), 3), node=self.rules.node))
             log.info("node %s: %s", t, rec)
@@ -551,7 +647,7 @@ class Bridge:
             if self.clients.learn(rec, who, self.rules.node):
                 log.debug("device %s: %s", rec.get("mac"), rec)
             self.clients.save()
-            self.timeline.on_sta(rec, who)
+            self.timeline.on_sta(rec, who, ts=self._frame_ts(rec))   # the sensor's time, like its handshake messages
             self.timeline.save()
             self.status["clients_known"] = len(self.clients)
         elif t == "aps_end":
@@ -562,6 +658,7 @@ class Bridge:
             # Unprompted hello: the node rebooted, so its uptime clock restarted.
             self._sync_clock(rec)
             self.rules.reset()
+            self._pnl_sent = None            # the sensor forgot the device list
             self.status.update({"node": rec.get("node"), "fw_version": rec.get("ver")})
             log.info("node restarted: %s", rec)
         elif t == "err":

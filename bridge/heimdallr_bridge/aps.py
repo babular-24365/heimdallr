@@ -109,6 +109,14 @@ class ApBook:
         self._dirty = True
         return changed
 
+    def note(self, bssid: str, key: str, value: object) -> None:
+        """Record something learned about a known radio from other frames (for
+        example ``pmkid``: when it last put a PMKID in a handshake)."""
+        ap = self._aps.get((bssid or "").lower())
+        if ap is not None and ap.get(key) != value:
+            ap[key] = value
+            self._dirty = True
+
     def clear(self) -> None:
         """Forget everything (Start fresh)."""
         self._aps = {}
