@@ -15,7 +15,8 @@ You need a Seeed XIAO ESP32-C5, a USB-C **data** cable and a Raspberry Pi runnin
 | | |
 |---|---|
 | Current versions | Firmware 0.7.0 · bridge 0.14.0 · Ragnar patch 0.15.0 |
-| Tested on hardware | Firmware 0.7.0, bridge 0.14.0 and patch 0.15.0 on a Raspberry Pi 5 (8 GB, Ragnar `964cb09`); firmware 0.6.0, bridge 0.13.3 and patch 0.14.0 on a Raspberry Pi 4 (4 GB, clean install, Ragnar `bfdb455`); each with a XIAO ESP32-C5 (2026-12-03) |
+| Needs Ragnar | `964cb09` (PierreGode/Ragnar#1130, 2026-12-03) or newer for patch 0.15.0. On an older Ragnar, update Ragnar first (see [When updating the Ragnar service](#when-updating-the-ragnar-service)). A patch already applied keeps working until then |
+| Tested on hardware | Firmware 0.7.0, bridge 0.14.0 and patch 0.15.0 on a Raspberry Pi 5 (8 GB, Ragnar `964cb09`, PierreGode/Ragnar#1130); bridge 0.14.0 and patch 0.15.0 with firmware 0.6.0 on a Raspberry Pi 4 (4 GB, clean install, Ragnar `964cb09`); each with a XIAO ESP32-C5 (2026-12-03) |
 | Firmware builds | [![Firmware](https://github.com/babular-24365/heimdallr/actions/workflows/firmware.yml/badge.svg)](https://github.com/babular-24365/heimdallr/actions/workflows/firmware.yml) Built from source by GitHub Actions with ESP-IDF in Espressif's Docker image, as a reproducible build; each [release](https://github.com/babular-24365/heimdallr/releases) lists the images' SHA-256, and the web flasher installs the latest one. See [Verify a release](flasher/README.md#verify-a-release). |
 | Checked daily | [![Ragnar compatibility](https://github.com/babular-24365/heimdallr/actions/workflows/ragnar-compat.yml/badge.svg)](https://github.com/babular-24365/heimdallr/actions/workflows/ragnar-compat.yml) Every day CI applies the patch to Ragnar's newest `main` and runs the tests; the run names the Ragnar commit it checked. Green: the patch fits the newest Ragnar. Red: hold off updating Ragnar until the patch is updated. |
 
