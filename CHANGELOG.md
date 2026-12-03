@@ -9,6 +9,27 @@ Bridge versions before 0.5.0 are reconstructed from the history: the bridge
 itself reported `0.1.0` until 0.5.0, so a report saying `0.1.0` means "older
 than 0.5.0". Ragnar patches before 0.5.0 show as "applied (before 0.5.0)".
 
+## Bridge 0.14.2, Ragnar patch 0.15.2 (2026-12-03)
+
+- **`--why` lists each burst.** Every 10 s stretch with a flood's worth of
+  frames from one sender, with how many were at the AP's own signal and how
+  it was rated. This morning's 07:02 HIGH had every frame fitting; it was
+  HIGH because fewer than half of one burst were at the AP's own signal,
+  which `--why` couldn't show until now.
+- **Explain knows frames sent to an address that never beaconed.** A
+  device that sends disassociations to an address the sensor has never
+  heard as an access point (here a device reconnecting after a power blip,
+  to `22:22:22:22:22:22`) is dropping a leftover or placeholder connection:
+  it can only disconnect itself. The rating stays as it was.
+- **PMF Readiness says since when.** "Devices seen joining since <date>":
+  devices that have stayed connected appear only when they next rejoin, so
+  a short list isn't a full inventory.
+- **The Timeline's device and event lists scroll on their own** once they
+  pass about 12 devices, instead of stretching the whole page. Their height
+  limit (and three column widths) used Tailwind sizes that Ragnar's prebuilt
+  stylesheet doesn't include, so the browser ignored them; they're inline
+  styles now, and a test keeps such sizes out of the patch.
+
 ## Bridge 0.14.1, Ragnar patch 0.15.1 (2026-12-03)
 
 - **Transition mode grades Good.** A WPA2/WPA3 transition network was graded

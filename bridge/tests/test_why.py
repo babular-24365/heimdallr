@@ -81,6 +81,27 @@ class WhyTest(unittest.TestCase):
         self.assertIn("trust it in Heimdallr Nodes > Access Points", text)
         self.assertNotIn("ch 6", text)
 
+    def test_bursts(self):
+        rc, text = self.run_why(ch=11)
+        self.assertIn("    bursts of 30+ frames in 10 s:", text)
+        self.assertIn("10:15:00-10:15:02  45 frames: 40 at its signal, 3 a few dB off, 2 protected -> rated lower "
+                      "(your AP's stale sessions)", text)
+        self.assertIn("10:15:05-10:15:05  55 frames: 55 at its signal -> rated low (a neighbour's AP)", text)
+        self.assertEqual(text.count("bursts of 30+"), 2, "AP2 (9 frames) and the stranger (9) have none")
+
+    def test_burst_mostly_off_signal_is_high(self):
+        t = dt.datetime.combine(self.day, dt.time(10, 30)).timestamp()
+        Path(self.cfg["frames_log"] + ".1").unlink()
+        with open(self.cfg["frames_log"], "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(df(AP, STA, t, count=10)) + "\n")                 # at its signal
+            fh.write(json.dumps(df(AP, STA2, t + 4, count=24, rssi=-82)) + "\n")  # a few dB off
+            fh.write(json.dumps(df(AP, STA, t + 30, count=31)) + "\n")            # a second burst
+            fh.write(json.dumps(df(AP, STA, t + 32, count=1, rssi=-30)) + "\n")   # 45 dB off: doesn't fit
+        rc, text = self.run_why(ch=11)
+        self.assertIn("10:30:00-10:30:04  34 frames: 10 at its signal, 24 a few dB off -> HIGH: fewer than half "
+                      "at its own signal", text)
+        self.assertIn("10:30:30-10:30:32  32 frames: 31 at its signal, 1 don't fit -> HIGH: 1 frame don't fit", text)
+
     def test_neighbour_twin_and_bleed(self):
         t = dt.datetime.combine(self.day, dt.time(10, 30)).timestamp()
         aps = json.loads(Path(self.cfg["aps_file"]).read_text())

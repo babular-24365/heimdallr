@@ -11,6 +11,12 @@ reached live (``fit``, ``why``, ``base``), so older frames are shown as judged
 then, not against today's beacon signal (the sensor may have moved since).
 Frames logged before that are checked against today's signal, and say so.
 
+Since bridge 0.14.2 each sender also gets its bursts: every 10 s stretch with
+a flood's worth of frames (``flood_frames``), with how many were at the AP's
+own signal and whether that burst was rated lower or HIGH. Bursts are grouped
+from their first frame, so their edges can differ a little from the bridge's
+sliding window.
+
 Read-only, and safe to share as it is: MAC addresses are shortened to their
 last three bytes and no network names are printed.
 
@@ -28,7 +34,9 @@ from typing import Callable, Dict, Iterable, Iterator, List, Optional
 from . import __version__
 from .aps import ApBook
 from .ownnet import OwnNetworks
-from .rules import BROADCAST, Rules, signal_offset
+from .rules import BROADCAST, Rules, fit_kind, signal_offset
+
+MAX_BURSTS = 8              # per sender; the rest are counted
 
 Out = Callable[[str], None]
 
@@ -72,6 +80,42 @@ def read_frames(paths: Iterable[Path], t0: float, t1: float, ch: Optional[int]) 
                 yield rec
 
 
+def bursts(items: List[tuple], span: float, least: int) -> List[dict]:
+    """Group one sender's ``(ts, n, fit)`` frames into stretches of ``span``
+    seconds from their first frame, and keep those with ``least`` frames or
+    more. Each says how the stale-session rule would rate it."""
+    out: List[dict] = []
+    group: List[tuple] = []
+    for item in sorted(items, key=lambda i: i[0]) + [None]:
+        if item is not None and group and item[0] - group[0][0] < span:
+            group.append(item)
+            continue
+        if group and sum(i[1] for i in group) >= least:
+            judged = [i for i in group if i[2] != "bleed"]
+            kinds = Counter()
+            for i in judged:
+                kinds[fit_kind(i[2]) if i[2] else "bad"] += i[1]
+            if kinds["bad"]:
+                verdict = "HIGH: %d frame%s don't fit" % (kinds["bad"], "" if kinds["bad"] == 1 else "s")
+            elif not judged:
+                verdict = "not judged (all heard from another channel)"
+            elif kinds["close"] < kinds["near"]:
+                verdict = "HIGH: fewer than half at its own signal"
+            elif all(isinstance(i[2], str) and i[2].startswith("n:") for i in judged):
+                verdict = "rated low (a neighbour's AP)"
+            else:
+                verdict = "rated lower (your AP's stale sessions)"
+            out.append({"t0": group[0][0], "t1": group[-1][0], "n": sum(i[1] for i in group),
+                        "close": kinds["close"], "near": kinds["near"], "any": kinds["any"],
+                        "bad": kinds["bad"], "verdict": verdict})
+        group = [item] if item is not None else []
+    return out
+
+
+def _hms(ts: float) -> str:
+    return dt.datetime.fromtimestamp(ts).strftime("%H:%M:%S")
+
+
 def explain(cfg: dict, frames: Iterable[dict], aps: ApBook, own: OwnNetworks, out: Out = print) -> int:
     """Print the breakdown for ``frames``. Returns how many frames don't fit."""
 
@@ -95,7 +139,10 @@ def explain(cfg: dict, frames: Iterable[dict], aps: ApBook, own: OwnNetworks, ou
             fit, why = rules.stale_check(src, dst, bssid, reason, rec)
             live = False
         s = chans[rec.get("ch")].setdefault(src, {"n": 0, "reasons": Counter(), "why": Counter(),
-                                                 "rssi": [], "bad": 0, "eg": {}, "base": [], "now": 0})
+                                                 "rssi": [], "bad": 0, "eg": {}, "base": [], "now": 0,
+                                                 "items": []})
+        if isinstance(rec.get("ts"), (int, float)):
+            s["items"].append((rec["ts"], n, fit))
         if not live:
             s["now"] += n
         elif isinstance(rec.get("base"), (int, float)):
@@ -111,6 +158,9 @@ def explain(cfg: dict, frames: Iterable[dict], aps: ApBook, own: OwnNetworks, ou
         if not fit:
             s["bad"] += n
 
+    alerts = cfg.get("alerts") or {}
+    span = float(alerts.get("window_s") or 10)
+    least = int(alerts.get("flood_frames") or 30)
     bad_total = 0
     older = sum(s["now"] for senders in chans.values() for s in senders.values())
     if not chans:
@@ -148,6 +198,21 @@ def explain(cfg: dict, frames: Iterable[dict], aps: ApBook, own: OwnNetworks, ou
                 out("    %5d  %s" % (c, why))
                 if why in s["eg"]:
                     out("           %s" % s["eg"][why])
+            found = bursts(s["items"], span, least)
+            if found:
+                out("    bursts of %d+ frames in %g s:" % (least, span))
+                for b in found[:MAX_BURSTS]:
+                    parts = ["%d at its signal" % b["close"]]
+                    if b["near"]:
+                        parts.append("%d a few dB off" % b["near"])
+                    if b["any"]:
+                        parts.append("%d protected" % b["any"])
+                    if b["bad"]:
+                        parts.append("%d don't fit" % b["bad"])
+                    out("      %s-%s  %d frames: %s -> %s" % (_hms(b["t0"]), _hms(b["t1"]), b["n"],
+                                                           ", ".join(parts), b["verdict"]))
+                if len(found) > MAX_BURSTS:
+                    out("      ... and %d more" % (len(found) - MAX_BURSTS))
     out("")
     if older:
         out("%d frame%s logged before bridge 0.13.2 %s checked against each radio's beacon signal as it is" % (

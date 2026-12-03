@@ -544,6 +544,34 @@ class PatchTest(unittest.TestCase):
         self.assertEqual(g({"sec": "owe", "pmf": 2})[0], "good")
         self.assertEqual(g({"sec": "other"})[0], None)
 
+    def test_pmf_readiness_says_since_when(self):
+        s = v.snapshot(self.now)
+        self.assertEqual(s["clients_since"], self.now - 3 * 86400)
+        self.assertEqual(s["clients_total"], 2)
+
+    def test_disassoc_to_a_never_beaconed_address(self):
+        laptop, nowhere = "e0:aa:bb:00:00:0d", "22:22:22:22:22:22"
+        f = {"detector": "deauth_flood", "src": laptop, "target": nowhere, "bssid": nowhere, "prot": True,
+             "targets": 1}
+        facts = " | ".join(v._finding_facts(f, {MINE: {"ssid": "Office WiFi"}}, {}, {}, {}, [], [], {}))
+        self.assertIn("FROM a device TO xx:xx:xx:22:22:22, an address the sensor has never heard beaconing", facts)
+        self.assertIn("can only disconnect that device itself", facts)
+        self.assertIn("marked protected (PMF)", facts)
+        self.assertIn("if they can't account for it, it stays unexplained", facts)
+        for other in (dict(f, bssid=MINE, target=MINE),          # sent to a real AP: no such fact
+                      dict(f, target="e0:aa:bb:00:00:0e")):       # to another device
+            self.assertNotIn("never heard beaconing",
+                             " | ".join(v._finding_facts(other, {MINE: {"ssid": "Office WiFi"}}, {}, {}, {},
+                                                         [], [], {})))
+
+    def test_no_sizes_tailwind_lacks(self):
+        # Ragnar ships a prebuilt tailwind.css without arbitrary sizes like
+        # max-h-[32rem]: the Timeline lists ignored theirs and the page grew.
+        import re
+        added = [l for l in (Path(__file__).resolve().parents[1] / "heimdallr-nodes.patch").read_text(
+            encoding="utf-8").splitlines() if l.startswith("+") and not l.startswith("+++")]
+        self.assertEqual([l for l in added if re.search(r"(?:min-|max-)?[wh]-\[", l)], [])
+
     def test_security_changes_shown(self):
         aps = json.loads(Path(v.APS_PATH).read_text(encoding="utf-8"))
         aps[MINE]["sec_changes"] = [{"ts": self.now - 30 * 86400, "sec": ["open", "wpa2"], "pmf": [0, 1]},

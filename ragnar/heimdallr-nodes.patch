@@ -1079,10 +1079,10 @@ index 0000000..a733b14
 +    return note_deep_cards(mark_neighbour_twins(result), raw)
 diff --git a/heimdallr_view.py b/heimdallr_view.py
 new file mode 100644
-index 0000000..eba263c
+index 0000000..db6c003
 --- /dev/null
 +++ b/heimdallr_view.py
-@@ -0,0 +1,1660 @@
+@@ -0,0 +1,1676 @@
 +#!/usr/bin/env python3
 +"""heimdallr_view.py — read-only view of Heimdallr sensor nodes for the Mesh tab.
 +
@@ -1111,7 +1111,7 @@ index 0000000..eba263c
 +import time
 +
 +# Version of this Heimdallr patch to Ragnar (heimdallr_bridge --report reads it).
-+VERSION = '0.15.1'
++VERSION = '0.15.2'
 +
 +STATUS_PATH = '/var/lib/heimdallr/status.json'
 +APS_PATH = '/var/lib/heimdallr/aps.json'
@@ -2243,6 +2243,19 @@ index 0000000..eba263c
 +                         % (' (%d frames in %s s)' % (n, win) if isinstance(n, int) and win else ''))
 +    elif det == 'deauth_flood':
 +        facts.append('The frames were addressed to individual devices (%s of them), not broadcast.' % (f.get('targets') or 'several'))
++        dst = f.get('target')
++        if (isinstance(src, str) and len(src) == 17 and src not in aps and isinstance(bssid, str) and len(bssid) == 17
++                and bssid != src and bssid not in aps and dst == bssid):
++            # 2026-12-03: a device reconnecting after a power blip sent 33
++            # protected disassocs to 22:22:22:22:22:22, a placeholder address.
++            facts.append('The frames went FROM a device TO %s, an address the sensor has never heard beaconing as '
++                         'an access point. A device sends these when it drops a connection it believes it still '
++                         'has: a leftover after a restart, or a placeholder address some Wi-Fi drivers use. Frames '
++                         'a device sends about its own connection can only disconnect that device itself, never '
++                         "anyone else's.%s Whether the owner recognises the sending device is not known: if they "
++                         "can't account for it, it stays unexplained."
++                         % (_short(bssid), ' They were marked protected (PMF).'
++                            if f.get('prot') else ''))
 +    elif det == 'karma_ap':
 +        facts.append('This one radio used %s different network names within a minute. A real access point uses one '
 +                     'name per radio address, so this is the signature of a rogue AP answering as whatever network '
@@ -2735,6 +2748,9 @@ index 0000000..eba263c
 +        'own': own,
 +        'clients': clients,
 +        'clients_total': len(raw_clients) if isinstance(raw_clients, dict) else 0,
++        'clients_since': min((c['first_seen'] for c in (raw_clients or {}).values()
++                              if isinstance(c, dict) and isinstance(c.get('first_seen'), (int, float))),
++                             default=None) if isinstance(raw_clients, dict) else None,
 +        'pmf_networks': networks,
 +        'nodes': nodes,
 +        'aps': aps[:MAX_APS],
@@ -2790,7 +2806,7 @@ index 0f1ba54..72c0cc1 100755
  
  # Directories globbed for `*.jsonl`; the basename becomes the source name. This is
 diff --git a/web/index_modern.html b/web/index_modern.html
-index dfbfc43..01377a7 100644
+index dfbfc43..eab2847 100644
 --- a/web/index_modern.html
 +++ b/web/index_modern.html
 @@ -4085,9 +4085,9 @@
@@ -2813,7 +2829,7 @@ index dfbfc43..01377a7 100644
                  </div>
              </div>
  
-@@ -4820,6 +4821,191 @@
+@@ -4820,6 +4821,192 @@
                  </div>
              </div><!-- /mesh-view-cyd -->
  
@@ -2903,7 +2919,8 @@ index dfbfc43..01377a7 100644
 +                                <label class="flex items-center gap-1.5 text-sm text-gray-300 cursor-pointer"><input id="heimdallr-pmf-risk" type="checkbox" onchange="renderHeimdallrPmf()" class="rounded bg-slate-900 border-slate-700">At risk only</label>
 +                            </div>
 +                        </div>
-+                        <p class="text-xs text-gray-500 mb-3">Each device says whether it supports Protected Management Frames when it joins or roams. A device appears once it joins while the sensor is listening on that channel, so leave the sensor running for a day for a fuller picture. Results are reliable on networks with PMF set to <em>optional</em>.</p>
++                        <p class="text-xs text-gray-500 mb-3">Each device says whether it supports Protected Management Frames when it joins or roams. A device appears once it joins while the sensor is listening on that channel: devices that stay connected show up only when they next rejoin or roam, so this is not a full list of your devices. Leave the sensor running for a day or two (channel focus on helps). Results are reliable on networks with PMF set to <em>optional</em>.</p>
++                        <p id="heimdallr-pmf-since" class="text-xs text-gray-400 mb-2"></p>
 +                        <div id="heimdallr-pmf-tiles" class="grid grid-cols-2 md:grid-cols-4 gap-2 text-center mb-3"></div>
 +                        <div class="overflow-x-auto">
 +                            <table class="w-full text-sm">
@@ -2921,11 +2938,11 @@ index dfbfc43..01377a7 100644
 +                        <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
 +                            <div>
 +                                <input id="heimdallr-tl-filter" type="text" oninput="renderHeimdallrTimelineDevices()" placeholder="Filter by name, MAC, network…" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-sm mb-2">
-+                                <div id="heimdallr-tl-devices" class="bg-slate-800/40 border border-slate-700 rounded-lg divide-y divide-slate-700/50 max-h-[32rem] overflow-y-auto"><p class="text-gray-500 text-sm p-3">Loading…</p></div>
++                                <div id="heimdallr-tl-devices" class="bg-slate-800/40 border border-slate-700 rounded-lg divide-y divide-slate-700/50 overflow-y-auto" style="max-height: 39rem"><p class="text-gray-500 text-sm p-3">Loading…</p></div>
 +                            </div>
 +                            <div class="md:col-span-2">
 +                                <div id="heimdallr-tl-head" class="text-sm text-gray-400 mb-2">Pick a device.</div>
-+                                <div id="heimdallr-tl-events" class="bg-slate-800/40 border border-slate-700 rounded-lg divide-y divide-slate-700/50 max-h-[32rem] overflow-y-auto"></div>
++                                <div id="heimdallr-tl-events" class="bg-slate-800/40 border border-slate-700 rounded-lg divide-y divide-slate-700/50 overflow-y-auto" style="max-height: 39rem"></div>
 +                            </div>
 +                        </div>
 +                    </div>
@@ -3000,17 +3017,17 @@ index dfbfc43..01377a7 100644
 +                    </div>
 +                </div>
 +            </div><!-- /mesh-view-heimdallr -->
-+            <script src="/web/scripts/heimdallr.js?v=0.15.1" defer></script>
++            <script src="/web/scripts/heimdallr.js?v=0.15.2" defer></script>
 +
              <!-- File Transfer view -->
              <div id="mesh-view-transfer" class="hidden">
                  <div class="glass rounded-xl p-6">
 diff --git a/web/scripts/heimdallr.js b/web/scripts/heimdallr.js
 new file mode 100644
-index 0000000..7078940
+index 0000000..e3df25b
 --- /dev/null
 +++ b/web/scripts/heimdallr.js
-@@ -0,0 +1,773 @@
+@@ -0,0 +1,780 @@
 +// Heimdallr Nodes tab (Ragnar Mesh → Heimdallr Nodes): passive 2.4/5 GHz deauth
 +// sensors on USB, read through the Heimdallr bridge's files by heimdallr_view.py.
 +// Kept in its own file, like skyview.js, so Ragnar's own script and its cache
@@ -3369,12 +3386,12 @@ index 0000000..7078940
 +        }).join('<span class="text-gray-600"> · </span>');
 +        const shown = _heimdallrCardNet === n.ssid;
 +        return `<div class="py-1.5 flex items-center gap-3 flex-wrap text-sm">
-+            <span class="font-medium min-w-[8rem] truncate">${escapeHtml(n.ssid)}</span>
++            <span class="font-medium truncate" style="min-width: 8rem">${escapeHtml(n.ssid)}</span>
 +            <span class="text-gray-500 text-xs whitespace-nowrap">${n.radios ? n.radios + ' radio' + (n.radios === 1 ? '' : 's') : 'not heard yet'}</span>
 +            <span class="text-gray-300 text-xs">${escapeHtml(n.summary || '')}</span>
-+            <span class="text-xs flex-1 min-w-[10rem]">${issues}${n.differs ? `<span class="text-amber-300"> · ${escapeHtml(n.differs)}</span>` : ''}</span>
++            <span class="text-xs flex-1" style="min-width: 10rem">${issues}${n.differs ? `<span class="text-amber-300"> · ${escapeHtml(n.differs)}</span>` : ''}</span>
 +            <span class="w-16 text-right">${grade}</span>
-+            ${n.radios ? `<button onclick="heimdallrCardShow(${escapeAttr(JSON.stringify(n.ssid))})" class="text-xs text-sky-400 hover:underline whitespace-nowrap">${shown ? 'show all' : 'show radios'}</button>` : '<span class="w-[5.5rem]"></span>'}
++            ${n.radios ? `<button onclick="heimdallrCardShow(${escapeAttr(JSON.stringify(n.ssid))})" class="text-xs text-sky-400 hover:underline whitespace-nowrap">${shown ? 'show all' : 'show radios'}</button>` : '<span style="width: 5.5rem; display: inline-block"></span>'}
 +        </div>`;
 +    }).join('');
 +    const note = document.getElementById('heimdallr-card-note');
@@ -3644,6 +3661,13 @@ index 0000000..7078940
 +        planBtn.title = net ? 'Ask the AI for a plan to require PMF on ' + net : 'A plan covers one network: pick it in the list';
 +        // Say it on the button too: a tooltip never shows on touch screens.
 +        planBtn.textContent = net ? 'Plan with AI' : 'Pick a network to plan';
++    }
++    const since = document.getElementById('heimdallr-pmf-since');
++    if (since) {
++        since.textContent = d.clients_since
++            ? `Devices seen joining since ${new Date(d.clients_since * 1000).toLocaleString()}: ${d.clients_total || 0} so far. `
++              + "A device that has stayed connected since then isn't listed yet."
++            : '';
 +    }
 +    const riskOnly = !!(document.getElementById('heimdallr-pmf-risk') || {}).checked;
 +    const all = (d.clients || []).filter(c => net === '' || c.ssid === net);
