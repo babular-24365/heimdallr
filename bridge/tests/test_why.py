@@ -88,6 +88,8 @@ class WhyTest(unittest.TestCase):
                       "(your AP's stale sessions)", text)
         self.assertIn("10:15:05-10:15:05  55 frames: 55 at its signal -> rated low (a neighbour's AP)", text)
         self.assertEqual(text.count("bursts of 30+"), 2, "AP2 (9 frames) and the stranger (9) have none")
+        self.assertIn("No burst of 30+ frames was rated HIGH; 13 frames don't fit.", text)
+        self.assertNotIn("A burst mostly off its AP's signal", text)
 
     def test_burst_mostly_off_signal_is_high(self):
         t = dt.datetime.combine(self.day, dt.time(10, 30)).timestamp()
@@ -101,6 +103,10 @@ class WhyTest(unittest.TestCase):
         self.assertIn("10:30:00-10:30:04  34 frames: 10 at its signal, 24 a few dB off -> HIGH: fewer than half "
                       "at its own signal", text)
         self.assertIn("10:30:30-10:30:32  32 frames: 31 at its signal, 1 don't fit -> HIGH: 1 frame don't fit", text)
+        self.assertIn("2 bursts rated HIGH (1 with fewer than half at its own signal, 1 with frames that don't fit); "
+                      "1 frame doesn't fit.", text)
+        self.assertIn("A burst mostly off its AP's signal can be the AP itself at a busy moment", text)
+        self.assertIn("Each frame that doesn't fit makes a flood around it HIGH", text)
 
     def test_neighbour_twin_and_bleed(self):
         t = dt.datetime.combine(self.day, dt.time(10, 30)).timestamp()
@@ -147,7 +153,9 @@ class WhyTest(unittest.TestCase):
     def test_all_fit(self):
         lines = []
         why.main(self.cfg, ch=6, date="2026-12-01", since="10:00", until="10:45", out=lines.append)
-        self.assertIn("Every frame fits", "\n".join(lines))
+        text = "\n".join(lines)
+        self.assertIn("No burst was rated HIGH, and every frame fits.", text)
+        self.assertNotIn("treat it as a real attack", text, "no advice when there's nothing to act on")
 
     def test_nothing_and_bad_times(self):
         lines = []

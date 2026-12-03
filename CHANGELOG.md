@@ -9,6 +9,18 @@ Bridge versions before 0.5.0 are reconstructed from the history: the bridge
 itself reported `0.1.0` until 0.5.0, so a report saying `0.1.0` means "older
 than 0.5.0". Ragnar patches before 0.5.0 show as "applied (before 0.5.0)".
 
+## Bridge 0.14.3 (2026-12-03)
+
+- **`--why` ends with what happened in your window**, not a fixed legend.
+  The old closing lines were the same for everyone and could contradict the
+  bursts above them ("Every frame fits: floods are rated lower" under a
+  burst rated HIGH). Now one line counts the bursts rated HIGH and why, and
+  the frames that don't fit; advice follows only when it applies: frames
+  that don't fit (trust the sender if it's yours, else treat it as an
+  attack), or a burst mostly off its AP's signal (a busy moment at the AP,
+  or someone sending as it from elsewhere: if you can't account for it,
+  treat it as an attack).
+
 ## Bridge 0.14.2, Ragnar patch 0.15.2 (2026-12-03)
 
 - **`--why` lists each burst.** Every 10 s stretch with a flood's worth of

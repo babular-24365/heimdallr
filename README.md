@@ -14,7 +14,7 @@ You need a Seeed XIAO ESP32-C5, a USB-C **data** cable and a Raspberry Pi runnin
 
 | | |
 |---|---|
-| Current versions | Firmware 0.7.0 · bridge 0.14.2 · Ragnar patch 0.15.2 |
+| Current versions | Firmware 0.7.0 · bridge 0.14.3 · Ragnar patch 0.15.2 |
 | Needs Ragnar | `964cb09` (PierreGode/Ragnar#1130, 2026-12-03) or newer for patch 0.15.x. On an older Ragnar, update Ragnar first (see [When updating the Ragnar service](#when-updating-the-ragnar-service)). A patch already applied keeps working until then |
 | Tested on hardware | Firmware 0.7.0, bridge 0.14.0 and patch 0.15.0 on a Raspberry Pi 5 (8 GB, Ragnar `964cb09`, PierreGode/Ragnar#1130); bridge 0.14.0 and patch 0.15.0 with firmware 0.6.0 on a Raspberry Pi 4 (4 GB, clean install, Ragnar `964cb09`); each with a XIAO ESP32-C5 (2026-12-03) |
 | Firmware builds | [![Firmware](https://github.com/babular-24365/heimdallr/actions/workflows/firmware.yml/badge.svg)](https://github.com/babular-24365/heimdallr/actions/workflows/firmware.yml) Built from source by GitHub Actions with ESP-IDF in Espressif's Docker image, as a reproducible build; each [release](https://github.com/babular-24365/heimdallr/releases) lists the images' SHA-256, and the web flasher installs the latest one. See [Verify a release](flasher/README.md#verify-a-release). |

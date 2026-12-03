@@ -162,6 +162,7 @@ def explain(cfg: dict, frames: Iterable[dict], aps: ApBook, own: OwnNetworks, ou
     span = float(alerts.get("window_s") or 10)
     least = int(alerts.get("flood_frames") or 30)
     bad_total = 0
+    high = {"off": 0, "bad": 0}
     older = sum(s["now"] for senders in chans.values() for s in senders.values())
     if not chans:
         out("No deauth/disassoc frames in that time.")
@@ -199,6 +200,11 @@ def explain(cfg: dict, frames: Iterable[dict], aps: ApBook, own: OwnNetworks, ou
                 if why in s["eg"]:
                     out("           %s" % s["eg"][why])
             found = bursts(s["items"], span, least)
+            for b in found:
+                if b["verdict"].startswith("HIGH: fewer"):
+                    high["off"] += 1
+                elif b["verdict"].startswith("HIGH"):
+                    high["bad"] += 1
             if found:
                 out("    bursts of %d+ frames in %g s:" % (least, span))
                 for b in found[:MAX_BURSTS]:
@@ -219,15 +225,32 @@ def explain(cfg: dict, frames: Iterable[dict], aps: ApBook, own: OwnNetworks, ou
             older, "" if older == 1 else "s", "was" if older == 1 else "were"))
         out("now: if the sensor moved or restarted since, they may not match what the bridge decided then.")
         out("")
+    out(summary(high, bad_total))
     if bad_total:
-        out("A flood is rated lower only when every frame in its 10 s window fits, and at least half are at")
-        out("the AP's own signal. Each frame that doesn't fit makes a flood around it HIGH. If a sender above is")
-        out("your own AP or device, trust it in Heimdallr Nodes > Access Points; if you can't account for it,")
+        out("Each frame that doesn't fit makes a flood around it HIGH. If a sender above is your own AP or")
+        out("device, trust it in Heimdallr Nodes > Access Points; if you can't account for it, treat it as a")
+        out("real attack.")
+    if high["off"]:
+        out("A burst mostly off its AP's signal can be the AP itself at a busy moment (people moving between")
+        out("it and the sensor), or someone sending as it from somewhere else: if you can't account for it,")
         out("treat it as a real attack.")
-    else:
-        out("Every frame fits: floods in this time are rated lower as your APs' stale sessions, as long as at")
-        out("least half of each burst is at the AP's own signal.")
     return bad_total
+
+
+def summary(high: Dict[str, int], bad: int) -> str:
+    """One line on what happened in this window: bursts rated HIGH and why,
+    and frames that don't fit."""
+    n = high["off"] + high["bad"]
+    if not n and not bad:
+        return "No burst was rated HIGH, and every frame fits."
+    why = []
+    if high["off"]:
+        why.append("%d with fewer than half at its own signal" % high["off"])
+    if high["bad"]:
+        why.append("%d with frames that don't fit" % high["bad"])
+    head = ("%d burst%s rated HIGH (%s)" % (n, "" if n == 1 else "s", ", ".join(why)) if n
+            else "No burst of 30+ frames was rated HIGH")
+    return "%s; %d frame%s %s fit." % (head, bad, "" if bad == 1 else "s", "doesn't" if bad == 1 else "don't")
 
 
 def main(cfg: dict, ch: Optional[int] = None, since: Optional[str] = None, until: Optional[str] = None,
