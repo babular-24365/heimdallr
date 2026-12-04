@@ -134,6 +134,8 @@ class DeepScanTest(unittest.TestCase):
         self.assertIn("Heimdallr: putting a PMKID", types["pmkid_harvest"]["detail"])
         self.assertIn("your own AP with a stale-session reason", types["handshake_harvest"]["detail"])
         self.assertNotIn("leak check is off", res["sensor_note"])
+        if hasattr(wd, "_forged_beacon_detections"):
+            self.assertIn("not checked with the sensor: attack tools named", res["sensor_note"])
 
     def test_forged_deauth_gets_no_reassuring_note(self):
         self.fw(True)

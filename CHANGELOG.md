@@ -9,6 +9,22 @@ Bridge versions before 0.5.0 are reconstructed from the history: the bridge
 itself reported `0.1.0` until 0.5.0, so a report saying `0.1.0` means "older
 than 0.5.0". Ragnar patches before 0.5.0 show as "applied (before 0.5.0)".
 
+## Ragnar patch 0.15.3 (2026-12-04)
+
+- **Rebased onto Ragnar `456dd8d`** (PierreGode/Ragnar#1137), which patch
+  0.15.2 no longer fit: PierreGode/Ragnar#1136 added attack-tool
+  fingerprints to Wi-Fi Defense next to where the patch adds its
+  neighbour-twin rating. Patch 0.15.3 needs `456dd8d` or newer; 0.15.2 fits
+  `964cb09` to `d3c3b1f`.
+- **Wi-Fi Defense with the sensor says what it can't check.** The new
+  fingerprints read sequence numbers, frame durations, beacon clocks, raw
+  beacon contents and drone Remote ID, which the sensor doesn't send. They
+  don't break on sensor scans (tested), and the mdk4 fingerprint works from
+  frame kinds and reasons alone. For the rest, the scan's note says "not
+  checked with the sensor: attack tools named from sequence numbers or frame
+  durations, forged beacons, BSSID clones and drone Remote ID", and the AI
+  analysis is told never to call those checked or clean.
+
 ## Bridge 0.14.3 (2026-12-03)
 
 - **`--why` ends with what happened in your window**, not a fixed legend.

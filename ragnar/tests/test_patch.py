@@ -525,6 +525,7 @@ class PatchTest(unittest.TestCase):
         ai.analyze_wifi_defense(by_sensor)
         self.assertIn("channels_heard", ai.client.sent[-1]["system"])
         self.assertIn("lower bound", ai.client.sent[-1]["system"])
+        self.assertIn("never say those were checked", ai.client.sent[-1]["system"])
         self.assertIn('"frames_dropped": 12', ai.client.sent[-1]["user"])
 
     def test_report_card_grades(self):

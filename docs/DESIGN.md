@@ -361,6 +361,7 @@ Continuous scans and Trust current APs go through the same path. So does the 24/
 | HaleHound verdict, Report, Analyze with AI, Trust current APs, Continuous | Yes |
 | Airtime & link quality, Client isolation | No: they need data frames and their rates. The buttons say "needs a USB monitor adapter" |
 | Deep scan (PMKID, handshakes, PNL leaks) | No for now: it needs EAPOL frames. Those are rare, so a later version could send just those |
+| Attack tools named from sequence numbers or frame durations (Marauder, Deauther, aireplay-ng, bettercap), forged beacons, BSSID clones, drone Remote ID (Ragnar `456dd8d`+) | No: the sensor doesn't send those header fields. The mdk4 check works (frame kinds and reasons). The scan note and the AI say these weren't checked (patch 0.15.3) |
 | 6 GHz | No: the C5 has no 6 GHz radio |
 | Per-AP security detail (WPS, ciphers, PHY) | Coarse label only. Heimdallr's report card already covers this for your networks |
 

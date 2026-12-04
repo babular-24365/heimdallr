@@ -121,7 +121,7 @@ index 9f8996a..50dce9a 100755
              return {**data, "note": "current state only; past scans are not recorded here"}
      except Exception:  # pragma: no cover - shaping is best-effort
 diff --git a/ai_service.py b/ai_service.py
-index 124c390..6dc0e5e 100755
+index 124c390..c4da037 100755
 --- a/ai_service.py
 +++ b/ai_service.py
 @@ -1065,16 +1065,25 @@ If the environment is healthy, say so plainly. Keep it tight and practical."""
@@ -226,7 +226,7 @@ index 124c390..6dc0e5e 100755
          system = (
              "You are a professional wireless security operations analyst reviewing "
              "a single passive 802.11 monitor-mode capture through three lenses: an "
-@@ -1162,6 +1212,34 @@ note which watchers are reporting. Keep it short."""
+@@ -1162,6 +1212,37 @@ note which watchers are reporting. Keep it short."""
              "airspace looks clean, say so plainly. Neutral professional tone, no "
              "personas. Use short markdown sections and bullet points."
          )
@@ -235,7 +235,10 @@ index 124c390..6dc0e5e 100755
 +                " This WIDS capture was made by the Heimdallr sensor, not a monitor-mode "
 +                "adapter: it covers only the channels in `channels_heard`, so a clean "
 +                "result says nothing about other channels (say which were covered); when "
-+                "`frames_dropped` is above 0, the counts are a lower bound."
++                "`frames_dropped` is above 0, the counts are a lower bound. It also "
++                "can't name attack tools from sequence numbers or frame durations, or "
++                "check forged beacons, BSSID clones or drone Remote ID: never say those "
++                "were checked or found clean."
 +            )
 +        heimdallr_ask = ""
 +        if heimdallr:
@@ -261,7 +264,7 @@ index 124c390..6dc0e5e 100755
          user = f"""Review this WiFi Defense capture ({', '.join(present) or 'no modules'} present).
  
  Data (JSON):
-@@ -1185,9 +1263,237 @@ data is present.
+@@ -1185,9 +1266,237 @@ data is present.
  items. If the capture is too short/hopping to be sure, say so and name the one
  capture (fixed channel, longer dwell) that would confirm it.
  
@@ -691,10 +694,10 @@ index 0000000..ace6016
 +three bytes before they reach the AI.
 diff --git a/heimdallr_capture.py b/heimdallr_capture.py
 new file mode 100644
-index 0000000..a733b14
+index 0000000..8fdcf5d
 --- /dev/null
 +++ b/heimdallr_capture.py
-@@ -0,0 +1,382 @@
+@@ -0,0 +1,391 @@
 +"""Heimdallr sensor as a capture source for WiFi Defense (Heimdallr patch).
 +
 +WiFi Defense normally needs a USB adapter in monitor mode. The Heimdallr sensor
@@ -740,6 +743,13 @@ index 0000000..a733b14
 +MONITOR_NOTE = ("No need: the Heimdallr sensor is always listening. Choose it and press Scan.")
 +DATA_FRAMES_NOTE = ("This needs a USB adapter in monitor mode: the Heimdallr sensor only "
 +                    "sends management frames.")
++# Ragnar 456dd8d (PierreGode/Ragnar#1136) names attack tools and spots forged
++# beacons, BSSID clones and drones from header fields the sensor doesn't send
++# (sequence numbers, durations, beacon clocks, raw elements, Remote ID). Its
++# mdk4 check works on the sensor's frame kinds and reasons; the rest can't fire.
++FINGERPRINT_NOTE = ("not checked with the sensor: attack tools named from sequence numbers or frame "
++                    "durations, forged beacons, BSSID clones and drone Remote ID (they need a USB "
++                    "adapter in monitor mode)")
 +DEEP_NOTE = "deep scan needs the sensor's firmware 0.7.0 or newer (it adds handshake summaries)"
 +EAPOL_OFF_NOTE = "deep scan: handshake checks are off in Heimdallr Settings, so PMKID and handshake capture weren't checked"
 +PNL_OFF_NOTE = ("deep scan: the saved-network leak check is off (Heimdallr Settings), so leaks weren't "
@@ -1070,6 +1080,8 @@ index 0000000..a733b14
 +            except Exception:
 +                pass
 +    notes = _deep_notes(done, status) if deep else []
++    if hasattr(wifi_defense, '_forged_beacon_detections'):
++        notes.append(FINGERPRINT_NOTE)
 +    result.update({
 +        "interface": IFACE, "monitor": None, "seconds": seconds, "channel": channel,
 +        "timestamp": int(time.time()), "source": "heimdallr",
@@ -1079,7 +1091,7 @@ index 0000000..a733b14
 +    return note_deep_cards(mark_neighbour_twins(result), raw)
 diff --git a/heimdallr_view.py b/heimdallr_view.py
 new file mode 100644
-index 0000000..db6c003
+index 0000000..8248b4f
 --- /dev/null
 +++ b/heimdallr_view.py
 @@ -0,0 +1,1676 @@
@@ -1111,7 +1123,7 @@ index 0000000..db6c003
 +import time
 +
 +# Version of this Heimdallr patch to Ragnar (heimdallr_bridge --report reads it).
-+VERSION = '0.15.2'
++VERSION = '0.15.3'
 +
 +STATUS_PATH = '/var/lib/heimdallr/status.json'
 +APS_PATH = '/var/lib/heimdallr/aps.json'
@@ -2806,10 +2818,10 @@ index 0f1ba54..72c0cc1 100755
  
  # Directories globbed for `*.jsonl`; the basename becomes the source name. This is
 diff --git a/web/index_modern.html b/web/index_modern.html
-index dfbfc43..eab2847 100644
+index d8d7d89..c01afee 100644
 --- a/web/index_modern.html
 +++ b/web/index_modern.html
-@@ -4085,9 +4085,9 @@
+@@ -4110,9 +4110,9 @@
                  <div class="overflow-x-auto">
                      <table class="w-full text-sm">
                          <thead><tr class="text-left text-gray-400 border-b border-slate-800">
@@ -2821,7 +2833,7 @@ index dfbfc43..eab2847 100644
                      </table>
                  </div>
              </div>
-@@ -4442,6 +4442,7 @@
+@@ -4467,6 +4467,7 @@
                      <button id="mesh-nav-transfer" onclick="showMeshView('transfer')" class="px-3 py-1.5 rounded-lg text-sm bg-slate-700 text-gray-300 hover:text-white transition-colors">File Transfer<span id="mesh-inbox-badge" class="hidden ml-1.5 text-xs bg-amber-500 text-slate-900 font-bold px-1.5 rounded-full">0</span></button>
                      <button id="mesh-nav-share" onclick="showMeshView('share')" class="px-3 py-1.5 rounded-lg text-sm bg-slate-700 text-gray-300 hover:text-white transition-colors">Mesh Share</button>
                      <button id="mesh-nav-cyd" onclick="showMeshView('cyd')" class="px-3 py-1.5 rounded-lg text-sm bg-slate-700 text-gray-300 hover:text-white transition-colors">CYD Nodes</button>
@@ -2829,7 +2841,7 @@ index dfbfc43..eab2847 100644
                  </div>
              </div>
  
-@@ -4820,6 +4821,192 @@
+@@ -4845,6 +4846,192 @@
                  </div>
              </div><!-- /mesh-view-cyd -->
  
@@ -3017,7 +3029,7 @@ index dfbfc43..eab2847 100644
 +                    </div>
 +                </div>
 +            </div><!-- /mesh-view-heimdallr -->
-+            <script src="/web/scripts/heimdallr.js?v=0.15.2" defer></script>
++            <script src="/web/scripts/heimdallr.js?v=0.15.3" defer></script>
 +
              <!-- File Transfer view -->
              <div id="mesh-view-transfer" class="hidden">
@@ -3809,10 +3821,10 @@ index 0000000..e3df25b
 +    });
 +}
 diff --git a/web/scripts/ragnar_modern.js b/web/scripts/ragnar_modern.js
-index 3932def..18c8fc1 100644
+index 357a572..76a7850 100644
 --- a/web/scripts/ragnar_modern.js
 +++ b/web/scripts/ragnar_modern.js
-@@ -5356,7 +5356,7 @@ async function wifidefAnalyzeAI() {
+@@ -5374,7 +5374,7 @@ async function wifidefAnalyzeAI() {
          if (!d.analysis) { content.innerHTML = '<span class="text-amber-400">' + _esc(d.message || 'No analysis returned.') + '</span>'; return; }
          content.innerHTML = formatAIText(d.analysis);
          _wifidef.ai = { text: d.analysis, modules: d.modules || [], ts: Date.now() };
@@ -3821,7 +3833,7 @@ index 3932def..18c8fc1 100644
          if (status) status.textContent = mods ? 'covers ' + mods : '';
      } catch (e) {
          content.innerHTML = '<span class="text-red-400">AI analysis failed.</span>';
-@@ -5404,7 +5404,7 @@ function _wifidefFillIfaces() {
+@@ -5422,7 +5422,7 @@ function _wifidefFillIfaces() {
          if (!ifs.length) { sel.innerHTML = '<option value="">No wireless adapter</option>'; }
          else {
              sel.innerHTML = ifs.map(i =>
@@ -3830,7 +3842,7 @@ index 3932def..18c8fc1 100644
              const cap = ifs.find(i => i.monitor_capable) || ifs[0];
              // Never let the base selection be our own monitor vif; base_iface is
              // only trusted if it's actually in the (vif-excluded) adapter list.
-@@ -5443,12 +5443,13 @@ function _wifidefFillPanelIface(id, ifs) {
+@@ -5461,12 +5461,13 @@ function _wifidefFillPanelIface(id, ifs) {
      const prev = sel.value;
      if (!wlans.length) { sel.innerHTML = '<option value="">No wireless adapter</option>'; return; }
      sel.innerHTML = wlans.map(i =>
@@ -3847,7 +3859,7 @@ index 3932def..18c8fc1 100644
  }
  
  function _wifidefUpdateMonBtn() {
-@@ -5566,6 +5567,7 @@ function wifidefScan() {
+@@ -5584,6 +5585,7 @@ function wifidefScan() {
              // embedded into a report describing a different capture window.
              _wifidef.ai = null;
              st.textContent = `${d.frames} frames · ${new Date(d.timestamp * 1000).toLocaleTimeString()}`
@@ -3855,7 +3867,7 @@ index 3932def..18c8fc1 100644
                  + (_wifidef.continuous ? ' · live' : '');
              wifidefRender();
              // Fold the ESP32 attack-tool correlation into the same scan. SubGHz
-@@ -5878,6 +5880,9 @@ function wifidefRender() {
+@@ -5897,6 +5899,9 @@ function wifidefRender() {
                  title = x.severity === 'flood' ? '📡 Beacon flood (fake APs)' : '📡 Dense airspace (beacon)';
                  const laTag = (x.la_ratio != null) ? ` · <span class="${x.la_ratio >= 0.5 ? 'text-red-300' : 'text-gray-500'}">${Math.round(x.la_ratio * 100)}% randomized MACs</span>` : '';
                  body = `<div>${x.ssids} SSIDs from ${x.bssids} BSSIDs${laTag}.</div>`;
@@ -3864,8 +3876,8 @@ index 3932def..18c8fc1 100644
 +                if ((x.bands || []).length) body += (x.bands || []).filter(b => b.band !== '?').map(b => `<div class="text-[11px] ${b.burst ? 'text-red-300' : 'text-gray-400'}">${_esc(String(b.band))} GHz: ${b.ssids} SSIDs from ${b.bssids} BSSIDs · ${Math.round(b.la_ratio * 100)}% randomized${b.top_channel != null ? ' · busiest channel ' + b.top_channel : ''}</div>`).join('');
              } else if (x.type === 'karma') {
                  title = '🎣 KARMA / MANA rogue AP';
-                 body = `<div class="font-mono text-[11px] text-gray-400">${_wifidefMacLink(x.bssid)}</div><div>answered ${x.ssid_count} SSIDs: ${(x.ssids || []).join(', ')}</div>`;
-@@ -5885,6 +5890,7 @@ function wifidefRender() {
+                 body = `<div class="font-mono text-[11px] text-gray-400">${_wifidefMacLink(x.bssid)}</div><div>answered ${x.ssid_count} SSIDs: ${(x.ssids || []).map(_esc).join(', ')}</div>`;
+@@ -5904,6 +5909,7 @@ function wifidefRender() {
                  title = x.severity === 'attack_tool_ssid' ? '☠️ Attack-tool SSID (EvilPortal/Marauder/Ghost ESP class)'
                      : x.severity === 'esp32_open_ap' ? '🛰️ ESP32 open soft-AP (Espressif radio — name-independent)'
                      : x.severity === 'evil_twin' ? '👿 Evil twin (untrusted BSSID)'
@@ -3873,20 +3885,20 @@ index 3932def..18c8fc1 100644
                      : x.severity === 'spoofed_bssid' ? '🚫 Spoofed BSSID (multicast/group bit set)'
                      : x.severity === 'rogue_lure' ? '🎣 Open Wi-Fi lure — possible evil-twin portal'
                      : x.severity === 'band_steering' ? '📶 Band-steering / mesh (benign)'
-@@ -5940,10 +5946,11 @@ function wifidefRender() {
+@@ -5975,10 +5981,11 @@ function wifidefRender() {
      document.getElementById('wifidef-ap-count').textContent = `(${(d.aps || []).length})`;
      const body = document.getElementById('wifidef-ap-tbody');
      const trusted = null;
 -    if (!d.aps || !d.aps.length) body.innerHTML = '<tr><td colspan="5" class="py-4 text-center text-gray-500">No beacons captured (wrong channel? try “hop”).</td></tr>';
 +    if (!d.aps || !d.aps.length) body.innerHTML = '<tr><td colspan="6" class="py-4 text-center text-gray-500">No beacons captured (wrong channel? try “hop”).</td></tr>';
      else body.innerHTML = d.aps.map(a => `<tr class="border-b border-slate-800/50 cursor-pointer hover:bg-slate-800/40" title="Open in Signal Intelligence" onclick="wifiPivotFromDefense('${a.bssid}','${encodeURIComponent(a.ssid || '').replace(/'/g, '%27')}', false)">
-         <td class="py-1 pr-2">${a.ssid || '<span class=\'text-gray-500 italic\'>hidden</span>'}</td>
+         <td class="py-1 pr-2">${a.ssid ? _esc(a.ssid) : '<span class=\'text-gray-500 italic\'>hidden</span>'}</td>
          <td class="py-1 pr-2 font-mono text-[11px]">${a.bssid}</td>
 +        <td class="py-1 pr-2">${a.band ? _esc(String(a.band)) + ' GHz' : '—'}</td>
          <td class="py-1 pr-2">${a.channel == null ? '—' : a.channel}</td>
          <td class="py-1 pr-2">${a.rssi == null ? '—' : a.rssi + ' dBm'}</td>
          <td class="py-1 pr-2">${a.beacons}</td></tr>`).join('');
-@@ -29048,8 +29055,8 @@ let _xferPollTimer = null;
+@@ -29223,8 +29230,8 @@ let _xferPollTimer = null;
  
  // Toggle the Ragnar Mesh sub-views (Overview / File Transfer / Mesh Share).
  function showMeshView(view) {
@@ -3897,7 +3909,7 @@ index 3932def..18c8fc1 100644
      Object.entries(views).forEach(([k, id]) => document.getElementById(id)?.classList.toggle('hidden', k !== view));
      Object.entries(navs).forEach(([k, id]) => {
          const el = document.getElementById(id);
-@@ -29064,6 +29071,10 @@ function showMeshView(view) {
+@@ -29239,6 +29246,10 @@ function showMeshView(view) {
      else _xferStopPolling();
      if (view === 'share') loadMeshShare();
      if (view === 'cyd') { loadCydNodes(); loadCydTokens(); }
@@ -3908,7 +3920,7 @@ index 3932def..18c8fc1 100644
  }
  
  // ── CYD hybrid nodes ─────────────────────────────────────────────────────────
-@@ -33445,7 +33456,8 @@ function displayAIInsights(insights) {
+@@ -33620,7 +33631,8 @@ function displayAIInsights(insights) {
                  const bs = pd.by_severity || {};
                  postureStat.textContent = `— ${pd.total_alerts || 0} alert(s)`
                      + (bs.critical ? ` · ${bs.critical} critical` : '')
@@ -4141,10 +4153,10 @@ index 04563eb..fedd995 100755
          ip = str((args or {}).get('ip', '')).strip()
          if not ip:
 diff --git a/wifi_defense.py b/wifi_defense.py
-index eac6b54..ef176a3 100755
+index eecea7a..4af7a5c 100755
 --- a/wifi_defense.py
 +++ b/wifi_defense.py
-@@ -231,6 +231,13 @@ def list_monitor_capable():
+@@ -285,6 +285,13 @@ def list_monitor_capable():
      active = state.get("mon_iface")
      if active and not _iface_exists(active):
          active = None
@@ -4158,7 +4170,7 @@ index eac6b54..ef176a3 100755
      return {"interfaces": out, "active_monitor": active,
              "base_iface": state.get("base_iface"),
              "mode": state.get("mode") if active else None,
-@@ -292,6 +299,9 @@ def enable_monitor(iface):
+@@ -346,6 +353,9 @@ def enable_monitor(iface):
      drivers that allow it, e.g. mt7921u). Falls back to switching the interface
      itself into monitor mode. Returns {mon_iface, mode, warning?} or {error}.
      """
@@ -4168,7 +4180,7 @@ index eac6b54..ef176a3 100755
      if not _valid_iface(iface):
          return {"error": "invalid interface"}
      # Never run monitor *on* our own monitor vif. A caller (a stale UI selection,
-@@ -635,6 +645,8 @@ def _frame_to_event(pkt):
+@@ -733,6 +743,8 @@ def _frame_to_event(pkt):
              freq = getattr(rt, "ChannelFrequency", None)
              if freq:
                  ev["channel"] = _freq_to_channel(int(freq))
@@ -4177,7 +4189,7 @@ index eac6b54..ef176a3 100755
      except Exception:
          pass
      return ev
-@@ -652,6 +664,30 @@ def _is_locally_administered(mac):
+@@ -779,6 +791,30 @@ def _is_locally_administered(mac):
          return False
  
  
@@ -4208,7 +4220,7 @@ index eac6b54..ef176a3 100755
  def _is_blank_ssid(ssid):
      """True for a hidden/cloaked/wildcard SSID that isn't a real network identity.
  
-@@ -1813,6 +1849,9 @@ def do_isolation(interface, seconds=20, channel=None, auto_enable=True):
+@@ -1942,6 +1978,9 @@ def do_isolation(interface, seconds=20, channel=None, auto_enable=True):
      BSS's client-isolation behaviour (plus a mesh/ESS rollup). Receive-only."""
      if not _valid_iface(interface):
          return {"error": "invalid interface"}
@@ -4218,7 +4230,7 @@ index eac6b54..ef176a3 100755
      seconds = max(5, min(120, int(seconds)))
      events = _capture_recover(_capture_iso, interface, seconds, channel, auto_enable)
      if isinstance(events, dict) and "error" in events:
-@@ -1829,6 +1868,9 @@ def do_airtime(interface, seconds=10, channel=None, auto_enable=True):
+@@ -1958,6 +1997,9 @@ def do_airtime(interface, seconds=10, channel=None, auto_enable=True):
      return per-AP airtime/retry/rate + roaming-churn diagnostics."""
      if not _valid_iface(interface):
          return {"error": "invalid interface"}
@@ -4228,15 +4240,15 @@ index eac6b54..ef176a3 100755
      seconds = max(3, min(60, int(seconds)))
      events = _capture_recover(_capture_all, interface, seconds, channel, auto_enable)
      if isinstance(events, dict) and "error" in events:
-@@ -1850,6 +1892,7 @@ _SEV_RANK = {"flood": 3, "evil_twin": 3, "karma": 3, "spoofed_bssid": 3,
-              "attack_tool_ssid": 3, "wpa3_strip": 3, "pmkid": 3, "handshake": 3,
+@@ -2303,6 +2345,7 @@ _SEV_RANK = {"flood": 3, "evil_twin": 3, "karma": 3, "spoofed_bssid": 3,
               "beacon_warn": 2, "auth_warn": 2,
               "esp32_open_ap": 2, "pnl_leak": 2,
+              "deauth_crafted": 2, "beacon_abuse": 2, "drone": 2,
 +             "neighbour_twin": 2,  # Heimdallr patch: evil twin on a network that isn't yours
               # duplicate_ssid is INFO, not a warning: without a baseline, any SSID
               # on 2+ cross-OUI BSSIDs (mesh, repeaters, a phone hotspot sharing a
               # home SSID, a travel router) trips it — "possible evil twin, set a
-@@ -1931,8 +1974,35 @@ def analyze(events, baseline=None, window_secs=None, thresholds=None):
+@@ -2384,8 +2427,35 @@ def analyze(events, baseline=None, window_secs=None, thresholds=None):
          la_bssid_min = int(th.get("beacon_la_bssid_min", _BEACON_LA_BSSID_MIN))
          ssids = {e["ssid"] for e in beacons if e.get("ssid")}
          bssids = {e["src"] for e in beacons if e.get("src")}
@@ -4273,7 +4285,7 @@ index eac6b54..ef176a3 100755
          reasons = []
          if len(ssids) >= beacon_ssid_max:
              reasons.append(f"{len(ssids)} distinct SSIDs (≥{beacon_ssid_max})")
-@@ -1947,14 +2017,21 @@ def analyze(events, baseline=None, window_secs=None, thresholds=None):
+@@ -2400,14 +2470,21 @@ def analyze(events, baseline=None, window_secs=None, thresholds=None):
          if la_burst:
              reasons.append(f"{len(rnd_bssids)}/{len(bssids)} BSSIDs randomized "
                             f"(LA ratio {la_ratio:.0%} ≥ {la_ratio_min:.0%})")
@@ -4296,7 +4308,7 @@ index eac6b54..ef176a3 100755
                  "detail": "fake-AP/beacon flood — " + ", ".join(reasons),
              })
  
-@@ -2191,7 +2268,7 @@ def analyze(events, baseline=None, window_secs=None, thresholds=None):
+@@ -2655,7 +2732,7 @@ def analyze(events, baseline=None, window_secs=None, thresholds=None):
              continue
          ap = aps.setdefault(src, {"bssid": src, "ssid": e.get("ssid"),
                                    "channel": e.get("channel"), "rssi": e.get("rssi"),
@@ -4305,7 +4317,7 @@ index eac6b54..ef176a3 100755
          ap["beacons"] += 1
          if e.get("rssi") is not None:
              ap["rssi"] = e["rssi"]
-@@ -2204,10 +2281,11 @@ def analyze(events, baseline=None, window_secs=None, thresholds=None):
+@@ -2668,10 +2745,11 @@ def analyze(events, baseline=None, window_secs=None, thresholds=None):
      # the beacon-flood threshold (for calibration).
      b_ssids = {e["ssid"] for e in beacons if e.get("ssid")}
      b_bssids = {e["src"] for e in beacons if e.get("src")}
@@ -4318,7 +4330,7 @@ index eac6b54..ef176a3 100755
          "la_ratio": round(_b_rnd / len(b_bssids), 2) if b_bssids else 0.0,
          "beacon_ssid_threshold": beacon_ssid_max,
          "beacon_bssid_threshold": beacon_bssid_max,
-@@ -2289,6 +2367,9 @@ def do_scan(interface, seconds=15, channel=None, auto_enable=True, deep=False):
+@@ -2754,6 +2832,9 @@ def do_scan(interface, seconds=15, channel=None, auto_enable=True, deep=False):
      if not _valid_iface(interface):
          return {"error": "invalid interface"}
      seconds = max(3, min(120, int(seconds)))
@@ -4328,7 +4340,7 @@ index eac6b54..ef176a3 100755
      watch = _new_wifiwatch() if deep else None
      capfn = ((lambda m, s, channel=None: _capture(m, s, channel=channel, watch=watch))
               if watch is not None else _capture)
-@@ -2311,6 +2392,12 @@ def do_scan(interface, seconds=15, channel=None, auto_enable=True, deep=False):
+@@ -2776,6 +2857,12 @@ def do_scan(interface, seconds=15, channel=None, auto_enable=True, deep=False):
      result.update({"interface": interface, "monitor": mon,
                     "seconds": seconds, "channel": channel,
                     "timestamp": int(time.time())})

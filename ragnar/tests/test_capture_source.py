@@ -97,6 +97,22 @@ class CaptureSourceTest(unittest.TestCase):
         office = [x for x in b["aps"] if x["bssid"] == AP][0]
         self.assertEqual(office["beacons"], 10, "a beacon line with n=10 counts ten beacons")
 
+    def test_new_tool_fingerprints_take_sensor_lines(self):
+        # Ragnar 456dd8d's tool fingerprints read sequence numbers, durations and
+        # beacon clocks the sensor doesn't send: they must not crash on its lines,
+        # and the mdk4 check (frame kinds and reasons only) still names the tool.
+        tool, sta = "02:de:ad:be:ef:01", "0a:55:66:77:88:02"
+        lines = [{"t": "f", "k": 8, "s": AP, "d": BC, "b": AP, "ch": 6, "r": -50, "ms": i * 100,
+                  "ss": "Office WiFi", "sec": "wpa2", "n": 3} for i in range(40)]
+        lines += [{"t": "f", "k": 12 if i % 2 else 10, "s": tool, "d": sta, "b": AP, "ch": 6, "r": -40,
+                   "ms": 5000 + i * 20, "rc": 7 if i % 2 else 8} for i in range(60)]
+        events = [e for line in lines for e in hc.line_to_events(line, 0.0)]
+        res = wd.analyze(events, baseline={"Office WiFi": [AP]}, window_secs=15)
+        if hasattr(wd, "_deauth_tool_detections"):
+            self.assertTrue(any("mdk4" in (d.get("detail") or "") for d in res["detections"]),
+                            [d.get("type") for d in res["detections"]])
+            self.assertIn("forged beacons, BSSID clones and drone Remote ID", hc.FINGERPRINT_NOTE)
+
     def test_line_conversion(self):
         ev = hc.line_to_events({"t": "f", "k": 12, "s": "0A:11:22:33:44:01", "d": BC, "b": AP, "ch": 36,
                                 "r": -61, "ms": 1500, "p": 1}, 100.0)[0]
