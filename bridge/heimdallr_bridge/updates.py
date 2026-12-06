@@ -3,9 +3,10 @@
     python3 -m heimdallr_bridge --check-updates     # check now, print what to run
 
 This only checks. Nothing is downloaded or installed apart from one small file,
-``release.json`` from the Heimdallr repository, which lists the latest versions
-and the oldest Ragnar commit the latest patch fits. The address is fixed here;
-nothing a user or a web page sends can change it.
+``release.json`` from the Heimdallr repository, which lists the latest versions,
+the oldest Ragnar commit the latest patch fits and the checksum of the latest
+firmware's app image. The address is fixed here; nothing a user or a web page
+sends can change it.
 
 The service checks once a minute after it starts and then every 6 hours, unless
 ``check_updates`` is false in the config. The Ragnar tab's "Check for updates"
@@ -27,7 +28,7 @@ import urllib.request
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
-from . import __version__
+from . import __version__, firmware
 
 log = logging.getLogger("heimdallr.updates")
 
@@ -42,9 +43,14 @@ PARTS = ("bridge", "patch", "firmware")
 SOURCE_FILE = "/opt/heimdallr/source"                     # install.sh: the checkout it was run from
 UPDATE_UNIT = "/etc/systemd/system/heimdallr-update.path"  # install.sh: one-click updates are installed
 PATCH_NAME = "heimdallr-nodes.patch"                      # the applied patch's copy, in the checkout owner's home
+ESPTOOL_DIR = "/opt/heimdallr/esptool"                     # install.sh: esptool in its own venv, for firmware updates
+ESPTOOL_VERSION = "5.7.0"                                  # keep in step with ESPTOOL_VER in install.sh
+FIRMWARE_URL = ("https://github.com/babular-24365/heimdallr/releases/download/fw-{v}/"
+                "heimdallr-{v}-app.bin")                   # the app image the web flasher writes, from the CI release
 
 _VER_RE = re.compile(r"^\d{1,4}\.\d{1,4}\.\d{1,4}$")
 _SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 _PATCH_VER_RE = re.compile(r"^VERSION = '([^']+)'", re.MULTILINE)
 
 Runner = Callable[[Sequence[str]], Optional[int]]
@@ -84,14 +90,21 @@ def parse_manifest(data: bytes) -> Dict[str, str]:
     if not isinstance(doc.get("ragnar_min"), str) or not _SHA_RE.match(doc["ragnar_min"]):
         raise ValueError("release.json has no valid ragnar_min commit")
     out["ragnar_min"] = doc["ragnar_min"]
+    # Bridge 0.17.0+: the SHA-256 of the latest firmware's app image. Without it
+    # the firmware can't be flashed from here (the web flasher still works).
+    sha = doc.get("firmware_sha256")
+    if isinstance(sha, str) and _SHA256_RE.match(sha):
+        out["firmware_sha256"] = sha
     return out
 
 
-def fetch(url: str = MANIFEST_URL) -> bytes:
+def fetch(url: str = MANIFEST_URL, max_bytes: int = MAX_BYTES, timeout: float = TIMEOUT_S) -> bytes:
+    """GET a fixed GitHub address (release.json, or a firmware image whose name
+    is built from a checked version number). Reads at most ``max_bytes`` + 1."""
     req = urllib.request.Request(url, headers={"User-Agent": "heimdallr-bridge/%s" % __version__,
                                                "Cache-Control": "no-cache"})
-    with urllib.request.urlopen(req, timeout=TIMEOUT_S) as resp:     # nosec: fixed https URL
-        return resp.read(MAX_BYTES + 1)
+    with urllib.request.urlopen(req, timeout=timeout) as resp:     # nosec: fixed https URL
+        return resp.read(max_bytes + 1)
 
 
 def _git_rc(cmd: Sequence[str]) -> Optional[int]:
@@ -218,6 +231,37 @@ def readiness(ragnar_dir: str, source_file: str = SOURCE_FILE, run: Callable[[Se
     return out
 
 
+def esptool_path(esptool_dir: str = ESPTOOL_DIR) -> Optional[str]:
+    """The esptool install.sh put in its own venv, if it's there."""
+    exe = os.path.join(esptool_dir, "bin", "esptool")
+    return exe if os.path.isfile(exe) and os.access(exe, os.X_OK) else None
+
+
+def firmware_readiness(sensor: Optional[dict], latest: Optional[dict] = None,
+                       esptool_dir: str = ESPTOOL_DIR) -> Dict[str, object]:
+    """Could the sensor be flashed from here now? Read-only. ``sensor``: the
+    bridge's status (state, device, chip, fw_version). ``latest``: release.json,
+    when an update is out (its firmware checksum is needed then). Returns
+    {"ok", "problems", "device"}."""
+    problems: List[str] = []
+    sensor = sensor if isinstance(sensor, dict) else {}
+    device = sensor.get("device") if isinstance(sensor.get("device"), str) else None
+    if esptool_path(esptool_dir) is None:
+        problems.append("esptool isn't installed, so the sensor can't be flashed from here: run "
+                        "cd ~/heimdallr/bridge && sudo bash install.sh (it needs internet), or use the web flasher")
+    if sensor.get("state") != "connected" or not device:
+        problems.append("The sensor isn't connected to the bridge right now: plug it in, wait a minute, then "
+                        "check again")
+    elif sensor.get("chip") not in (None, firmware.CHIP):
+        problems.append("The sensor says it's an %s; only the XIAO ESP32-C5 can be flashed from here"
+                        % str(sensor.get("chip"))[:20])
+    if isinstance(latest, dict) and compare(sensor.get("fw_version"), latest.get("firmware")) == "update" \
+            and not latest.get("firmware_sha256"):
+        problems.append("release.json has no checksum for firmware %s, so it can't be flashed from here: use "
+                        "the web flasher" % latest.get("firmware"))
+    return {"ok": not problems, "problems": problems, "device": device}
+
+
 def _read_json(path: Optional[str]) -> object:
     try:
         return json.loads(Path(path).read_text(encoding="utf-8")) if path else None
@@ -227,7 +271,8 @@ def _read_json(path: Optional[str]) -> object:
 
 def check(cfg: dict, fw_version: Optional[str], now: Optional[float] = None, fetcher: Fetcher = fetch,
           rc: Runner = _git_rc, out=_git_out, previous: object = None,
-          ready: Optional[Callable[[str], dict]] = None) -> dict:
+          ready: Optional[Callable[[str], dict]] = None, sensor: Optional[dict] = None,
+          fw_ready: Optional[Callable[..., dict]] = None) -> dict:
     """One check. Never raises: a failure is reported in the result, and the
     last good answer from ``previous`` is kept with the time it was got."""
     now = time.time() if now is None else now
@@ -264,6 +309,18 @@ def check(cfg: dict, fw_version: Optional[str], now: Optional[float] = None, fet
             result["ready"] = {"ok": bool(r.get("ok")), "problems": [str(p) for p in r.get("problems") or []][:5]}
         except Exception as exc:            # never let this break the version check
             result["ready"] = {"ok": False, "problems": ["couldn't check: %s" % exc]}
+    # Bridge 0.17.0+: could the firmware card's Update button flash the sensor?
+    if fw_ready is None and os.path.exists(UPDATE_UNIT):
+        fw_ready = firmware_readiness
+    if fw_ready is not None:
+        try:
+            s = dict(sensor) if isinstance(sensor, dict) else {}
+            s.setdefault("fw_version", result["installed"]["firmware"])
+            r = fw_ready(s, result["latest"])
+            result["fw_ready"] = {"ok": bool(r.get("ok")),
+                                  "problems": [str(p) for p in r.get("problems") or []][:5]}
+        except Exception as exc:
+            result["fw_ready"] = {"ok": False, "problems": ["couldn't check: %s" % exc]}
     return result
 
 
@@ -350,9 +407,15 @@ def describe(result: dict, ragnar_dir: str, now: Optional[float] = None) -> List
             add("The patch isn't applied, so the Heimdallr tab is missing. If Ragnar was just updated, put it")
             add("back as the README says (\"When updating the Ragnar service\", step 4), in %s." %
                 (ragnar_dir or "Ragnar's folder"))
+    fw_ready = result.get("fw_ready")
     if st["firmware"] == "update":
         add("")
-        add("Sensor firmware: flash the XIAO from a computer with the web flasher,")
+        if isinstance(fw_ready, dict) and fw_ready.get("ok"):
+            add("Sensor firmware: press Update on the tab's Firmware card, or run")
+            add("  cd /opt/heimdallr/bridge && sudo python3 -m heimdallr_bridge --update-firmware")
+            add("Or flash the XIAO from a computer with the web flasher,")
+        else:
+            add("Sensor firmware: flash the XIAO from a computer with the web flasher,")
         add("  https://babular-24365.github.io/heimdallr/flasher/")
         add("leaving \"Erase everything first\" unticked so it keeps its settings.")
     if not software and st["firmware"] != "update" and st["patch"] != "needs_ragnar":
@@ -367,14 +430,27 @@ def describe(result: dict, ragnar_dir: str, now: Optional[float] = None) -> List
             add("One-click updates: not possible right now:")
             for p in ready.get("problems") or []:
                 add("  - %s" % p)
+    if isinstance(fw_ready, dict):
+        if fw_ready.get("ok"):
+            add("Firmware updates from the tab: ready.")
+        else:
+            add("Firmware updates from the tab: not possible right now:")
+            for p in fw_ready.get("problems") or []:
+                add("  - %s" % p)
     return lines
+
+
+def sensor_of(status: object) -> Dict[str, object]:
+    """The bridge status fields the firmware checks need."""
+    status = status if isinstance(status, dict) else {}
+    return {k: status.get(k) for k in ("state", "device", "chip", "fw_version")}
 
 
 def main(cfg: dict) -> int:
     status = _read_json(cfg.get("status_file"))
     fw = status.get("fw_version") if isinstance(status, dict) else None
     path = cfg.get("updates_file")
-    result = check(cfg, fw, previous=_read_json(path))
+    result = check(cfg, fw, previous=_read_json(path), sensor=sensor_of(status))
     if os.access(os.path.dirname(path or "") or ".", os.W_OK):
         save(path, result)
     print("Heimdallr update check (nothing is installed)")
@@ -409,20 +485,20 @@ class UpdateChecker:
             return True                     # the tab's button: checked even with automatic checks off
         return cfg.get("check_updates", True) is not False and now >= self._next_auto
 
-    def poll(self, cfg: dict, fw_version: Optional[str]) -> bool:
+    def poll(self, cfg: dict, fw_version: Optional[str], sensor: Optional[dict] = None) -> bool:
         """Start a check if one is due; True if it started."""
         if self.busy() or not self.due(cfg):
             return False
         now = self.clock()
         self._last = now
         self._next_auto = now + CHECK_EVERY_S
-        self._thread = threading.Thread(target=self._run, args=(dict(cfg), fw_version), daemon=True,
+        self._thread = threading.Thread(target=self._run, args=(dict(cfg), fw_version, sensor), daemon=True,
                                         name="heimdallr-updates")
         self._thread.start()
         return True
 
-    def _run(self, cfg: dict, fw_version: Optional[str]) -> None:
-        result = self.checker(cfg, fw_version, now=self.clock(), previous=_read_json(self.path))
+    def _run(self, cfg: dict, fw_version: Optional[str], sensor: Optional[dict] = None) -> None:
+        result = self.checker(cfg, fw_version, now=self.clock(), previous=_read_json(self.path), sensor=sensor)
         save(self.path, result)
         if result.get("ok"):
             st = states(result)

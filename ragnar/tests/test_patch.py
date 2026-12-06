@@ -376,8 +376,9 @@ class PatchTest(unittest.TestCase):
     def test_update_request_and_progress(self):
         self.one_click()
         at = v.request_update(self.now)
-        self.assertEqual(json.loads(Path(v.UPDATE_REQUEST_PATH).read_text(encoding="utf-8")), {"at": at},
-                         "only the time: the updater decides what to install")
+        self.assertEqual(json.loads(Path(v.UPDATE_REQUEST_PATH).read_text(encoding="utf-8")),
+                         {"at": at, "what": "software"},
+                         "only the time and the card: the updater decides what to install")
         with self.assertRaises(ValueError, msg="one at a time"):
             v.request_update(self.now)
         os.remove(v.UPDATE_REQUEST_PATH)
@@ -420,6 +421,57 @@ class PatchTest(unittest.TestCase):
         body = js.split("function _heimdallrRenderReady", 1)[1].split("\nfunction ", 1)[0]
         self.assertIn("escapeHtml(p)", body)
         self.assertIn("!blocked", js, "no Update button while something is in the way")
+
+    # -- firmware from the tab (bridge 0.17.0) ---------------------------------------
+
+    def test_firmware_button_needs_bridge_0_17(self):
+        self.one_click(bridge="0.16.1")
+        u = v.updates(self.now)
+        self.assertTrue(u["can_update"])
+        self.assertFalse(u["can_update_fw"])
+        self.assertIn("bridge 0.17.0", u["update_fw_why_not"])
+        with self.assertRaises(ValueError):
+            v.request_update(self.now, what="firmware")
+        self.one_click(bridge="0.17.0")
+        os.remove(v.UPDATE_SOURCE_PATH)
+        u = v.updates(self.now)
+        self.assertTrue(u["can_update_fw"], "flashing doesn't need the git checkout")
+        at = v.request_update(self.now, what="firmware")
+        self.assertEqual(json.loads(Path(v.UPDATE_REQUEST_PATH).read_text(encoding="utf-8")),
+                         {"at": at, "what": "firmware"})
+        with self.assertRaises(ValueError, msg="one update at a time, whichever card"):
+            v.request_update(self.now)
+        os.remove(v.UPDATE_REQUEST_PATH)
+        with self.assertRaises(ValueError):
+            v.request_update(self.now, what="../../etc")
+        self.assertFalse(os.path.exists(v.UPDATE_REQUEST_PATH))
+
+    def test_firmware_progress_and_readiness(self):
+        self.one_click(bridge="0.17.0")
+        self.write(v.UPDATE_STATUS_PATH, {
+            "what": "firmware", "state": "running", "started": self.now - 30, "request_at": self.now - 31,
+            "steps": {"check": {"state": "ok"}, "download": {"state": "ok"}, "backup": {"state": "running"},
+                      "bridge": {"state": "ok"}}})
+        run = v.updates(self.now)["run"]
+        self.assertEqual(run["what"], "firmware")
+        self.assertEqual([s["name"] for s in run["steps"]], ["check", "download", "backup", "flash", "verify"])
+        self.assertEqual([s["state"] for s in run["steps"]], ["ok", "ok", "running", "waiting", "waiting"])
+        self.write(v.UPDATE_STATUS_PATH, {"what": "<script>", "state": "done", "steps": {}})
+        self.assertEqual(v.updates(self.now)["run"]["what"], "software")
+        self.assertIsNone(v.updates(self.now)["fw_ready"])
+        self.check(fw_ready={"ok": False, "problems": ["esptool isn't installed"] + ["x" * 900] * 9})
+        r = v.updates(self.now)["fw_ready"]
+        self.assertEqual((r["ok"], len(r["problems"]), r["problems"][0]), (False, 5, "esptool isn't installed"))
+        self.assertLessEqual(max(len(p) for p in r["problems"]), 400)
+        html = (Path(RAGNAR_DIR) / "web" / "index_modern.html").read_text(encoding="utf-8")
+        for i in ("heimdallr-upd-fw-go", "heimdallr-upd-fw-ready", "heimdallr-upd-fw-why", "heimdallr-upd-fw-run"):
+            self.assertIn('id="%s"' % i, html)
+        js = (Path(RAGNAR_DIR) / "web" / "scripts" / "heimdallr.js").read_text(encoding="utf-8")
+        self.assertIn("function heimdallrRunFirmwareUpdate", js)
+        self.assertIn("!fwBlocked", js, "no firmware Update button while something is in the way")
+        self.assertIn("{ what }", js)
+        app = (Path(RAGNAR_DIR) / "webapp_modern.py").read_text(encoding="utf-8")
+        self.assertIn("heimdallr_view.request_update(what=what)", app)
 
     def test_update_progress_is_never_rendered_raw(self):
         js = (Path(RAGNAR_DIR) / "web" / "scripts" / "heimdallr.js").read_text(encoding="utf-8")

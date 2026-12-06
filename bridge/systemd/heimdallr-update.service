@@ -1,13 +1,16 @@
 [Unit]
-# Updates the Heimdallr bridge and the Ragnar patch to the latest release, the
-# way the README's "Updating Heimdallr" steps do, with checks first and a
-# rollback if a step fails. Started by heimdallr-update.path, never at boot.
-# It runs as root without the bridge's sandbox: it pulls your Heimdallr
-# checkout (as its owner), reinstalls /opt/heimdallr/bridge, swaps the patch in
-# Ragnar's folder (as its owner) and restarts both services.
+# Updates the Heimdallr bridge and the Ragnar patch, or the sensor's firmware,
+# to the latest release, the way the README's "Updating Heimdallr" steps do,
+# with checks first and a rollback if a step fails. Started by
+# heimdallr-update.path, never at boot. It runs as root without the bridge's
+# sandbox: it pulls your Heimdallr checkout (as its owner), reinstalls
+# /opt/heimdallr/bridge, swaps the patch in Ragnar's folder (as its owner) and
+# restarts both services; for firmware it stops the bridge, flashes the sensor
+# through esptool (/opt/heimdallr/esptool) and starts the bridge again.
 #   Progress: /var/lib/heimdallr/update-status.json
 #   By hand:  cd /opt/heimdallr/bridge && sudo python3 -m heimdallr_bridge --update
-Description=Heimdallr update (bridge and Ragnar patch)
+#             cd /opt/heimdallr/bridge && sudo python3 -m heimdallr_bridge --update-firmware
+Description=Heimdallr update (bridge and Ragnar patch, or sensor firmware)
 
 [Service]
 Type=oneshot

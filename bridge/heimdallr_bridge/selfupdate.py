@@ -1,6 +1,7 @@
-"""One-click update of the bridge and the Ragnar patch.
+"""One-click update of the bridge and the Ragnar patch, and of the sensor's firmware.
 
-    sudo python3 -m heimdallr_bridge --update     # what the tab's Update button runs
+    sudo python3 -m heimdallr_bridge --update            # the software card's Update button
+    sudo python3 -m heimdallr_bridge --update-firmware   # the firmware card's Update button
 
 It does what the README's "Updating Heimdallr" steps 1 and 2 say, with every
 check done before anything changes and a way back if a step fails:
@@ -23,16 +24,36 @@ check done before anything changes and a way back if a step fails:
    restarts again. A failed patch step keeps the new bridge, which works with
    the old patch.
 
-Firmware isn't updated here: the sensor is flashed from a computer.
+The firmware update (``FirmwareUpdater``) flashes the sensor from the Pi with
+esptool (install.sh puts a pinned copy in /opt/heimdallr/esptool):
 
-The tab writes /var/lib/heimdallr/update-request.json; heimdallr-update.path
-sees it and starts heimdallr-update.service, which runs this as root, outside
-the bridge's sandbox (it has to write /opt/heimdallr and Ragnar's folder, and
-restart both services). Progress goes to /var/lib/heimdallr/update-status.json.
+1. **Check.** release.json names a newer firmware and its checksum, the sensor
+   is connected and is a XIAO ESP32-C5, and esptool is installed.
+2. **Download.** The release's app image (the file the web flasher writes), at
+   most 1 MB. Its SHA-256 must match release.json, and it must be a Heimdallr
+   image for the ESP32-C5 with the version release.json names.
+3. **Backup.** The bridge stops (it holds the serial port, so nothing is
+   watched until step 5 ends), and the sensor's app partition is read back as
+   it is now: that copy, checked like the download, is what goes back if the
+   new firmware doesn't come up.
+4. **Flash.** Only the app partition (0x10000) is written, so the bootloader,
+   the partition table and the sensor's settings stay. esptool checks what it
+   wrote.
+5. **Verify.** The bridge starts again and must see the sensor answer with the
+   new version within 2 minutes. If it doesn't, the old firmware is written
+   back. The pause is logged as a low finding, so a gap in watching is never
+   silent.
+
+The tab writes /var/lib/heimdallr/update-request.json ({"at", "what"});
+heimdallr-update.path sees it and starts heimdallr-update.service, which runs
+this as root, outside the bridge's sandbox (it has to write /opt/heimdallr and
+Ragnar's folder, restart both services and open the sensor's serial port).
+Progress goes to /var/lib/heimdallr/update-status.json.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -43,7 +64,7 @@ import time
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
-from . import updates
+from . import firmware, serial_link, updates
 
 REQUEST_PATH = "/var/lib/heimdallr/update-request.json"
 STATUS_PATH = "/var/lib/heimdallr/update-status.json"
@@ -56,6 +77,10 @@ RAGNAR_UP_S = 90            # Ragnar must be active within this long after a res
 RAGNAR_STEADY_S = 15        # ... and still active, without restarting, this long after that
 BRIDGE_UP_S = 30
 STEPS = ("check", "download", "bridge", "patch")
+FW_STEPS = ("check", "download", "backup", "flash", "verify")
+FIRMWARE_DIR = "/var/lib/heimdallr/firmware"
+SENSOR_UP_S = 120           # after flashing, the bridge must see the sensor with the new version this soon
+ESPTOOL_TIMEOUT_S = 300
 
 _VER_RE = re.compile(r'^__version__ = "([^"]+)"', re.MULTILINE)
 _PATCH_VER_RE = re.compile(r"^\+VERSION = '([^']+)'", re.MULTILINE)
@@ -233,7 +258,7 @@ class Updater:
         shutil.rmtree(backup, ignore_errors=True)
         os.makedirs(self.backup_dir, exist_ok=True)
         shutil.copytree(installed, backup, ignore=shutil.ignore_patterns("__pycache__"))
-        code, out = self.run(["bash", "install.sh"], cwd=os.path.join(plan["src"], "bridge"), timeout=300)
+        code, out = self.run(["bash", "install.sh"], cwd=os.path.join(plan["src"], "bridge"), timeout=600)
         ok = code == 0
         if ok:
             ok = self.wait_active("heimdallr-bridge", BRIDGE_UP_S, 5)
@@ -351,6 +376,243 @@ class Updater:
         return self.status
 
 
+
+def _hhmm(ts: float) -> str:
+    return time.strftime("%H:%M", time.localtime(ts))
+
+
+class FirmwareUpdater(Updater):
+    """Flash the sensor with the latest firmware release (see the module notes)."""
+
+    def __init__(self, cfg: dict, esptool_dir: str = updates.ESPTOOL_DIR, firmware_dir: str = FIRMWARE_DIR,
+                 read_status: Optional[Callable[[], object]] = None,
+                 serial_of: Callable[[str], Optional[str]] = serial_link.usb_serial,
+                 write_finding: Optional[Callable[[dict], None]] = None, **kw) -> None:
+        super().__init__(cfg, **kw)
+        self.esptool_dir = esptool_dir
+        self.firmware_dir = firmware_dir
+        self.read_status = read_status or (lambda: updates._read_json(cfg.get("status_file")))
+        self.serial_of = serial_of
+        self.write_finding = write_finding or self._write_finding
+        self._bridge_stopped = False
+
+    # -- plumbing ----------------------------------------------------------------
+
+    def esptool(self, plan: dict, *args: str) -> Result:
+        return self.run([plan["esptool"], "--chip", firmware.CHIP, "--port", plan["device"],
+                         "--before", "default-reset"] + list(args), timeout=ESPTOOL_TIMEOUT_S)
+
+    def stop_bridge(self) -> None:
+        self._bridge_stopped = True
+        self.run(["systemctl", "stop", "heimdallr-bridge"], timeout=60)
+
+    def start_bridge(self) -> None:
+        self.run(["systemctl", "start", "heimdallr-bridge"], timeout=60)
+        self._bridge_stopped = False
+
+    def wait_sensor(self, version: Optional[str], since: float) -> bool:
+        """Has the bridge connected to the sensor, running ``version``, since ``since``?"""
+        end = since + SENSOR_UP_S
+        while True:
+            st = self.read_status()
+            if (isinstance(st, dict) and st.get("state") == "connected" and st.get("fw_version") == version
+                    and isinstance(st.get("connected_since"), (int, float)) and st["connected_since"] >= since - 2):
+                return True
+            if self.clock() >= end:
+                return False
+            self.sleep(3)
+
+    def _write_finding(self, finding: dict) -> None:
+        from .outputs import JsonlWriter
+        path = self.cfg.get("watchtower_log")
+        if not path:
+            return
+        w = JsonlWriter(path)
+        try:
+            w.write(finding)
+        finally:
+            w.close()
+
+    # -- the steps ---------------------------------------------------------------
+
+    def check(self) -> dict:                                  # type: ignore[override]
+        try:
+            latest = updates.parse_manifest(self.fetch(updates.MANIFEST_URL))
+        except ValueError as exc:
+            raise Stop(str(exc))
+        except Exception as exc:
+            raise Stop("couldn't reach GitHub: %s" % (getattr(exc, "reason", None) or exc))
+        sensor = updates.sensor_of(self.read_status())
+        installed = sensor["fw_version"] if isinstance(sensor["fw_version"], str) else None
+        self.status.update(installed={"firmware": installed}, latest={"firmware": latest["firmware"]})
+        ready = updates.firmware_readiness(sensor, latest, self.esptool_dir)
+        self.status["fw_ready"] = {"ok": ready["ok"], "problems": ready["problems"]}
+        state = updates.compare(installed, latest["firmware"])
+        if state in ("current", "ahead"):
+            raise Stop("Already up to date: firmware %s.%s" % (
+                installed, " Ready for firmware updates from the tab." if ready["ok"] else
+                " Firmware updates from the tab aren't possible right now: " + "; ".join(ready["problems"])),
+                "nothing")
+        if not ready["ok"]:
+            raise Stop("; ".join(ready["problems"]), "refused")
+        device = str(ready["device"])
+        serial = self.serial_of(device)
+        if not serial:
+            raise Stop("Can't read the USB serial number of %s, so it can't be told apart from another board: "
+                       "use the web flasher" % device, "refused")
+        exe = updates.esptool_path(self.esptool_dir)
+        return {"installed": installed, "latest": latest["firmware"], "sha256": latest["firmware_sha256"],
+                "device": device, "serial": serial, "esptool": exe}
+
+    def download(self, plan: dict) -> None:                   # type: ignore[override]
+        url = updates.FIRMWARE_URL.format(v=plan["latest"])
+        try:
+            data = self.fetch(url, max_bytes=firmware.APP_SIZE, timeout=120)
+        except Exception as exc:
+            raise Stop("Couldn't download firmware %s: %s" % (plan["latest"], getattr(exc, "reason", None) or exc))
+        if hashlib.sha256(data).hexdigest() != plan["sha256"]:
+            raise Stop("The downloaded firmware doesn't match the checksum in release.json, so nothing was "
+                       "flashed. Try again later; if it keeps happening, use the web flasher and tell the project")
+        try:
+            info = firmware.app_info(data)
+        except ValueError as exc:
+            raise Stop("The downloaded file isn't Heimdallr firmware for the ESP32-C5 (%s): nothing was flashed"
+                       % exc)
+        if info["version"] != plan["latest"]:
+            raise Stop("The downloaded firmware says it's %s, not %s: nothing was flashed"
+                       % (info["version"], plan["latest"]))
+        os.makedirs(self.firmware_dir, exist_ok=True)
+        plan["new_image"] = os.path.join(self.firmware_dir, "heimdallr-%s-app.bin" % plan["latest"])
+        with open(plan["new_image"], "wb") as fh:
+            fh.write(data)
+
+    def backup(self, plan: dict) -> None:
+        self.stop_bridge()
+        plan["paused_at"] = self.clock()
+        self.sleep(2)
+        if self.serial_of(plan["device"]) != plan["serial"]:
+            raise Stop("The sensor isn't on %s any more (it was unplugged or moved): nothing was flashed"
+                       % plan["device"], "refused")
+        path = os.path.join(self.firmware_dir, "previous-app.bin")
+        try:
+            os.remove(path)
+        except FileNotFoundError:
+            pass
+        code, out = self.esptool(plan, "--after", "no-reset", "read-flash", hex(firmware.APP_OFFSET),
+                                 hex(firmware.APP_SIZE), path)
+        if code:
+            raise Stop("Couldn't read the sensor's firmware to keep a copy, so nothing was written: %s"
+                       % _tail(out, 3), "refused")
+        try:
+            info = firmware.app_info(Path(path).read_bytes())
+        except (OSError, ValueError) as exc:
+            raise Stop("The copy of the sensor's firmware doesn't look right (%s), so nothing was written" % exc,
+                       "refused")
+        if plan["installed"] and info["version"] != plan["installed"]:
+            raise Stop("The copy of the sensor's firmware says %s, but the sensor said %s: nothing was written"
+                       % (info["version"], plan["installed"]), "refused")
+        plan["old_image"] = path
+
+    def flash(self, plan: dict) -> None:
+        code, out = self.esptool(plan, "--after", "hard-reset", "write-flash", hex(firmware.APP_OFFSET),
+                                 plan["new_image"])
+        if code:
+            self.restore(plan, "Writing firmware %s failed (%s)" % (plan["latest"], _tail(out, 2)))
+
+    def verify(self, plan: dict) -> None:
+        since = self.clock()
+        self.start_bridge()
+        if self.wait_sensor(plan["latest"], since):
+            plan["resumed_at"] = self.clock()
+            return
+        self.stop_bridge()
+        self.restore(plan, "The sensor didn't come back with firmware %s within %d s" % (plan["latest"], SENSOR_UP_S))
+
+    def restore(self, plan: dict, why: str) -> None:
+        """Write the copy back; always raises Stop."""
+        code, out = self.esptool(plan, "--after", "hard-reset", "write-flash", hex(firmware.APP_OFFSET),
+                                 plan["old_image"])
+        since = self.clock()
+        self.start_bridge()
+        if code == 0 and self.wait_sensor(plan["installed"], since):
+            plan["resumed_at"] = self.clock()
+            raise Stop("%s, so firmware %s was put back and the sensor is running it again." % (why, plan["installed"]),
+                       "rolled_back")
+        raise Stop("%s, and putting firmware %s back didn't work either (%s). The sensor needs the web flasher: "
+                   "plug it into a computer and install Heimdallr from %s (its bootloader wasn't touched). A copy "
+                   "of the old firmware is in %s." % (why, plan["installed"], _tail(out, 1) or "it didn't answer",
+                                                       "https://babular-24365.github.io/heimdallr/flasher/",
+                                                       plan["old_image"]), "failed")
+
+    def paused_finding(self, plan: dict) -> dict:
+        start, end = plan["paused_at"], plan.get("resumed_at") or self.clock()
+        mins = max(1, int(round((end - start) / 60)))
+        back = "" if plan.get("resumed_at") else " The sensor isn't answering yet."
+        return {
+            "ts": round(self.clock(), 3),
+            "severity": "low",
+            "detector": "sensor_paused",
+            "summary": ("Heimdallr wasn't watching Wi-Fi from %s to %s (about %d min) while the sensor's firmware "
+                        "was updated from %s to %s (%s). Attacks in that time weren't seen.%s If nobody here "
+                        "started this update, find out who can reach Ragnar's web page."
+                        % (_hhmm(start), _hhmm(end), mins, plan["installed"] or "?", plan["latest"],
+                           self.status.get("state") or "?", back)),
+            "src": "heimdallr",
+            "target": plan["device"],
+            "module": "heimdallr:sensor",
+        }
+
+    # -- the whole update --------------------------------------------------------
+
+    def update(self, request_at: Optional[float] = None) -> dict:
+        self.status = {"what": "firmware", "started": round(self.clock()), "request_at": request_at,
+                       "state": "running", "finished": None, "message": "", "steps": {}}
+        for name in FW_STEPS:
+            self.status["steps"][name] = {"state": "waiting", "msg": "", "ts": None}
+        self.save()
+        current, plan = "check", None
+        try:
+            self.step("check", "running", "checking versions, the sensor and esptool")
+            plan = self.check()
+            self.step("check", "ok", "firmware %s → %s on %s" % (plan["installed"], plan["latest"], plan["device"]))
+            current = "download"
+            self.step("download", "running", "downloading firmware %s" % plan["latest"])
+            self.download(plan)
+            self.step("download", "ok", "firmware %s downloaded; checksum and image checked" % plan["latest"])
+            current = "backup"
+            self.step("backup", "running", "stopping the bridge and keeping a copy of firmware %s" % plan["installed"])
+            self.backup(plan)
+            self.step("backup", "ok", "copy of firmware %s kept" % plan["installed"])
+            current = "flash"
+            self.step("flash", "running", "writing firmware %s (about a minute)" % plan["latest"])
+            self.flash(plan)
+            self.step("flash", "ok", "firmware %s written and checked" % plan["latest"])
+            current = "verify"
+            self.step("verify", "running", "starting the bridge and waiting for the sensor")
+            self.verify(plan)
+            self.step("verify", "ok", "the sensor is running firmware %s" % plan["latest"])
+            self.status.update(state="done", message="Updated: firmware %s." % plan["latest"])
+        except Stop as stop:
+            self.step(current, "ok" if stop.state == "nothing" else "failed", str(stop))
+            for name in FW_STEPS[FW_STEPS.index(current) + 1:]:
+                self.status["steps"][name]["state"] = "skipped"
+            self.status.update(state=stop.state, message=str(stop))
+        except Exception as exc:
+            self.step(current, "failed", "unexpected error: %s" % exc)
+            self.status.update(state="failed", message="Unexpected error during %s: %s" % (current, exc))
+        finally:
+            if self._bridge_stopped:                  # never leave the bridge stopped
+                self.start_bridge()
+        if plan and plan.get("paused_at"):
+            try:
+                self.write_finding(self.paused_finding(plan))
+            except Exception as exc:
+                self.echo("couldn't log the pause: %s" % exc)
+        self.status["finished"] = round(self.clock())
+        self.save()
+        return self.status
+
+
 def _lock(path: str):
     try:
         import fcntl
@@ -365,8 +627,9 @@ def _lock(path: str):
         return None
 
 
-def take_request(path: str = REQUEST_PATH) -> Tuple[bool, Optional[float]]:
-    """Remove the tab's request (so the path unit doesn't fire again); its time."""
+def read_request(path: str = REQUEST_PATH) -> Dict[str, object]:
+    """Remove the tab's request (so the path unit doesn't fire again).
+    Returns {"found", "at", "what"}; what is "software" or "firmware"."""
     try:
         data = json.loads(Path(path).read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -374,25 +637,39 @@ def take_request(path: str = REQUEST_PATH) -> Tuple[bool, Optional[float]]:
     try:
         os.remove(path)
     except FileNotFoundError:
-        return False, None
-    at = data.get("at") if isinstance(data, dict) else None
-    return True, at if isinstance(at, (int, float)) else None
+        return {"found": False, "at": None, "what": "software"}
+    data = data if isinstance(data, dict) else {}
+    at = data.get("at")
+    return {"found": True, "at": at if isinstance(at, (int, float)) and not isinstance(at, bool) else None,
+            "what": "firmware" if data.get("what") == "firmware" else "software"}
 
 
-def main(cfg: dict, from_request: bool = False) -> int:
+def take_request(path: str = REQUEST_PATH) -> Tuple[bool, Optional[float]]:
+    req = read_request(path)
+    return bool(req["found"]), req["at"]                                     # type: ignore[return-value]
+
+
+def main(cfg: dict, from_request: bool = False, firmware: bool = False) -> int:
     if hasattr(os, "geteuid") and os.geteuid() != 0:
-        print("run with sudo: the update writes /opt/heimdallr and Ragnar's folder and restarts both services")
+        print("run with sudo: the update writes /opt/heimdallr and Ragnar's folder, opens the sensor's port "
+              "and restarts the services")
         return 2
     request_at = None
     if from_request:
-        found, request_at = take_request()
-        if not found:
+        req = read_request()
+        if not req["found"]:
             return 0
+        request_at = req["at"]
+        firmware = req["what"] == "firmware"
     lock = _lock(LOCK_PATH)
     if lock is None:
         print("another update is running")
         return 1
-    print("Heimdallr update: bridge and Ragnar patch (firmware is flashed from a computer)")
-    status = Updater(cfg, echo=print).update(request_at)
+    if firmware:
+        print("Heimdallr update: sensor firmware")
+        status = FirmwareUpdater(cfg, echo=print).update(request_at)
+    else:
+        print("Heimdallr update: bridge and Ragnar patch")
+        status = Updater(cfg, echo=print).update(request_at)
     print(status["message"])
     return 0 if status["state"] in ("done", "nothing") else 1

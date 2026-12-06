@@ -40,7 +40,7 @@ from .ragnar_devices import DEFAULT_RAGNAR_DIR, DeviceDirectory
 from .handshakes import HandshakeWatch
 from .rules import DEFAULTS as RULE_DEFAULTS, Rules, signal_offset
 from .timeline import Timeline
-from .updates import UpdateChecker
+from .updates import UpdateChecker, sensor_of as update_sensor_of
 
 log = logging.getLogger("heimdallr")
 
@@ -776,7 +776,7 @@ def run(cfg: dict, bridge: Bridge, stop: threading.Event, config_path: Optional[
 
     def chores() -> None:
         watcher.poll(bridge)
-        updates.poll(bridge.cfg, bridge.status.get("fw_version"))
+        updates.poll(bridge.cfg, bridge.status.get("fw_version"), sensor=update_sensor_of(bridge.status))
 
     while not stop.is_set():
         chores()
@@ -939,7 +939,10 @@ def main(argv: Optional[List[str]] = None) -> int:
                          "run, and exit (installs nothing)")
     ap.add_argument("--update", action="store_true",
                     help="update the bridge and the Ragnar patch to the latest release, with checks first and "
-                         "a rollback if a step fails (needs sudo; firmware is flashed from a computer)")
+                         "a rollback if a step fails (needs sudo)")
+    ap.add_argument("--update-firmware", action="store_true",
+                    help="flash the sensor with the latest firmware release through esptool, keeping its "
+                         "settings, with a copy of the old firmware to put back if it doesn't come up (needs sudo)")
     ap.add_argument("--from-request", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("-v", "--verbose", action="store_true")
     args = ap.parse_args(argv)
@@ -960,9 +963,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     if args.why:
         from . import why
         return why.main(cfg, ch=args.ch, since=args.since, until=args.until, date=args.date)
-    if args.update:
+    if args.update or args.update_firmware:
         from . import selfupdate
-        return selfupdate.main(cfg, from_request=args.from_request)
+        return selfupdate.main(cfg, from_request=args.from_request, firmware=args.update_firmware)
     if args.check_updates:
         from . import updates
         return updates.main(cfg)

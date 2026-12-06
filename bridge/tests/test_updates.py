@@ -208,8 +208,8 @@ class CheckerTest(unittest.TestCase):
         self.t = [NOW]
         self.calls = []
 
-        def fake(cfg, fw, now=None, previous=None):
-            self.calls.append((fw, now))
+        def fake(cfg, fw, now=None, previous=None, sensor=None):
+            self.calls.append((fw, now) if sensor is None else (fw, now, sensor))
             return {"checked": round(now), "ok": True, "installed": {}, "latest": None}
         self.checker = updates.UpdateChecker(self.path, clock=lambda: self.t[0], checker=fake)
         self.cfg = service.load_config(None)
@@ -254,7 +254,7 @@ class CheckerTest(unittest.TestCase):
         self.assertTrue(self.poll(), "then answered")
 
     def test_failed_check_retries_sooner(self):
-        def failing(cfg, fw, now=None, previous=None):
+        def failing(cfg, fw, now=None, previous=None, sensor=None):
             return {"checked": round(now), "ok": False, "error": "offline", "latest": None}
         self.checker.checker = failing
         self.t[0] += updates.FIRST_CHECK_S

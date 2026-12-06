@@ -9,6 +9,40 @@ Bridge versions before 0.5.0 are reconstructed from the history: the bridge
 itself reported `0.1.0` until 0.5.0, so a report saying `0.1.0` means "older
 than 0.5.0". Ragnar patches before 0.5.0 show as "applied (before 0.5.0)".
 
+## Bridge 0.17.0, Ragnar patch 0.18.0 (2026-12-06)
+
+- **Firmware updates from the tab.** When the Sensor firmware card has an
+  update, an **Update** button flashes the sensor from the Pi, with no need
+  to plug it into a computer:
+  1. **Check:** release.json names a newer firmware and its checksum, the
+     sensor is connected and is a XIAO ESP32-C5, and esptool is installed.
+  2. **Download:** the release's app image (the file the web flasher
+     writes). Its SHA-256 must match release.json, and it must be Heimdallr
+     firmware for the ESP32-C5 with the version release.json names.
+  3. **Backup:** the bridge stops, and the sensor's current firmware is
+     read back and checked, to put back if needed.
+  4. **Flash:** only the app (0x10000) is written, so the bootloader, the
+     partition table and the sensor's settings stay. esptool checks what it
+     wrote.
+  5. **Verify:** the bridge starts and must see the sensor running the new
+     version within 2 minutes; if not, the old firmware is written back.
+  Nothing is watched while this runs (a few minutes). The pause is logged as
+  a low finding with its start and end times. If even the rollback fails, the
+  card says to use the web flasher, which always works because the
+  bootloader isn't touched.
+- **The firmware card says whether it could flash the sensor** after every
+  check (**Ready for firmware updates from here**, or what's in the way), and
+  `--check-updates` prints the same. By hand: `sudo python3 -m
+  heimdallr_bridge --update-firmware`.
+- **install.sh installs esptool 5.7.0** (Espressif's flashing tool) in its
+  own virtual environment in `/opt/heimdallr/esptool`, without touching the
+  system's Python. It needs internet once, and Python 3.10 or newer. If it
+  can't be installed, everything else works and the card says to use the web
+  flasher.
+- release.json now carries `firmware_sha256`, the SHA-256 of the latest
+  firmware's app image, from the release's SHA256SUMS.
+- The first real test of this needs a firmware release newer than 0.7.0.
+
 ## Bridge 0.16.1, Ragnar patch 0.17.1 (2026-12-06)
 
 - **The software card says whether one-click updates would work**, after
