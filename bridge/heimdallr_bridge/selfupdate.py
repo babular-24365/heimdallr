@@ -47,11 +47,11 @@ from . import updates
 
 REQUEST_PATH = "/var/lib/heimdallr/update-request.json"
 STATUS_PATH = "/var/lib/heimdallr/update-status.json"
-SOURCE_FILE = "/opt/heimdallr/source"
+SOURCE_FILE = updates.SOURCE_FILE
 INSTALL_DIR = "/opt/heimdallr/bridge"
 BACKUP_DIR = "/var/lib/heimdallr/rollback"
 LOCK_PATH = "/run/lock/heimdallr-update.lock"
-PATCH_NAME = "heimdallr-nodes.patch"
+PATCH_NAME = updates.PATCH_NAME
 RAGNAR_UP_S = 90            # Ragnar must be active within this long after a restart ...
 RAGNAR_STEADY_S = 15        # ... and still active, without restarting, this long after that
 BRIDGE_UP_S = 30
@@ -83,17 +83,7 @@ def run_cmd(cmd: Sequence[str], cwd: Optional[str] = None, timeout: float = 120)
     return p.returncode, ((p.stdout or "") + (p.stderr or "")).strip()
 
 
-def owner_of(path: str) -> Optional[Tuple[str, str]]:
-    """(user, home) owning ``path`` when it isn't us; None to run commands as we are."""
-    try:
-        import pwd
-        uid = os.stat(path).st_uid
-        if uid == os.geteuid():
-            return None
-        pw = pwd.getpwuid(uid)
-        return pw.pw_name, pw.pw_dir
-    except (ImportError, KeyError, OSError, AttributeError):
-        return None
+owner_of = updates.owner_of
 
 
 def _tail(text: str, n: int = 6) -> str:
@@ -149,17 +139,10 @@ class Updater:
 
     # -- the steps ---------------------------------------------------------------
 
-    def source_dir(self) -> str:
-        try:
-            src = Path(self.source_file).read_text(encoding="utf-8").strip()
-        except OSError:
-            raise Stop("Don't know which folder the bridge was installed from (%s is missing): run "
-                       "install.sh once from your Heimdallr checkout, or update by hand" % self.source_file,
-                       "refused")
-        if not src or not os.path.isdir(os.path.join(src, ".git")):
-            raise Stop("%s isn't a git checkout, so it can't be updated with git pull: update by hand" % (src or "?"),
-                       "refused")
-        return src
+    def readiness(self, need_patch: bool = True) -> dict:
+        return updates.readiness(self.ragnar_dir, source_file=self.source_file,
+                                 run=lambda cmd: self.run(cmd), home=self.home, owner=self.owner,
+                                 need_patch=need_patch)
 
     def check(self) -> dict:
         try:
@@ -172,30 +155,16 @@ class Updater:
         want_bridge = updates.compare(installed["bridge"], latest["bridge"]) == "update"
         want_patch = updates.compare(installed["patch"], latest["patch"]) == "update"
         self.status.update(installed=installed, latest={k: latest[k] for k in ("bridge", "patch")})
+        ready = self.readiness(need_patch=want_patch or not (want_bridge or want_patch))
+        self.status["ready"] = {"ok": ready["ok"], "problems": ready["problems"]}
         if not (want_bridge or want_patch):
-            raise Stop("Already up to date: bridge %s, patch %s" % (installed["bridge"], installed["patch"]),
-                       "nothing")
-        src = self.source_dir()
-        code, out = self.git(src, "rev-parse", "--abbrev-ref", "HEAD")
-        if code or out.strip() != "main":
-            raise Stop("%s is on %r, not main: update by hand" % (src, out.strip() or "?"), "refused")
-        code, out = self.git(src, "status", "--porcelain", "--untracked-files=no")
-        if code or out.strip():
-            raise Stop("%s has local changes, so git pull could clash: update by hand (git status shows them)"
-                       % src, "refused")
-        who = self.owner(src)
-        old_patch = os.path.join(self.home or (who[1] if who else os.path.expanduser("~")), PATCH_NAME)
-        if want_patch:
-            if installed["patch"] is None:
-                raise Stop("The patch isn't applied: put it back by hand first (README, \"When updating the "
-                           "Ragnar service\")", "refused")
-            if not os.path.isfile(old_patch):
-                raise Stop("%s is missing, and it's needed to take the applied patch off: update by hand"
-                           % old_patch, "refused")
-            code, out = self.git(self.ragnar_dir, "apply", "-R", "--check", old_patch)
-            if code:
-                raise Stop("The applied patch doesn't come off cleanly with %s (it's probably a different "
-                           "version): update by hand. %s" % (old_patch, _tail(out, 2)), "refused")
+            raise Stop("Already up to date: bridge %s, patch %s.%s" % (
+                installed["bridge"], installed["patch"],
+                " Ready for one-click updates." if ready["ok"] else
+                " One-click updates aren't possible right now: " + "; ".join(ready["problems"])), "nothing")
+        if not ready["ok"]:
+            raise Stop("; ".join(ready["problems"]), "refused")
+        src, old_patch = ready["src"], ready["patch_file"]
         return {"src": src, "old_patch": old_patch, "installed": installed, "latest": latest,
                 "want_bridge": want_bridge, "want_patch": want_patch}
 

@@ -272,6 +272,72 @@ class SelfUpdateTest(unittest.TestCase):
         self.assertEqual(self.view_version(), "0.1.0")
         self.assertNotIn(["systemctl", "restart", "ragnar"], self.calls)
 
+    # -- readiness: what the card says before anyone presses Update ------------------
+
+    def ready(self):
+        from heimdallr_bridge import updates
+        return updates.readiness(str(self.ragnar), source_file=str(self.source_file), run=lambda cmd: self.runner(cmd),
+                                 home=str(self.home), owner=lambda p: None)
+
+    def test_ready_when_everything_is_in_place(self):
+        r = self.ready()
+        self.assertEqual(r["problems"], [])
+        self.assertTrue(r["ok"])
+        self.assertEqual(r["src"], str(self.src))
+        self.assertEqual(r["patch_file"], str(self.home / "heimdallr-nodes.patch"))
+
+    def test_ready_lists_every_problem(self):
+        git(self.src, "checkout", "-q", "-b", "mine")
+        write(self.src / "bridge" / "install.sh", "#!/bin/bash\necho mine\n")
+        write(self.home / "heimdallr-nodes.patch", self.new_patch)
+        r = self.ready()
+        self.assertFalse(r["ok"])
+        text = "\n".join(r["problems"])
+        self.assertIn("not main", text)
+        self.assertIn("local changes", text)
+        self.assertIn("doesn't come off cleanly", text)
+        self.assertEqual(len(r["problems"]), 3)
+
+    def test_ready_needs_the_patch_and_its_copy(self):
+        os.remove(self.home / "heimdallr-nodes.patch")
+        self.assertIn("is missing", self.ready()["problems"][0])
+        subprocess.run(["git", "-C", str(self.ragnar), "checkout", "-q", "--", "."], check=True)   # patch off
+        os.remove(self.ragnar / "heimdallr_view.py")
+        self.assertIn("isn't applied", self.ready()["problems"][0])
+
+    def test_ready_without_install_sh_record(self):
+        os.remove(self.source_file)
+        r = self.ready()
+        self.assertFalse(r["ok"])
+        self.assertIn("install.sh once", r["problems"][0])
+
+    def test_up_to_date_run_says_whether_the_button_would_work(self):
+        self.manifest.update(bridge="1.0.0", patch="0.1.0")
+        st = self.updater().update()
+        self.assertEqual(st["state"], "nothing")
+        self.assertIn("Ready for one-click updates", st["message"])
+        self.assertTrue(st["ready"]["ok"])
+        write(self.src / "bridge" / "install.sh", "#!/bin/bash\necho mine\n")
+        st = self.updater().update()
+        self.assertEqual(st["state"], "nothing")
+        self.assertIn("aren't possible right now", st["message"])
+        self.assertIn("local changes", st["message"])
+        self.assertFalse(st["ready"]["ok"])
+
+    def test_the_update_check_carries_readiness(self):
+        from heimdallr_bridge import updates
+        r = updates.check({"ragnar_dir": str(self.ragnar)}, "0.7.0", now=1000,
+                          fetcher=lambda url: json.dumps(self.manifest).encode(),
+                          rc=lambda c: 0, out=lambda c: "abc1234", ready=lambda rd: self.ready())
+        self.assertEqual(r["ready"], {"ok": True, "problems": []})
+        text = "\n".join(updates.describe(r, str(self.ragnar), now=1000))
+        self.assertIn("One-click updates: ready", text)
+        broken = updates.check({"ragnar_dir": str(self.ragnar)}, "0.7.0", now=1000,
+                               fetcher=lambda url: json.dumps(self.manifest).encode(), rc=lambda c: 0,
+                               out=lambda c: "abc1234", ready=lambda rd: 1 / 0)
+        self.assertFalse(broken["ready"]["ok"], "a broken readiness check never breaks the version check")
+        self.assertTrue(broken["ok"])
+
     def test_unexpected_errors_never_leave_it_running(self):
         u = self.updater()
         u.check = lambda: (_ for _ in ()).throw(RuntimeError("disk full"))

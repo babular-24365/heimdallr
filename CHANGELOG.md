@@ -9,6 +9,23 @@ Bridge versions before 0.5.0 are reconstructed from the history: the bridge
 itself reported `0.1.0` until 0.5.0, so a report saying `0.1.0` means "older
 than 0.5.0". Ragnar patches before 0.5.0 show as "applied (before 0.5.0)".
 
+## Bridge 0.16.1, Ragnar patch 0.17.1 (2026-12-06)
+
+- **The software card says whether one-click updates would work**, after
+  every update check, even when everything is up to date: **Ready for
+  one-click updates**, or what's in the way, with how to fix it. The checks
+  are the updater's own, read-only: the checkout is on `main` with no local
+  changes, `~/heimdallr-nodes.patch` exists and takes the applied patch off
+  cleanly, and the patch is applied. The Update button stays hidden while
+  something's in the way, so a problem is found before an update comes out,
+  not when you press the button.
+- `--check-updates` prints the same ("One-click updates: ready"), and
+  `--update` with nothing to install says whether the next one could run.
+- The updater now uses these shared checks, so the card and the updater
+  always agree.
+- First release that can be installed with the Update button (from bridge
+  0.16.0 and patch 0.17.0).
+
 ## Bridge 0.16.0, Ragnar patch 0.17.0 (2026-12-06)
 
 - **One-click updates for the bridge and the patch.** When the Heimdallr

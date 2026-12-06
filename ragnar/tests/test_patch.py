@@ -403,6 +403,24 @@ class PatchTest(unittest.TestCase):
         self.write(v.UPDATE_STATUS_PATH, {"state": "pwned", "steps": {}})
         self.assertIsNone(v.updates(self.now)["run"])
 
+    def test_readiness_from_the_last_check(self):
+        self.one_click()
+        self.assertIsNone(v.updates(self.now)["ready"], "bridge 0.16.0 doesn't report it")
+        self.check(ready={"ok": True, "problems": []})
+        self.assertEqual(v.updates(self.now)["ready"], {"ok": True, "problems": []})
+        self.check(ready={"ok": False, "problems": ["/home/x/heimdallr has local changes", 7] + ["x" * 900] * 9})
+        r = v.updates(self.now)["ready"]
+        self.assertFalse(r["ok"])
+        self.assertEqual(len(r["problems"]), 5)
+        self.assertEqual(r["problems"][1], "7")
+        self.assertLessEqual(max(len(p) for p in r["problems"]), 400)
+        self.check(ready={"ok": "yes"})
+        self.assertIsNone(v.updates(self.now)["ready"])
+        js = (Path(RAGNAR_DIR) / "web" / "scripts" / "heimdallr.js").read_text(encoding="utf-8")
+        body = js.split("function _heimdallrRenderReady", 1)[1].split("\nfunction ", 1)[0]
+        self.assertIn("escapeHtml(p)", body)
+        self.assertIn("!blocked", js, "no Update button while something is in the way")
+
     def test_update_progress_is_never_rendered_raw(self):
         js = (Path(RAGNAR_DIR) / "web" / "scripts" / "heimdallr.js").read_text(encoding="utf-8")
         body = js.split("function _heimdallrRenderRun", 1)[1].split("\nfunction ", 1)[0]

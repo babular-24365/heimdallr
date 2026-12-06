@@ -25,7 +25,7 @@ import threading
 import time
 import urllib.request
 from pathlib import Path
-from typing import Callable, Dict, List, Optional, Sequence
+from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 from . import __version__
 
@@ -39,6 +39,9 @@ RETRY_S = 15 * 60           # after a failed automatic check
 TIMEOUT_S = 15
 MAX_BYTES = 64 * 1024
 PARTS = ("bridge", "patch", "firmware")
+SOURCE_FILE = "/opt/heimdallr/source"                     # install.sh: the checkout it was run from
+UPDATE_UNIT = "/etc/systemd/system/heimdallr-update.path"  # install.sh: one-click updates are installed
+PATCH_NAME = "heimdallr-nodes.patch"                      # the applied patch's copy, in the checkout owner's home
 
 _VER_RE = re.compile(r"^\d{1,4}\.\d{1,4}\.\d{1,4}$")
 _SHA_RE = re.compile(r"^[0-9a-f]{40}$")
@@ -137,6 +140,84 @@ def patch_version(ragnar_dir: str) -> Optional[str]:
     return m.group(1) if m else ""
 
 
+def owner_of(path: str) -> Optional[Tuple[str, str]]:
+    """(user, home) owning ``path`` when it isn't us; None when it's us or unknown."""
+    try:
+        import pwd
+        uid = os.stat(path).st_uid
+        if uid == os.geteuid():
+            return None
+        pw = pwd.getpwuid(uid)
+        return pw.pw_name, pw.pw_dir
+    except (ImportError, KeyError, OSError, AttributeError):
+        return None
+
+
+def _run_both(cmd: Sequence[str]) -> Tuple[int, str]:
+    try:
+        p = subprocess.run(list(cmd), capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return 127, str(exc)
+    return p.returncode, ((p.stdout or "") + (p.stderr or "")).strip()
+
+
+def readiness(ragnar_dir: str, source_file: str = SOURCE_FILE, run: Callable[[Sequence[str]], Tuple[int, str]] = _run_both,
+              home: Optional[str] = None, owner: Callable[[str], Optional[Tuple[str, str]]] = owner_of,
+              need_patch: bool = True) -> Dict[str, object]:
+    """Could a one-click update run now? Read-only: the same checks the updater
+    makes before it changes anything, so the card can say what's in the way
+    before anyone presses Update. Returns {"ok", "problems", "src", "patch_file"}."""
+    problems: List[str] = []
+    out: Dict[str, object] = {"ok": False, "problems": problems, "src": None, "patch_file": None}
+    try:
+        src = Path(source_file).read_text(encoding="utf-8").strip()
+    except OSError:
+        src = ""
+    if not src:
+        problems.append("Don't know which folder the bridge was installed from: run install.sh once from your "
+                        "Heimdallr checkout (cd ~/heimdallr/bridge && sudo bash install.sh)")
+        return out
+    out["src"] = src
+    if not os.path.isdir(os.path.join(src, ".git")):
+        problems.append("%s isn't a git checkout, so it can't be updated with git pull: update by hand" % src)
+        return out
+
+    def git(repo: str, *args: str) -> Tuple[int, str]:
+        # Read-only, as whoever we are: trust this one folder for these calls, and
+        # never let git refresh the index (the bridge's sandbox can't write there).
+        return run(["git", "-c", "safe.directory=" + repo, "--no-optional-locks", "-C", repo] + list(args))
+
+    code, branch = git(src, "rev-parse", "--abbrev-ref", "HEAD")
+    if code:
+        problems.append("git can't read %s: %s" % (src, branch.splitlines()[-1] if branch else "?"))
+        return out
+    if branch.strip() != "main":
+        problems.append("%s is on %r, not main: switch back with git -C %s checkout main"
+                        % (src, branch.strip(), src))
+    code, changes = git(src, "status", "--porcelain", "--untracked-files=no")
+    if code or changes.strip():
+        problems.append("%s has local changes, so git pull could clash: see git -C %s status, then commit, "
+                        "stash or undo them" % (src, src))
+    if need_patch:
+        who = owner(src)
+        patch_file = os.path.join(home or (who[1] if who else os.path.expanduser("~")), PATCH_NAME)
+        out["patch_file"] = patch_file
+        if patch_version(ragnar_dir) is None:
+            problems.append("The Ragnar patch isn't applied: put it back by hand first (README, \"When updating "
+                            "the Ragnar service\")")
+        elif not os.path.isfile(patch_file):
+            problems.append("%s is missing, and it's needed to take the applied patch off: copy the version "
+                            "you applied there" % patch_file)
+        else:
+            code, msg = git(ragnar_dir, "apply", "-R", "--check", patch_file)
+            if code:
+                last = [l for l in msg.splitlines() if l.strip()][-1:] or ["?"]
+                problems.append("The applied patch doesn't come off cleanly with %s (it's probably a different "
+                                "version): update by hand. git said: %s" % (patch_file, last[0][:200]))
+    out["ok"] = not problems
+    return out
+
+
 def _read_json(path: Optional[str]) -> object:
     try:
         return json.loads(Path(path).read_text(encoding="utf-8")) if path else None
@@ -145,7 +226,8 @@ def _read_json(path: Optional[str]) -> object:
 
 
 def check(cfg: dict, fw_version: Optional[str], now: Optional[float] = None, fetcher: Fetcher = fetch,
-          rc: Runner = _git_rc, out=_git_out, previous: object = None) -> dict:
+          rc: Runner = _git_rc, out=_git_out, previous: object = None,
+          ready: Optional[Callable[[str], dict]] = None) -> dict:
     """One check. Never raises: a failure is reported in the result, and the
     last good answer from ``previous`` is kept with the time it was got."""
     now = time.time() if now is None else now
@@ -173,6 +255,15 @@ def check(cfg: dict, fw_version: Optional[str], now: Optional[float] = None, fet
         result["latest_checked"] = previous.get("latest_checked")
     if isinstance(result["latest"], dict):
         result["ragnar"] = ragnar_state(ragnar_dir, result["latest"].get("ragnar_min") or "", rc, out)
+    # One-click updates: only where install.sh set them up (bridge 0.16.0+).
+    if ready is None and os.path.exists(UPDATE_UNIT):
+        ready = readiness
+    if ready is not None:
+        try:
+            r = ready(ragnar_dir)
+            result["ready"] = {"ok": bool(r.get("ok")), "problems": [str(p) for p in r.get("problems") or []][:5]}
+        except Exception as exc:            # never let this break the version check
+            result["ready"] = {"ok": False, "problems": ["couldn't check: %s" % exc]}
     return result
 
 
@@ -267,6 +358,15 @@ def describe(result: dict, ragnar_dir: str, now: Optional[float] = None) -> List
     if not software and st["firmware"] != "update" and st["patch"] != "needs_ragnar":
         add("")
         add("Everything is up to date.")
+    ready = result.get("ready")
+    if isinstance(ready, dict):
+        add("")
+        if ready.get("ok"):
+            add("One-click updates: ready (the Update button, or sudo python3 -m heimdallr_bridge --update).")
+        else:
+            add("One-click updates: not possible right now:")
+            for p in ready.get("problems") or []:
+                add("  - %s" % p)
     return lines
 
 

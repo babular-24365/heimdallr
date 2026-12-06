@@ -505,10 +505,10 @@ index 124c390..c4da037 100755
          return resp
 diff --git a/docs/heimdallr.md b/docs/heimdallr.md
 new file mode 100644
-index 0000000..1081619
+index 0000000..728b9be
 --- /dev/null
 +++ b/docs/heimdallr.md
-@@ -0,0 +1,194 @@
+@@ -0,0 +1,197 @@
 +# Heimdallr — passive 2.4/5 GHz deauth sensor
 +
 +Heimdallr is a **passive Wi-Fi sensor**: a Seeed XIAO ESP32-C5 cabled to the Pi
@@ -572,7 +572,10 @@ index 0000000..1081619
 +  and patch: it checks everything first, runs the README's steps from your
 +  Heimdallr checkout, and puts the old version back if a step fails. Ragnar
 +  restarts when the patch changes, and the page reloads. Firmware is still
-+  flashed from a computer.
++  flashed from a computer. With bridge 0.16.1, the card says **Ready for
++  one-click updates** after each check, or what's in the way (local changes
++  in the checkout, a different branch, a `~/heimdallr-nodes.patch` that isn't
++  the applied version), so it can be fixed before an update comes out.
 +
 +On the **Dashboard**, the AI card *Passive Monitoring & Wi-Fi Defense* adds a
 +**Wi-Fi sensor** section when Heimdallr is installed: the last 24 hours of
@@ -1102,10 +1105,10 @@ index 0000000..8fdcf5d
 +    return note_deep_cards(mark_neighbour_twins(result), raw)
 diff --git a/heimdallr_view.py b/heimdallr_view.py
 new file mode 100644
-index 0000000..55a8589
+index 0000000..3a7f927
 --- /dev/null
 +++ b/heimdallr_view.py
-@@ -0,0 +1,1814 @@
+@@ -0,0 +1,1820 @@
 +#!/usr/bin/env python3
 +"""heimdallr_view.py — read-only view of Heimdallr sensor nodes for the Mesh tab.
 +
@@ -1134,7 +1137,7 @@ index 0000000..55a8589
 +import time
 +
 +# Version of this Heimdallr patch to Ragnar (heimdallr_bridge --report reads it).
-+VERSION = '0.17.0'
++VERSION = '0.17.1'
 +
 +STATUS_PATH = '/var/lib/heimdallr/status.json'
 +APS_PATH = '/var/lib/heimdallr/aps.json'
@@ -2794,11 +2797,17 @@ index 0000000..55a8589
 +    }
 +    out['can_update'], out['update_why_not'] = _can_update(status)
 +    out['run'] = _update_run(now)
++    out['ready'] = None
 +    raw = _read_json(UPDATES_PATH)
 +    if not isinstance(raw, dict) or not isinstance(raw.get('checked'), (int, float)):
 +        return out
 +    out.update(checked=raw['checked'], ok=raw.get('ok') is True,
 +               error=str(raw['error'])[:200] if raw.get('error') else None)
++    # Bridge 0.16.1+: could the Update button work now (the updater's own checks, read-only)?
++    ready = raw.get('ready')
++    if isinstance(ready, dict) and isinstance(ready.get('ok'), bool):
++        probs = ready.get('problems') if isinstance(ready.get('problems'), list) else []
++        out['ready'] = {'ok': ready['ok'], 'problems': [str(p)[:400] for p in probs[:5]]}
 +    latest = raw.get('latest') if isinstance(raw.get('latest'), dict) else None
 +    if latest is None:
 +        return out
@@ -2967,7 +2976,7 @@ index 0f1ba54..72c0cc1 100755
  
  # Directories globbed for `*.jsonl`; the basename becomes the source name. This is
 diff --git a/web/index_modern.html b/web/index_modern.html
-index d8d7d89..c6232a9 100644
+index d8d7d89..c85a9ec 100644
 --- a/web/index_modern.html
 +++ b/web/index_modern.html
 @@ -4110,9 +4110,9 @@
@@ -2990,7 +2999,7 @@ index d8d7d89..c6232a9 100644
                  </div>
              </div>
  
-@@ -4845,6 +4846,228 @@
+@@ -4845,6 +4846,229 @@
                  </div>
              </div><!-- /mesh-view-cyd -->
  
@@ -3188,6 +3197,7 @@ index d8d7d89..c6232a9 100644
 +                                        <button type="button" id="heimdallr-upd-go" onclick="heimdallrRunUpdate(this)" class="hidden flex-1 bg-green-600 hover:bg-green-700 disabled:opacity-50 text-white px-4 py-2 rounded-lg text-sm transition-colors">Update</button>
 +                                    </div>
 +                                    <p id="heimdallr-upd-why" class="hidden text-xs text-gray-500"></p>
++                                    <div id="heimdallr-upd-ready" class="hidden text-xs"></div>
 +                                    <details id="heimdallr-upd-sw-how" class="hidden text-sm"><summary class="cursor-pointer text-gray-300">How to update</summary><div id="heimdallr-upd-sw-steps" class="mt-2 text-gray-400"></div></details>
 +                                </div>
 +                                <div class="bg-slate-800/40 border border-slate-700 rounded-lg p-4 flex flex-col gap-3">
@@ -3214,17 +3224,17 @@ index d8d7d89..c6232a9 100644
 +                    </div>
 +                </div>
 +            </div><!-- /mesh-view-heimdallr -->
-+            <script src="/web/scripts/heimdallr.js?v=0.17.0" defer></script>
++            <script src="/web/scripts/heimdallr.js?v=0.17.1" defer></script>
 +
              <!-- File Transfer view -->
              <div id="mesh-view-transfer" class="hidden">
                  <div class="glass rounded-xl p-6">
 diff --git a/web/scripts/heimdallr.js b/web/scripts/heimdallr.js
 new file mode 100644
-index 0000000..c37d0f2
+index 0000000..180b616
 --- /dev/null
 +++ b/web/scripts/heimdallr.js
-@@ -0,0 +1,1076 @@
+@@ -0,0 +1,1096 @@
 +// Heimdallr Nodes tab (Ragnar Mesh → Heimdallr Nodes): passive 2.4/5 GHz deauth
 +// sensors on USB, read through the Heimdallr bridge's files by heimdallr_view.py.
 +// Kept in its own file, like skyview.js, so Ragnar's own script and its cache
@@ -4112,6 +4122,7 @@ index 0000000..c37d0f2
 +        fwHow?.classList.add('hidden');
 +        document.getElementById('heimdallr-upd-go')?.classList.add('hidden');
 +        document.getElementById('heimdallr-upd-why')?.classList.add('hidden');
++        document.getElementById('heimdallr-upd-ready')?.classList.add('hidden');
 +        _heimdallrRenderRun(u && u.run);
 +        return;
 +    }
@@ -4129,9 +4140,10 @@ index 0000000..c37d0f2
 +    const go = document.getElementById('heimdallr-upd-go');
 +    const why = document.getElementById('heimdallr-upd-why');
 +    const offerable = swUpdates > 0 && p.state !== 'needs_ragnar';
++    const blocked = !!(u.ready && u.ready.ok === false);
 +    const running = (u.run && u.run.state === 'running') || _heimdallrUpdRunAt !== null;
 +    if (go) {
-+        go.classList.toggle('hidden', !(offerable && u.can_update) && !running);
++        go.classList.toggle('hidden', !(offerable && u.can_update && !blocked) && !running);
 +        go.disabled = running || ro;
 +        go.textContent = running ? 'Updating…' : 'Update';
 +    }
@@ -4139,6 +4151,7 @@ index 0000000..c37d0f2
 +        why.textContent = offerable && !u.can_update ? (u.update_why_not || '') : '';
 +        why.classList.toggle('hidden', !why.textContent);
 +    }
++    _heimdallrRenderReady(u);
 +    _heimdallrRenderRun(u.run);
 +    if (u.run && u.run.state === 'running' && _heimdallrUpdRunAt === null) _heimdallrFollowUpdate(u.run.request_at || 0);
 +    const swSteps = swUpdates > 0 || p.state === 'needs_ragnar';
@@ -4189,6 +4202,23 @@ index 0000000..c37d0f2
 +        ? '<div class="text-xs text-gray-500 mt-2">When the patch changes, Ragnar restarts and this page loses its connection for up to a minute or two; it reconnects by itself.</div>'
 +        : (run.message && run.state !== 'done' ? `<div class="text-xs text-gray-400 mt-2 whitespace-pre-wrap">${escapeHtml(run.message)}</div>` : '');
 +    box.innerHTML = `<div class="font-semibold ${head[1]} mb-2">${escapeHtml(head[0])}${when}</div><div class="flex flex-col gap-1">${steps}</div>${tail}`;
++}
++
++// Bridge 0.16.1+: whether the Update button would work, from the last check,
++// shown even when everything is up to date, so a problem is fixed before it matters.
++function _heimdallrRenderReady(u) {
++    const box = document.getElementById('heimdallr-upd-ready');
++    if (!box) return;
++    const r = u && u.can_update ? u.ready : null;
++    box.classList.toggle('hidden', !r);
++    if (!r) return;
++    if (r.ok) {
++        box.innerHTML = '<span class="text-green-400">✓ Ready for one-click updates</span>';
++        return;
++    }
++    box.innerHTML = '<div class="text-amber-400 mb-1">One-click updates aren\'t possible right now:</div>'
++        + (r.problems || []).map(p => `<div class="text-gray-400 ml-3">• ${escapeHtml(p)}</div>`).join('')
++        + '<div class="text-gray-500 mt-1">Fix that, then press Check for Updates. Until then, update with the steps below.</div>';
 +}
 +
 +function heimdallrRunUpdate() {
