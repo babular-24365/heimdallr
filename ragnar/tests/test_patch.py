@@ -74,7 +74,7 @@ class PatchTest(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         p = lambda n: os.path.join(self.tmp.name, n)
         for name in ("STATUS_PATH", "APS_PATH", "CLIENTS_PATH", "FINDINGS_PATH", "CONFIG_PATH",
-                     "TRUST_PATH", "TIMELINE_PATH"):
+                     "TRUST_PATH", "TIMELINE_PATH", "UPDATES_PATH"):
             setattr(v, name, p(name.lower().replace("_path", ".json")))
         now = self.now
         self.write(v.STATUS_PATH, {"state": "connected", "node": "test-node", "last_heard": now - 5,
@@ -248,6 +248,101 @@ class PatchTest(unittest.TestCase):
         self.assertIn(NEIGHBOUR, out["trusted_bssids"])
         with self.assertRaises(ValueError):
             v.update_settings({"profile": "loud"})
+
+    # -- updates (check only) ---------------------------------------------------------
+
+    def check(self, **over):
+        doc = {"checked": round(self.now) - 600, "ok": True, "error": None,
+               "installed": {"bridge": "0.15.0", "patch": v.VERSION, "firmware": "0.3.0"},
+               "ragnar": {"commit": "abc1234", "has_min": True},
+               "latest": {"bridge": "0.15.0", "patch": v.VERSION, "firmware": "0.7.0",
+                          "ragnar_min": "456dd8d5836ef675875b4d345c40971d53951cf8"},
+               "latest_checked": round(self.now) - 600}
+        doc.update(over)
+        self.write(v.UPDATES_PATH, doc)
+
+    def test_updates_before_any_check(self):
+        u = v.snapshot(self.now)["updates"]
+        self.assertIsNone(u["checked"])
+        self.assertIsNone(u["parts"])
+        self.assertTrue(u["auto"], "automatic checks are on unless turned off")
+
+    def test_updates_use_the_versions_running_now(self):
+        self.check()
+        u = v.updates(self.now)
+        self.assertEqual(u["parts"]["patch"], {"installed": v.VERSION, "latest": v.VERSION, "state": "current"})
+        self.assertEqual(u["parts"]["firmware"]["state"], "update", "fw 0.3.0 from status.json, latest 0.7.0")
+        self.assertEqual(u["ragnar_min"], "456dd8d")
+        status = json.loads(Path(v.STATUS_PATH).read_text(encoding="utf-8"))
+        status["fw_version"] = "0.7.0"                  # reflashed since the check
+        self.write(v.STATUS_PATH, status)
+        self.assertEqual(v.updates(self.now)["parts"]["firmware"]["state"], "current")
+        self.assertEqual(u["ragnar_dir"], os.path.dirname(os.path.abspath(v.__file__)))
+
+    def test_updates_patch_needs_a_newer_ragnar(self):
+        self.check(latest={"bridge": "0.15.0", "patch": "99.0.0", "firmware": "0.7.0",
+                           "ragnar_min": "456dd8d5836ef675875b4d345c40971d53951cf8"},
+                   ragnar={"commit": "1e268de", "has_min": False})
+        u = v.updates(self.now)
+        self.assertEqual(u["parts"]["patch"]["state"], "needs_ragnar")
+        self.assertEqual(u["ragnar_commit"], "1e268de")
+        self.assertFalse(u["ragnar_ok"])
+
+    def test_updates_failed_check_keeps_the_last_answer(self):
+        self.check(ok=False, error="couldn't reach GitHub: timed out", latest_checked=round(self.now) - 7200)
+        u = v.updates(self.now)
+        self.assertFalse(u["ok"])
+        self.assertIn("timed out", u["error"])
+        self.assertIsNotNone(u["parts"])
+        self.check(ok=False, error="x" * 5000, latest=None)
+        u = v.updates(self.now)
+        self.assertIsNone(u["parts"])
+        self.assertLessEqual(len(u["error"]), 200)
+
+    def test_updates_ignore_a_damaged_file(self):
+        self.check(latest={"bridge": "<script>", "patch": 3, "firmware": None, "ragnar_min": "x"},
+                   ragnar={"commit": ["x"], "has_min": "yes"})
+        u = v.updates(self.now)
+        self.assertEqual({p["state"] for p in u["parts"].values()}, {"unknown"})
+        self.assertIsNone(u["parts"]["bridge"]["latest"])
+        self.assertIsNone(u["ragnar_min"])
+        self.assertIsNone(u["ragnar_commit"])
+        self.assertIsNone(u["ragnar_ok"])
+
+    def test_updates_agree_with_the_bridge(self):
+        from heimdallr_bridge import updates as bridge_updates
+        for a, b in (("0.15.0", "0.15.0"), ("0.9.9", "0.15.0"), ("1.0.0", "0.15.0"), (None, "0.1.0"), ("x", "0.1.0")):
+            self.assertEqual(v._ver_state(a, b), bridge_updates.compare(a, b), (a, b))
+        from heimdallr_bridge import service
+        self.assertEqual(service.DEFAULTS["updates_file"], "/var/lib/heimdallr/updates.json",
+                         "the tab reads where the bridge writes")
+
+    def test_check_updates_settings(self):
+        out = v.update_settings({"check_updates": False})
+        self.assertFalse(out["check_updates"])
+        cfg = json.loads(Path(v.CONFIG_PATH).read_text(encoding="utf-8"))
+        self.assertIs(cfg["check_updates"], False)
+        self.assertFalse(v.updates(self.now)["auto"])
+        before = time.time()
+        v.update_settings({"check_updates_now": True})
+        cfg = json.loads(Path(v.CONFIG_PATH).read_text(encoding="utf-8"))
+        self.assertGreaterEqual(cfg["update_check_request"]["at"], round(before) - 1)
+        self.assertEqual(v.updates(self.now)["requested_at"], cfg["update_check_request"]["at"])
+        with self.assertRaises(ValueError):
+            v.update_settings({"check_updates": "yes"})
+
+    def test_updates_cards_and_route(self):
+        web = Path(RAGNAR_DIR) / "web"
+        html = (web / "index_modern.html").read_text(encoding="utf-8")
+        for el in ("heimdallr-upd-auto", "heimdallr-upd-sw-badge", "heimdallr-upd-fw-badge", "heimdallr-upd-msg"):
+            self.assertIn('id="%s"' % el, html)
+        js = (web / "scripts" / "heimdallr.js").read_text(encoding="utf-8")
+        for fn in ("function renderHeimdallrUpdates", "function heimdallrCheckUpdates",
+                   "function heimdallrAutoUpdatesChanged"):
+            self.assertIn(fn, js)
+        self.assertNotIn("innerHTML = u.", js, "nothing from the check goes into the page unescaped")
+        app = (Path(RAGNAR_DIR) / "webapp_modern.py").read_text(encoding="utf-8")
+        self.assertIn("@app.route('/api/heimdallr/updates', methods=['GET'])", app)
 
     def test_slow_sweep_switch_and_status(self):
         self.assertTrue(v.update_settings({})["focus_sweep"], "on unless turned off")

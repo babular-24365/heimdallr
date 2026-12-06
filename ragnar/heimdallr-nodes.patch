@@ -505,10 +505,10 @@ index 124c390..c4da037 100755
          return resp
 diff --git a/docs/heimdallr.md b/docs/heimdallr.md
 new file mode 100644
-index 0000000..ace6016
+index 0000000..f87b7ec
 --- /dev/null
 +++ b/docs/heimdallr.md
-@@ -0,0 +1,183 @@
+@@ -0,0 +1,190 @@
 +# Heimdallr — passive 2.4/5 GHz deauth sensor
 +
 +Heimdallr is a **passive Wi-Fi sensor**: a Seeed XIAO ESP32-C5 cabled to the Pi
@@ -562,6 +562,13 @@ index 0000000..ace6016
 +  bridge learned (access points, PMF readiness, timeline, which radios are
 +  yours) and learns your networks' radios again for 15 minutes; settings,
 +  Trust / Untrust choices and device names stay.
++- **Updates** (bridge 0.15.0 or newer) — two cards, *Heimdallr software*
++  and *Sensor firmware*, show the installed and latest versions with a
++  badge, and **How to update** lists the commands to run on the Pi when
++  something is newer. The bridge checks every 6 hours by fetching one small
++  file from the Heimdallr repository; **Check for Updates** checks now, and
++  **Check for updates automatically** turns the timed checks off. Nothing is
++  installed from the tab.
 +
 +On the **Dashboard**, the AI card *Passive Monitoring & Wi-Fi Defense* adds a
 +**Wi-Fi sensor** section when Heimdallr is installed: the last 24 hours of
@@ -1091,10 +1098,10 @@ index 0000000..8fdcf5d
 +    return note_deep_cards(mark_neighbour_twins(result), raw)
 diff --git a/heimdallr_view.py b/heimdallr_view.py
 new file mode 100644
-index 0000000..8248b4f
+index 0000000..20f0ad5
 --- /dev/null
 +++ b/heimdallr_view.py
-@@ -0,0 +1,1676 @@
+@@ -0,0 +1,1747 @@
 +#!/usr/bin/env python3
 +"""heimdallr_view.py — read-only view of Heimdallr sensor nodes for the Mesh tab.
 +
@@ -1123,7 +1130,7 @@ index 0000000..8248b4f
 +import time
 +
 +# Version of this Heimdallr patch to Ragnar (heimdallr_bridge --report reads it).
-+VERSION = '0.15.3'
++VERSION = '0.16.0'
 +
 +STATUS_PATH = '/var/lib/heimdallr/status.json'
 +APS_PATH = '/var/lib/heimdallr/aps.json'
@@ -1132,6 +1139,7 @@ index 0000000..8248b4f
 +CONFIG_PATH = '/etc/ragnar/heimdallr.json'
 +TRUST_PATH = '/var/lib/heimdallr/trusted.json'
 +TIMELINE_PATH = '/var/lib/heimdallr/timeline.json'
++UPDATES_PATH = '/var/lib/heimdallr/updates.json'      # the bridge's last update check (bridge 0.15.0+)
 +MAX_TIMELINE_DEVICES = 300
 +
 +PROFILES = ('alert', 'troubleshoot', 'off')
@@ -1295,6 +1303,7 @@ index 0000000..8248b4f
 +        'focus_sweep': cfg.get('focus_sweep', True) is not False,
 +        'watch_handshakes': cfg.get('watch_handshakes', True) is not False,
 +        'pnl_check': cfg.get('pnl_check') is True,
++        'check_updates': cfg.get('check_updates', True) is not False,
 +        'profile': alerts.get('profile') if alerts.get('profile') in PROFILES else 'alert',
 +        'watch': lst(alerts.get('watch')),
 +        'ignore': lst(alerts.get('ignore')),
@@ -1546,7 +1555,7 @@ index 0000000..8248b4f
 +def update_settings(payload, path=None):
 +    """Validate and merge settings into the bridge config; returns the new settings.
 +    Keys (all optional): own_ssids, profile, focus_own_channels, focus_sweep, watch_handshakes,
-+    pnl_check, watch, ignore,
++    pnl_check, check_updates, check_updates_now, watch, ignore,
 +    and the single actions trust / untrust (one BSSID). Other config keys are
 +    kept as they are. Raises ValueError for invalid input."""
 +    path = path or CONFIG_PATH
@@ -1600,7 +1609,10 @@ index 0000000..8248b4f
 +        cfg['focus_own_channels'] = bool(payload['focus_own_channels'])
 +    if 'focus_sweep' in payload:
 +        cfg['focus_sweep'] = bool(payload['focus_sweep'])
-+    for key in ('watch_handshakes', 'pnl_check'):
++    if payload.get('check_updates_now') is True:
++        # "Check for updates": one request the bridge answers with a check (it remembers `at`).
++        cfg['update_check_request'] = {'at': round(time.time())}
++    for key in ('watch_handshakes', 'pnl_check', 'check_updates'):
 +        if key in payload:
 +            if not isinstance(payload[key], bool):
 +                raise ValueError('%s must be true or false' % key)
@@ -2676,6 +2688,71 @@ index 0000000..8248b4f
 +    return out
 +
 +
++# -- updates (check only) ----------------------------------------------------------
++# The bridge fetches the project's release.json (every 6 hours, or when asked) and
++# saves the answer to updates.json; nothing is installed. The versions running now
++# are read live, so a finished update shows at once, without another check.
++
++def _ver(v):
++    if not isinstance(v, str) or not re.match(r'^\d{1,4}\.\d{1,4}\.\d{1,4}$', v):
++        return None
++    return tuple(int(x) for x in v.split('.'))
++
++
++def _ver_state(installed, latest):
++    a, b = _ver(installed), _ver(latest)
++    if a is None or b is None:
++        return 'unknown'
++    return 'current' if a == b else ('update' if a < b else 'ahead')
++
++
++def updates(now=None, status=None, cfg=None):
++    """The last update check with the versions running now; None before the
++    bridge has checked (or with a bridge older than 0.15.0)."""
++    now = time.time() if now is None else now
++    status = _read_json(STATUS_PATH) if status is None else status
++    status = status if isinstance(status, dict) else {}
++    cfg = _read_json(CONFIG_PATH) if cfg is None else cfg
++    cfg = cfg if isinstance(cfg, dict) else {}
++    req = cfg.get('update_check_request')
++    out = {
++        'auto': cfg.get('check_updates', True) is not False,
++        'requested_at': req.get('at') if isinstance(req, dict) and isinstance(req.get('at'), (int, float)) else None,
++        'checked': None, 'ok': None, 'error': None, 'latest_checked': None,
++        'ragnar_commit': None, 'ragnar_min': None, 'ragnar_ok': None,
++        'parts': None,
++        'ragnar_dir': os.path.dirname(os.path.abspath(__file__)),
++    }
++    raw = _read_json(UPDATES_PATH)
++    if not isinstance(raw, dict) or not isinstance(raw.get('checked'), (int, float)):
++        return out
++    out.update(checked=raw['checked'], ok=raw.get('ok') is True,
++               error=str(raw['error'])[:200] if raw.get('error') else None)
++    latest = raw.get('latest') if isinstance(raw.get('latest'), dict) else None
++    if latest is None:
++        return out
++    inst = raw.get('installed') if isinstance(raw.get('installed'), dict) else {}
++    ragnar = raw.get('ragnar') if isinstance(raw.get('ragnar'), dict) else {}
++    running = {
++        'bridge': status.get('bridge_version') or inst.get('bridge'),
++        'patch': VERSION,
++        'firmware': status.get('fw_version') or inst.get('firmware'),
++    }
++    parts = {}
++    for part in ('bridge', 'patch', 'firmware'):
++        lv = latest.get(part) if _ver(latest.get(part)) else None
++        parts[part] = {'installed': running[part] if isinstance(running[part], str) else None,
++                       'latest': lv, 'state': _ver_state(running[part], lv)}
++    ragnar_min = latest.get('ragnar_min') if isinstance(latest.get('ragnar_min'), str) else ''
++    if parts['patch']['state'] == 'update' and ragnar.get('has_min') is False:
++        parts['patch']['state'] = 'needs_ragnar'
++    out.update(parts=parts, latest_checked=raw.get('latest_checked'),
++               ragnar_commit=ragnar.get('commit') if isinstance(ragnar.get('commit'), str) else None,
++               ragnar_min=ragnar_min[:7] if re.match(r'^[0-9a-f]{40}$', ragnar_min) else None,
++               ragnar_ok=ragnar.get('has_min') if isinstance(ragnar.get('has_min'), bool) else None)
++    return out
++
++
 +def snapshot(now=None):
 +    """Everything the Heimdallr Nodes view shows, from the bridge's files."""
 +    now = time.time() if now is None else now
@@ -2768,6 +2845,7 @@ index 0000000..8248b4f
 +        'aps': aps[:MAX_APS],
 +        'aps_total': len(aps),
 +        'findings': findings,
++        'updates': updates(now, status, cfg),
 +        'report_card': _report_card(raw if isinstance(raw, dict) else {}, settings, learned),
 +        'issue_text': {k: {'label': v[1], 'why': v[2], 'grade': v[0]} for k, v in ISSUES.items()},
 +    }
@@ -2818,7 +2896,7 @@ index 0f1ba54..72c0cc1 100755
  
  # Directories globbed for `*.jsonl`; the basename becomes the source name. This is
 diff --git a/web/index_modern.html b/web/index_modern.html
-index d8d7d89..c01afee 100644
+index d8d7d89..81ff49f 100644
 --- a/web/index_modern.html
 +++ b/web/index_modern.html
 @@ -4110,9 +4110,9 @@
@@ -2841,7 +2919,7 @@ index d8d7d89..c01afee 100644
                  </div>
              </div>
  
-@@ -4845,6 +4846,192 @@
+@@ -4845,6 +4846,223 @@
                  </div>
              </div><!-- /mesh-view-cyd -->
  
@@ -3019,6 +3097,37 @@ index d8d7d89..c01afee 100644
 +                        </div>
 +
 +                        <div class="mt-6 pt-4 border-t border-slate-700/60">
++                            <div class="flex items-center justify-between gap-3 flex-wrap mb-1">
++                                <h5 class="font-semibold text-sm">Updates</h5>
++                                <label class="flex items-center gap-2 text-sm cursor-pointer"><input id="heimdallr-upd-auto" type="checkbox" onchange="heimdallrAutoUpdatesChanged(this)" class="rounded bg-slate-900 border-slate-700">
++                                    <span class="text-gray-300">Check for updates automatically</span></label>
++                            </div>
++                            <p class="text-xs text-gray-400 mb-3">The bridge looks for a newer Heimdallr release every 6 hours by asking GitHub for one small file that lists the latest versions. It only checks: nothing is downloaded or installed, and each card says what to run. Turn automatic checks off if nothing should leave the Pi on its own; the buttons still check when you press them.</p>
++                            <p id="heimdallr-upd-none" class="hidden text-sm text-amber-400 mb-3"></p>
++                            <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
++                                <div class="bg-slate-800/40 border border-slate-700 rounded-lg p-4 flex flex-col gap-3">
++                                    <div class="flex items-center justify-between gap-2">
++                                        <span class="font-semibold">Heimdallr software</span>
++                                        <span id="heimdallr-upd-sw-badge" class="text-xs font-semibold px-2 py-1 rounded bg-gray-600 text-white">Not checked</span>
++                                    </div>
++                                    <div id="heimdallr-upd-sw-rows" class="text-sm text-gray-400"></div>
++                                    <button type="button" onclick="heimdallrCheckUpdates(this)" class="heimdallr-upd-check bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white px-4 py-2 rounded-lg text-sm transition-colors">Check for Updates</button>
++                                    <details id="heimdallr-upd-sw-how" class="hidden text-sm"><summary class="cursor-pointer text-gray-300">How to update</summary><div id="heimdallr-upd-sw-steps" class="mt-2 text-gray-400"></div></details>
++                                </div>
++                                <div class="bg-slate-800/40 border border-slate-700 rounded-lg p-4 flex flex-col gap-3">
++                                    <div class="flex items-center justify-between gap-2">
++                                        <span class="font-semibold">Sensor firmware</span>
++                                        <span id="heimdallr-upd-fw-badge" class="text-xs font-semibold px-2 py-1 rounded bg-gray-600 text-white">Not checked</span>
++                                    </div>
++                                    <div id="heimdallr-upd-fw-rows" class="text-sm text-gray-400"></div>
++                                    <button type="button" onclick="heimdallrCheckUpdates(this)" class="heimdallr-upd-check bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white px-4 py-2 rounded-lg text-sm transition-colors">Check for Updates</button>
++                                    <details id="heimdallr-upd-fw-how" class="hidden text-sm"><summary class="cursor-pointer text-gray-300">How to update</summary><div id="heimdallr-upd-fw-steps" class="mt-2 text-gray-400"></div></details>
++                                </div>
++                            </div>
++                            <p id="heimdallr-upd-msg" class="text-sm mt-2"></p>
++                        </div>
++
++                        <div class="mt-6 pt-4 border-t border-slate-700/60">
 +                            <h5 class="font-semibold text-sm mb-1">Start fresh</h5>
 +                            <p class="text-xs text-gray-400 mb-2">Forgets the learned access points, PMF readiness, the timeline and which radios were learned as yours, then learns your networks' radios again for 15 minutes. Your settings, Trust / Untrust choices and device names stay; Watchtower's findings aren't touched. The access point list refills within about 10 minutes.</p>
 +                            <div class="flex items-center gap-3 flex-wrap">
@@ -3029,17 +3138,17 @@ index d8d7d89..c01afee 100644
 +                    </div>
 +                </div>
 +            </div><!-- /mesh-view-heimdallr -->
-+            <script src="/web/scripts/heimdallr.js?v=0.15.3" defer></script>
++            <script src="/web/scripts/heimdallr.js?v=0.16.0" defer></script>
 +
              <!-- File Transfer view -->
              <div id="mesh-view-transfer" class="hidden">
                  <div class="glass rounded-xl p-6">
 diff --git a/web/scripts/heimdallr.js b/web/scripts/heimdallr.js
 new file mode 100644
-index 0000000..e3df25b
+index 0000000..a1622ca
 --- /dev/null
 +++ b/web/scripts/heimdallr.js
-@@ -0,0 +1,780 @@
+@@ -0,0 +1,961 @@
 +// Heimdallr Nodes tab (Ragnar Mesh → Heimdallr Nodes): passive 2.4/5 GHz deauth
 +// sensors on USB, read through the Heimdallr bridge's files by heimdallr_view.py.
 +// Kept in its own file, like skyview.js, so Ragnar's own script and its cache
@@ -3121,7 +3230,10 @@ index 0000000..e3df25b
 +        'bridge ' + (n.bridge_version || 'not reported'),
 +        'firmware ' + (n.fw_version || 'not reported'),
 +    ];
-+    return `<p class="text-xs text-gray-500 px-4 py-2" title="Versions of the Ragnar patch (this tab), the Pi bridge and the sensor firmware">Heimdallr: ${escapeHtml(parts.join(' · '))}</p>`;
++    const up = ((d.updates || {}).parts) || {};
++    const behind = Object.values(up).some(p => p && (p.state === 'update' || p.state === 'needs_ragnar'));
++    const link = behind ? ` · <a href="#" onclick="showHeimdallrPane('settings'); return false;" class="text-amber-400 hover:underline">update available</a>` : '';
++    return `<p class="text-xs text-gray-500 px-4 py-2" title="Versions of the Ragnar patch (this tab), the Pi bridge and the sensor firmware">Heimdallr: ${escapeHtml(parts.join(' · '))}${link}</p>`;
 +}
 +
 +function loadHeimdallrNodes() {
@@ -3750,6 +3862,7 @@ index 0000000..e3df25b
 +        dn.className = 'text-xs mt-1 ml-6 ' + (deep.supported === false ? 'text-amber-400' : 'text-gray-500');
 +    }
 +    const ro = d.settings_writable === false;
++    renderHeimdallrUpdates();
 +    document.getElementById('heimdallr-settings-readonly')?.classList.toggle('hidden', !ro);
 +    const save = document.getElementById('heimdallr-set-save');
 +    if (save) save.disabled = ro;
@@ -3819,6 +3932,183 @@ index 0000000..e3df25b
 +    }).catch(err => {
 +        if (msg) { msg.className = 'text-sm text-red-400'; msg.textContent = 'Not saved: ' + (err && err.message ? err.message : err); }
 +    });
++}
++
++// ── Updates (check only; bridge 0.15.0+) ─────────────────────────────────────
++// The bridge asks GitHub for the project's release.json every 6 hours (or when a
++// button asks) and saves the answer; heimdallr_view.py adds the versions running
++// now. Nothing is installed from here: each card says what to run on the Pi.
++let _heimdallrUpdChecking = false;
++let _heimdallrUpdSaving = false;
++const _HEIMDALLR_README_UPDATE = 'https://github.com/babular-24365/heimdallr#updating-heimdallr';
++const _HEIMDALLR_README_RAGNAR = 'https://github.com/babular-24365/heimdallr#when-updating-the-ragnar-service';
++const _HEIMDALLR_FLASHER = 'https://babular-24365.github.io/heimdallr/flasher/';
++
++function _heimdallrUpdSecs(ts) {
++    return typeof ts === 'number' ? Math.max(0, Math.round(Date.now() / 1000 - ts)) : null;
++}
++
++function _heimdallrUpdBadge(id, text, cls) {
++    const el = document.getElementById(id);
++    if (!el) return;
++    el.textContent = text;
++    el.className = 'text-xs font-semibold px-2 py-1 rounded text-white ' + cls;
++}
++
++function _heimdallrUpdRow(label, p) {
++    const word = { current: 'up to date', update: 'update available', ahead: 'newer than the latest release',
++        needs_ragnar: 'needs a newer Ragnar', unknown: "can't tell" }[p.state] || p.state;
++    const cls = { current: 'text-green-400', ahead: 'text-green-400', update: 'text-red-400',
++        needs_ragnar: 'text-amber-400' }[p.state] || 'text-gray-500';
++    const arrow = p.state === 'update' || p.state === 'needs_ragnar' ? ` → ${escapeHtml(p.latest || '?')}` : '';
++    return `<div class="flex justify-between gap-2"><span>${escapeHtml(label)}: <span class="text-gray-200 font-mono">${escapeHtml(p.installed || 'not known')}</span>${arrow}</span><span class="${cls}">${escapeHtml(word)}</span></div>`;
++}
++
++function _heimdallrCmd(text) {
++    return `<pre class="bg-slate-900 border border-slate-700 rounded p-2 mt-1 mb-2 text-xs font-mono text-gray-300 whitespace-pre-wrap">${escapeHtml(text)}</pre>`;
++}
++
++function _heimdallrUpdChecked(u) {
++    const ago = _cydAgo(_heimdallrUpdSecs(u.checked));
++    if (u.ok) return `<div class="text-xs text-gray-500 mb-1">Checked ${escapeHtml(ago)}.</div>`;
++    const from = u.latest_checked ? ` Showing the answer from ${escapeHtml(_cydAgo(_heimdallrUpdSecs(u.latest_checked)))}.` : '';
++    return `<div class="text-xs text-amber-400 mb-1">The last check, ${escapeHtml(ago)}, failed: ${escapeHtml(u.error || 'unknown error')}.${from}</div>`;
++}
++
++function _heimdallrSoftwareSteps(u) {
++    const b = u.parts.bridge, p = u.parts.patch;
++    const out = [];
++    let n = 1;
++    if (b.state === 'update' || p.state === 'update') {
++        out.push(`<div>${n++}. Get the release${b.state === 'update' ? ' and update the bridge (settings, trust and history are kept)' : ''}:</div>`
++            + _heimdallrCmd('cd ~/heimdallr && git pull' + (b.state === 'update' ? '\ncd bridge && sudo bash install.sh' : '')));
++    }
++    if (p.state === 'update') {
++        out.push(`<div>${n++}. Swap the Ragnar patch. The one applied now has to come off first; check that it does:</div>`
++            + _heimdallrCmd(`cp ~/heimdallr/ragnar/heimdallr-nodes.patch ~/heimdallr-nodes-new.patch\ncd ${u.ragnar_dir || '/home/ragnar/Ragnar'}\ngit apply -R --check ~/heimdallr-nodes.patch`)
++            + '<div>If that printed nothing, swap them:</div>'
++            + _heimdallrCmd('git apply -R ~/heimdallr-nodes.patch\ngit apply --check ~/heimdallr-nodes-new.patch\ngit apply ~/heimdallr-nodes-new.patch\nmv ~/heimdallr-nodes-new.patch ~/heimdallr-nodes.patch\nsudo systemctl restart ragnar')
++            + '<div class="text-xs text-gray-500 mb-2">If a check prints errors, stop: a failed <code>git apply</code> changes nothing.</div>');
++        out.push(`<div>${n++}. Reload this page with <b>Ctrl+F5</b>.</div>`);
++    }
++    if (p.state === 'needs_ragnar') {
++        out.push(`<div class="text-amber-400">The latest patch needs Ragnar <span class="font-mono">${escapeHtml(u.ragnar_min || '?')}</span> or newer; this one is <span class="font-mono">${escapeHtml(u.ragnar_commit || '?')}</span>. Update Ragnar first, taking this patch off and putting it back as <a href="${_HEIMDALLR_README_RAGNAR}" target="_blank" rel="noopener" class="text-sky-400 hover:underline">the README says</a>, then check again.</div>`);
++    }
++    out.push(`<div class="text-xs text-gray-500 mt-2">The full steps: <a href="${_HEIMDALLR_README_UPDATE}" target="_blank" rel="noopener" class="text-sky-400 hover:underline">Updating Heimdallr</a>.</div>`);
++    return out.join('');
++}
++
++function renderHeimdallrUpdates(u) {
++    const d = _heimdallrData || {};
++    u = u || d.updates;
++    const ro = d.settings_writable === false;
++    const auto = document.getElementById('heimdallr-upd-auto');
++    if (auto && !_heimdallrUpdSaving) {
++        auto.checked = u ? u.auto !== false : (d.settings || {}).check_updates !== false;
++        auto.disabled = ro;
++    }
++    document.querySelectorAll('.heimdallr-upd-check').forEach(b => {
++        b.disabled = ro || _heimdallrUpdChecking;
++        b.textContent = _heimdallrUpdChecking ? 'Checking…' : 'Check for Updates';
++    });
++    const none = document.getElementById('heimdallr-upd-none');
++    const swRows = document.getElementById('heimdallr-upd-sw-rows');
++    const fwRows = document.getElementById('heimdallr-upd-fw-rows');
++    const swHow = document.getElementById('heimdallr-upd-sw-how');
++    const fwHow = document.getElementById('heimdallr-upd-fw-how');
++    if (!swRows || !fwRows) return;
++    let noneText = '';
++    if (ro) noneText = "Ragnar can't write the Heimdallr config on this unit, so it can't ask the bridge for a check. Run this on the Pi instead: cd /opt/heimdallr/bridge && sudo python3 -m heimdallr_bridge --check-updates";
++    else if (!u || !u.checked) noneText = 'No update check yet. The bridge (0.15.0 or newer) runs the first one a minute after it starts; press Check for Updates to check now.';
++    if (none) { none.textContent = noneText; none.classList.toggle('hidden', !noneText); }
++
++    if (!u || !u.checked || !u.parts) {
++        const failed = u && u.checked ? _heimdallrUpdChecked(u) : '';
++        const label = u && u.checked ? 'Check failed' : 'Not checked';
++        const cls = u && u.checked ? 'bg-amber-600' : 'bg-gray-600';
++        swRows.innerHTML = failed;
++        fwRows.innerHTML = failed;
++        _heimdallrUpdBadge('heimdallr-upd-sw-badge', label, cls);
++        _heimdallrUpdBadge('heimdallr-upd-fw-badge', label, cls);
++        swHow?.classList.add('hidden');
++        fwHow?.classList.add('hidden');
++        return;
++    }
++    const checked = _heimdallrUpdChecked(u);
++    const b = u.parts.bridge, p = u.parts.patch, f = u.parts.firmware;
++
++    const swUpdates = [b, p].filter(x => x.state === 'update').length;
++    const ragnarNote = u.ragnar_ok === false ? 'older than the latest patch needs' : (u.ragnar_ok ? 'fits the latest patch' : '');
++    swRows.innerHTML = checked + _heimdallrUpdRow('Bridge', b) + _heimdallrUpdRow('Ragnar patch', p)
++        + `<div class="flex justify-between gap-2"><span>Ragnar: <span class="text-gray-200 font-mono">${escapeHtml(u.ragnar_commit || 'not known')}</span></span><span class="${u.ragnar_ok === false ? 'text-amber-400' : 'text-gray-500'}">${escapeHtml(ragnarNote)}</span></div>`;
++    if (p.state === 'needs_ragnar') _heimdallrUpdBadge('heimdallr-upd-sw-badge', 'Needs attention', 'bg-amber-600');
++    else if (swUpdates) _heimdallrUpdBadge('heimdallr-upd-sw-badge', swUpdates + (swUpdates === 1 ? ' update' : ' updates'), 'bg-red-700');
++    else if (b.state === 'unknown') _heimdallrUpdBadge('heimdallr-upd-sw-badge', 'Unknown', 'bg-gray-600');
++    else _heimdallrUpdBadge('heimdallr-upd-sw-badge', 'Up to Date', 'bg-green-600');
++    const swSteps = swUpdates > 0 || p.state === 'needs_ragnar';
++    swHow?.classList.toggle('hidden', !swSteps);
++    const sws = document.getElementById('heimdallr-upd-sw-steps');
++    if (sws && swSteps) sws.innerHTML = _heimdallrSoftwareSteps(u);
++
++    fwRows.innerHTML = checked + _heimdallrUpdRow('Firmware', f)
++        + (f.state === 'unknown' ? '<div class="text-xs text-gray-500">The sensor tells the bridge its version when it connects: plug it in, then check again.</div>' : '');
++    if (f.state === 'update') _heimdallrUpdBadge('heimdallr-upd-fw-badge', '1 update', 'bg-red-700');
++    else if (f.state === 'unknown') _heimdallrUpdBadge('heimdallr-upd-fw-badge', 'Unknown', 'bg-gray-600');
++    else _heimdallrUpdBadge('heimdallr-upd-fw-badge', 'Up to Date', 'bg-green-600');
++    fwHow?.classList.toggle('hidden', f.state !== 'update');
++    const fws = document.getElementById('heimdallr-upd-fw-steps');
++    if (fws && f.state === 'update') fws.innerHTML = '<div>1. Unplug the XIAO from the Pi and plug it into a computer.</div>'
++        + `<div>2. Open the <a href="${_HEIMDALLR_FLASHER}" target="_blank" rel="noopener" class="text-sky-400 hover:underline">web flasher</a> in Chrome or Edge and click <b>Install Heimdallr</b>. Leave <b>Erase everything first</b> unticked so it keeps its settings.</div>`
++        + "<div>3. Plug it back into the Pi. If the tab doesn't see it within a minute, unplug it, wait 5 seconds and plug it in again.</div>";
++}
++
++function _heimdallrUpdMsg(text, cls) {
++    const msg = document.getElementById('heimdallr-upd-msg');
++    if (msg) { msg.className = 'text-sm mt-2 ' + (cls || 'text-gray-400'); msg.textContent = text; }
++}
++
++function heimdallrCheckUpdates() {
++    if (_heimdallrUpdChecking) return;
++    _heimdallrUpdChecking = true;
++    renderHeimdallrUpdates();
++    _heimdallrUpdMsg('Asking the bridge to check…');
++    const before = ((_heimdallrData || {}).updates || {}).checked || 0;
++    let tries = 0;
++    const done = (text, cls) => {
++        _heimdallrUpdChecking = false;
++        renderHeimdallrUpdates();
++        _heimdallrUpdMsg(text, cls);
++    };
++    const tick = () => networkAwareFetch('/api/heimdallr/updates').then(r => r.json()).then(d => {
++        const u = (d && d.updates) || {};
++        if (u.checked && u.checked > before) {
++            if (_heimdallrData) _heimdallrData.updates = u;
++            done(u.ok ? '' : 'The check failed; see the cards.', u.ok ? '' : 'text-amber-400');
++            loadHeimdallrNodes();
++        } else if (++tries >= 25) {
++            done("The bridge didn't answer within a minute. Is it running, and is it 0.15.0 or newer? Check with: sudo systemctl status heimdallr-bridge", 'text-red-400');
++        } else {
++            setTimeout(tick, 2500);
++        }
++    }).catch(() => done('Could not read the update check from Ragnar.', 'text-red-400'));
++    postAPI('/api/heimdallr/settings', { check_updates_now: true }).then(r => {
++        if (r && r.success === false) throw new Error(r.error || 'not sent');
++        setTimeout(tick, 3000);
++    }).catch(err => done('Could not ask the bridge: ' + (err && err.message ? err.message : err), 'text-red-400'));
++}
++
++function heimdallrAutoUpdatesChanged(cb) {
++    const on = !!cb.checked;
++    _heimdallrUpdSaving = true;
++    postAPI('/api/heimdallr/settings', { check_updates: on }).then(r => {
++        if (r && r.success === false) throw new Error(r.error || 'not saved');
++        if (_heimdallrData && r && r.settings) _heimdallrData.settings = r.settings;
++        if (_heimdallrData && _heimdallrData.updates) _heimdallrData.updates.auto = on;
++        _heimdallrUpdMsg(on ? 'Automatic checks on: every 6 hours.' : 'Automatic checks off. The buttons still check when you press them.', 'text-green-400');
++    }).catch(err => {
++        cb.checked = !on;
++        _heimdallrUpdMsg('Not saved: ' + (err && err.message ? err.message : err), 'text-red-400');
++    }).finally(() => { _heimdallrUpdSaving = false; });
 +}
 diff --git a/web/scripts/ragnar_modern.js b/web/scripts/ragnar_modern.js
 index 357a572..76a7850 100644
@@ -3931,7 +4221,7 @@ index 357a572..76a7850 100644
              postureSection.style.display = 'block';
          } else if (postureSection) {
 diff --git a/webapp_modern.py b/webapp_modern.py
-index 04563eb..fedd995 100755
+index 04563eb..e9c0c20 100755
 --- a/webapp_modern.py
 +++ b/webapp_modern.py
 @@ -64,6 +64,7 @@ import cyd_node
@@ -3942,7 +4232,7 @@ index 04563eb..fedd995 100755
  import meshtastic_node
  from safe_vault import SafeVault, SafeError, SafeLockedError
  from wifi_interfaces import gather_wifi_interfaces, gather_ethernet_interfaces, is_ethernet_available, get_active_ethernet_interface
-@@ -3710,6 +3711,37 @@ def cyd_nodes():
+@@ -3710,6 +3711,44 @@ def cyd_nodes():
                      'serial': _cyd_bridge.status()})
  
  
@@ -3963,6 +4253,13 @@ index 04563eb..fedd995 100755
 +    return jsonify({'success': True, **heimdallr_view.timeline(request.args.get('mac'))})
 +
 +
++@app.route('/api/heimdallr/updates', methods=['GET'])
++def heimdallr_updates():
++    """Heimdallr update check (session-gated, read-only): the bridge's last check
++    of the project's latest versions against the ones running. Installs nothing."""
++    return jsonify({'success': True, 'updates': heimdallr_view.updates()})
++
++
 +@app.route('/api/heimdallr/settings', methods=['POST'])
 +def heimdallr_settings():
 +    """Save Heimdallr settings (session-gated): your networks, alert profile,
@@ -3980,7 +4277,7 @@ index 04563eb..fedd995 100755
  @app.route('/api/cyd/serial/toggle', methods=['POST'])
  def cyd_serial_toggle():
      """Enable/disable the USB-serial bridge (persisted in config)."""
-@@ -31562,9 +31594,14 @@ def _build_ai_posture():
+@@ -31562,9 +31601,14 @@ def _build_ai_posture():
              wt = _wt_get()
              summ = wt.summary()
              recent = wt.recent(limit=12, min_severity=None)
@@ -3997,7 +4294,7 @@ index 04563eb..fedd995 100755
              'total_alerts': summ.get('total', 0),
              'worst': summ.get('worst'),
              'by_severity': summ.get('by_severity', {}),
-@@ -31575,6 +31612,9 @@ def _build_ai_posture():
+@@ -31575,6 +31619,9 @@ def _build_ai_posture():
                          'codes': a.get('codes'), 'title': a.get('title')}
                         for a in recent],
          }
@@ -4007,7 +4304,7 @@ index 04563eb..fedd995 100755
      except Exception as exc:
          logger.debug(f"[ai] posture build failed: {exc}")
          return None
-@@ -31747,6 +31787,13 @@ def _wifidef_ai_context(wids, airtime, isolation):
+@@ -31747,6 +31794,13 @@ def _wifidef_ai_context(wids, airtime, isolation):
                   'detail': d.get('detail')}
                  for d in (wids.get('detections') or [])[:20]],
          }
@@ -4021,7 +4318,7 @@ index 04563eb..fedd995 100755
      if isinstance(airtime, dict) and (airtime.get('aps') or airtime.get('findings')):
          ctx['airtime'] = {
              'frames': airtime.get('frames'),
-@@ -31792,6 +31839,15 @@ def ai_wifidef_analyze():
+@@ -31792,6 +31846,15 @@ def ai_wifidef_analyze():
          if not context:
              return jsonify({'enabled': True, 'analysis': None,
                              'message': 'Run a WiFi Defense scan first, then Analyze with AI.'})
@@ -4037,7 +4334,7 @@ index 04563eb..fedd995 100755
          analysis = ai_service.analyze_wifi_defense(context)
          return jsonify({
              'enabled': True,
-@@ -31803,6 +31859,72 @@ def ai_wifidef_analyze():
+@@ -31803,6 +31866,72 @@ def ai_wifidef_analyze():
          return jsonify({'error': str(e)}), 500
  
  
@@ -4110,7 +4407,7 @@ index 04563eb..fedd995 100755
  @app.route('/api/ai/network-summary')
  def get_ai_network_summary():
      """Get AI-generated network security summary"""
-@@ -32025,6 +32147,8 @@ _CHAT_TOOL_ROUTES = {
+@@ -32025,6 +32154,8 @@ _CHAT_TOOL_ROUTES = {
      'get_incidents':            ('GET',  '/api/net/incidents'),
      'get_scan_status':          ('GET',  '/api/scan/status'),
      'get_wifi_status':          ('GET',  '/api/wifi/scan-control'),
@@ -4119,7 +4416,7 @@ index 04563eb..fedd995 100755
      'run_network_scan':         ('GET',  '/api/scan/combined-network'),
      'start_vulnerability_scan': ('POST', '/api/manual/scan/vulnerability'),
      'deep_scan_host':           ('POST', '/api/scan/deep'),
-@@ -32108,6 +32232,32 @@ def _chat_dispatch(tool, args, cookie):
+@@ -32108,6 +32239,32 @@ def _chat_dispatch(tool, args, cookie):
              return {'ok': False, 'error': str(exc)}
      method, path = route
      body = {}

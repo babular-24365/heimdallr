@@ -1,0 +1,7 @@
+{
+  "schema": 1,
+  "bridge": "0.15.0",
+  "patch": "0.16.0",
+  "firmware": "0.7.0",
+  "ragnar_min": "456dd8d5836ef675875b4d345c40971d53951cf8"
+}

@@ -9,6 +9,30 @@ Bridge versions before 0.5.0 are reconstructed from the history: the bridge
 itself reported `0.1.0` until 0.5.0, so a report saying `0.1.0` means "older
 than 0.5.0". Ragnar patches before 0.5.0 show as "applied (before 0.5.0)".
 
+## Bridge 0.15.0, Ragnar patch 0.16.0 (2026-12-06)
+
+- **Update check (check only).** Settings has an **Updates** section with two
+  cards, **Heimdallr software** (bridge and patch) and **Sensor firmware**,
+  each with a badge (Up to Date, 1 update, Needs attention) and a **Check for
+  Updates** button. When something is newer, **How to update** gives the
+  commands to run on the Pi, with your Ragnar folder filled in, or the web
+  flasher steps for the firmware. Nothing is downloaded or installed.
+- The bridge fetches one small file, `release.json` from this repository,
+  once a minute after it starts and then every 6 hours. It lists the latest
+  bridge, patch and firmware versions and the oldest Ragnar commit the latest
+  patch fits. The address is fixed in the bridge; nothing the tab sends can
+  change it. **Check for updates automatically** (on by default, the
+  `check_updates` config key) turns the timed checks off; the buttons still
+  work. Each check is saved to `/var/lib/heimdallr/updates.json`.
+- **"Needs attention"** when the latest patch needs a newer Ragnar than the
+  one installed: the card says to update Ragnar first.
+- **`python3 -m heimdallr_bridge --check-updates`** runs the same check from
+  the command line and prints what to run. It works when the tab is gone,
+  for example after a Ragnar update the patch doesn't fit yet, and says so
+  when the patch isn't applied.
+- `--report` has an **Update check** line, and the versions line under the
+  sensor says **update available** when something is behind.
+
 ## Ragnar patch 0.15.3 (2026-12-04)
 
 - **Rebased onto Ragnar `456dd8d`** (PierreGode/Ragnar#1137), which patch

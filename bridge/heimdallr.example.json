@@ -26,6 +26,7 @@
   },
   "watch_handshakes": true,
   "pnl_check": false,
+  "check_updates": true,
   "watchtower_log": "/var/log/ragnar/heimdallr.jsonl",
   "frames_log": "/var/lib/heimdallr/frames.jsonl",
   "frames_log_max_mb": 20,

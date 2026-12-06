@@ -122,6 +122,29 @@ def usb_serial_devices(sys_root: str = "/sys/class/tty") -> List[str]:
     return out
 
 
+def _update_line(cfg: dict, now: float) -> str:
+    from .updates import states
+    auto = "" if cfg.get("check_updates", True) is not False else " (automatic checks off)"
+    last = _read_json(cfg.get("updates_file"))
+    if not isinstance(last, dict) or not isinstance(last.get("checked"), (int, float)):
+        return "not run yet" + auto
+    age = now - last["checked"]
+    when = "within the hour" if age < 3600 else "%d h ago" % (age // 3600)
+    if not isinstance(last.get("latest"), dict):
+        return "failed %s: %s%s" % (when, last.get("error") or "?", auto)
+    latest = last["latest"]
+    st = states(last)
+    behind = [p for p in ("bridge", "patch", "firmware") if st[p] in ("update", "missing", "needs_ragnar")]
+    text = "latest bridge %s, patch %s, firmware %s; %s" % (
+        latest.get("bridge"), latest.get("patch"), latest.get("firmware"),
+        ("update: " + ", ".join(behind)) if behind else "up to date")
+    if not last.get("ok"):
+        text += "; last check failed %s" % when
+    else:
+        text += " (checked %s)" % when
+    return text + auto
+
+
 # -- the report -------------------------------------------------------------------
 
 def build_report(cfg: dict, now: Optional[float] = None, run: Runner = _run,
@@ -154,6 +177,7 @@ def build_report(cfg: dict, now: Optional[float] = None, run: Runner = _run,
         add("  Ragnar patch:    not applied")
     usb = usb_serial_devices(sys_root)
     add("  USB serial:      %s" % ("; ".join(usb) if usb else "none found"))
+    add("  Update check:    %s" % _update_line(cfg, now))
 
     status = _read_json(cfg.get("status_file"))
     status = status if isinstance(status, dict) else {}

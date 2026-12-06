@@ -14,8 +14,8 @@ You need a Seeed XIAO ESP32-C5, a USB-C **data** cable and a Raspberry Pi runnin
 
 | | |
 |---|---|
-| Current versions | Firmware 0.7.0 · bridge 0.14.3 · Ragnar patch 0.15.3 |
-| Needs Ragnar | `456dd8d` (PierreGode/Ragnar#1137, 2026-12-04) or newer for patch 0.15.3; patch 0.15.2 fits `964cb09` to `d3c3b1f`. On an older Ragnar, update Ragnar first (see [When updating the Ragnar service](#when-updating-the-ragnar-service)). A patch already applied keeps working until then |
+| Current versions | Firmware 0.7.0 · bridge 0.15.0 · Ragnar patch 0.16.0 |
+| Needs Ragnar | `456dd8d` (PierreGode/Ragnar#1137, 2026-12-04) or newer for patches 0.15.3 and 0.16.0; patch 0.15.2 fits `964cb09` to `d3c3b1f`. On an older Ragnar, update Ragnar first (see [When updating the Ragnar service](#when-updating-the-ragnar-service)). A patch already applied keeps working until then |
 | Tested on hardware | Firmware 0.7.0, bridge 0.14.3 and patch 0.15.3 on a Raspberry Pi 4 (4 GB, clean install, Ragnar `456dd8d`, PierreGode/Ragnar#1137) with a XIAO ESP32-C5 (2026-12-04) |
 | Firmware builds | [![Firmware](https://github.com/babular-24365/heimdallr/actions/workflows/firmware.yml/badge.svg)](https://github.com/babular-24365/heimdallr/actions/workflows/firmware.yml) Built from source by GitHub Actions with ESP-IDF in Espressif's Docker image, as a reproducible build; each [release](https://github.com/babular-24365/heimdallr/releases) lists the images' SHA-256, and the web flasher installs the latest one. See [Verify a release](flasher/README.md#verify-a-release). |
 | Checked daily | [![Ragnar compatibility](https://github.com/babular-24365/heimdallr/actions/workflows/ragnar-compat.yml/badge.svg)](https://github.com/babular-24365/heimdallr/actions/workflows/ragnar-compat.yml) Every day CI applies the patch to Ragnar's newest `main` and runs the tests; the run names the Ragnar commit it checked. Green: the patch fits the newest Ragnar. Red: hold off updating Ragnar until the patch is updated. |
@@ -42,6 +42,8 @@ You need a Seeed XIAO ESP32-C5, a USB-C **data** cable and a Raspberry Pi runnin
 ### Updating Heimdallr
 
 [CHANGELOG.md](CHANGELOG.md) says which parts each release changes. Run these on the Pi, in order, and skip the parts the release doesn't change.
+
+To see what's out of date, open **Ragnar Mesh → Heimdallr Nodes → Settings → Updates** (bridge 0.15.0 and patch 0.16.0 or newer). The bridge checks every 6 hours, and each card's **How to update** lists the commands below for the parts that need them. From the command line, `cd /opt/heimdallr/bridge && sudo python3 -m heimdallr_bridge --check-updates` does the same, even when the tab is gone. Both only check: you run the update yourself.
 
 1. **Get the release and update the bridge.** Your settings, trust list and history are kept.
    ```bash

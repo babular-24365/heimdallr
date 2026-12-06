@@ -17,7 +17,9 @@ RestartSec=5
 Environment=PYTHONUNBUFFERED=1
 # Runs as root like Ragnar: it reads Ragnar's data, writes into Ragnar's log
 # folder and checks which processes hold a serial port before touching it.
-# Everything else is locked down. It never transmits Wi-Fi frames.
+# Everything else is locked down. It never transmits Wi-Fi frames. Its only
+# network traffic is the update check: one small file from GitHub every 6 hours
+# (check_updates in the config; nothing is installed).
 StateDirectory=heimdallr
 # /run/heimdallr: Wi-Fi Defense capture requests from Ragnar and the sensor's
 # frame lines for them. In memory; Ragnar deletes each capture once read.

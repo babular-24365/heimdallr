@@ -40,6 +40,7 @@ from .ragnar_devices import DEFAULT_RAGNAR_DIR, DeviceDirectory
 from .handshakes import HandshakeWatch
 from .rules import DEFAULTS as RULE_DEFAULTS, Rules, signal_offset
 from .timeline import Timeline
+from .updates import UpdateChecker
 
 log = logging.getLogger("heimdallr")
 
@@ -74,6 +75,9 @@ DEFAULTS = {
     "forget_request": None,                         # {"older_than_s", "at"}: the tab's "Forget old radios"
     "fresh_request": None,                          # {"at"}: the tab's "Start fresh"
     "findings_cleared_at": None,                    # the tab's "Clear" on Findings (display only; the bridge doesn't use it)
+    "check_updates": True,                          # look for a newer release every 6 hours (check only)
+    "update_check_request": None,                   # {"at"}: the tab's "Check for updates"
+    "updates_file": "/var/lib/heimdallr/updates.json",  # the last update check
 }
 
 
@@ -768,8 +772,14 @@ def run(cfg: dict, bridge: Bridge, stop: threading.Event, config_path: Optional[
     silence = float(cfg["silence_s"])
     watcher = ConfigWatcher(config_path)
     sensors = serial_link.SensorMemory(cfg.get("sensors_file")).load()
-    while not stop.is_set():
+    updates = UpdateChecker(cfg.get("updates_file"))
+
+    def chores() -> None:
         watcher.poll(bridge)
+        updates.poll(bridge.cfg, bridge.status.get("fw_version"))
+
+    while not stop.is_set():
+        chores()
         bridge.poll_capture()               # answers "not connected" while there's no node
         link = serial_link.connect(cfg.get("port"), memory=sensors)
         if link is None:
@@ -786,7 +796,7 @@ def run(cfg: dict, bridge: Bridge, stop: threading.Event, config_path: Optional[
         last = time.monotonic()
         try:
             while not stop.is_set():
-                watcher.poll(bridge)
+                chores()
                 bridge.poll_capture()
                 got = False
                 for rec in link.records(1.0):
@@ -924,6 +934,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--since", metavar="HH:MM", help="with --why: from this time (default: an hour ago)")
     ap.add_argument("--until", metavar="HH:MM", help="with --why: up to this time (default: now)")
     ap.add_argument("--date", metavar="YYYY-MM-DD", help="with --why: that day (default: today)")
+    ap.add_argument("--check-updates", action="store_true",
+                    help="check whether a newer bridge, Ragnar patch or sensor firmware is out, say what to "
+                         "run, and exit (installs nothing)")
     ap.add_argument("-v", "--verbose", action="store_true")
     args = ap.parse_args(argv)
 
@@ -943,6 +956,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     if args.why:
         from . import why
         return why.main(cfg, ch=args.ch, since=args.since, until=args.until, date=args.date)
+    if args.check_updates:
+        from . import updates
+        return updates.main(cfg)
     if args.test_finding:
         return write_test_finding(cfg)
     if args.port:

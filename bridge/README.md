@@ -41,6 +41,7 @@ What it does:
     - If anything goes wrong (no sensor, older firmware, another capture running, a timeout, a disconnect), the file still ends with an `fdone` line carrying an `error`, so Ragnar shows why.
     - Frame lines carry neighbours' addresses and network names, so they never go to the frames log, the findings or `aps.json`. Files Ragnar never collected are removed after 10 minutes.
     - `status.json` keeps a summary of the last capture (`last_capture`).
+13. **Checks for updates** (0.15.0, `updates.py`). Once a minute after it starts, then every 6 hours, it fetches `release.json` from this repository (one small file over HTTPS, at an address fixed in the code) and saves what it found to `/var/lib/heimdallr/updates.json`: the latest bridge, patch and firmware versions next to the installed ones, and whether this Ragnar is new enough for the latest patch. It only checks; nothing is downloaded or installed. `check_updates: false` turns the timed checks off; the tab's **Check for Updates** button still asks for one (`update_check_request`). A failed check keeps the last good answer and is tried again 15 minutes later.
 
 It starts and stops with Ragnar (`ragnar.service`). It works with no config file at all.
 
@@ -81,11 +82,14 @@ sudo python3 -m heimdallr_bridge --test-finding            # check findings reac
 python3 -m heimdallr_bridge --report                       # setup report: versions, settings, counts
 sudo python3 -m heimdallr_bridge --report --with-log       # plus the bridge log, addresses and names masked
 sudo python3 -m heimdallr_bridge --why --ch 11 --since 10:00 --until 10:45   # why deauths there were HIGH
+sudo python3 -m heimdallr_bridge --check-updates           # is a newer bridge, patch or firmware out?
 ```
 
 `--report` prints a setup report for testers and bug reports: versions (bridge, firmware, Ragnar, OS), USB serial devices (vendor/product IDs and names, never serial numbers), settings, and counts of APs, devices, timeline events and findings. It contains no MAC address, network name, IP address or device name, so it's safe to share as it is. `--with-log` adds the last 50 lines of the bridge's journal with MACs, IPs and every network and device name Heimdallr or Ragnar knows replaced by `MAC-n`, `IP-n`, `NAME-n`; that part is best-effort, so read it before sharing.
 
 `--why` says why deauths counted as HIGH. It reads the frame log and checks every deauth/disassoc against the rule that rates your own APs' stale-session bursts `medium`, sender by sender: whether it's your radio, its reasons, its signal next to its beacons', and for each frame whether it fits or why not (not one of your trusted radios, a broadcast, another reason, a signal too far off). A flood is rated lower only when every frame in its 10 s window fits, so any frame that doesn't is enough to make it HIGH. `--ch` limits it to one channel; `--since` and `--until` take `HH:MM` (default: the last hour) and `--date` a `YYYY-MM-DD` day. Since bridge 0.13.2 each deauth in the frame log carries the verdict the bridge reached live (`fit`, `why`, and `base`, the beacon signal it compared with), and `--why` shows those: "its beacons then". Frames logged before that are checked against each radio's beacon signal as it is now, and `--why` says how many; if the sensor moved or restarted since, those can disagree with what the bridge decided at the time. It's read-only and safe to share as it is: MAC addresses are shortened to their last three bytes and no network names are printed. Explain on a deauth flood gives the command for that finding's channel and time. Since 0.14.2 each sender also lists its **bursts**: every 10 s stretch with a flood's worth of frames (`flood_frames`, 30), e.g. `07:02:10-07:02:19  34 frames: 12 at its signal, 22 a few dB off -> HIGH: fewer than half at its own signal`, so a HIGH whose frames all fit shows which burst tipped it. Bursts are grouped from their first frame, so their edges can differ a little from the bridge's sliding window. Since 0.14.3 it ends with one line about your window, such as `1 burst rated HIGH (1 with fewer than half at its own signal); 0 frames don't fit.`, and gives advice only when there's something to act on: what to do about frames that don't fit, or about a burst mostly off its AP's signal.
+
+`--check-updates` runs the update check now, saves it like the service does, and prints each part's installed and latest version with what to run. It also works when the Heimdallr tab is missing: it says when the patch isn't applied, and when the latest patch needs a newer Ragnar. It installs nothing.
 
 `--test-finding` appends one `medium` finding ("Heimdallr test finding: …") to the Watchtower log. Within Watchtower's poll interval (30 s by default) it should appear under **Network → Watchtower** and on the **Dashboard**. It's below Watchtower's default paging level (`high`), so it won't page. Clear it from Watchtower afterwards if you like.
 
@@ -165,6 +169,9 @@ Example findings (made-up addresses):
 | `rescan_s`, `silence_s` | 5, 90 | How often to look for the sensor; reconnect after this long without hearing from it |
 | `sensors_file` | `/var/lib/heimdallr/sensors.json` | USB serial numbers of sensors that have answered. Only these are ever reset when they're plugged in but silent (at most once every 2 minutes) |
 | `stuck_alert_s` | 300 | A known sensor silent this long, even after a reset: one medium `sensor_not_answering` finding asking for a replug |
+| `check_updates` | `true` | Look for a newer release every 6 hours (check only; contacts GitHub) |
+| `update_check_request` | `null` | Written by **Check for Updates**: `{"at"}`. Answered with one check, even with `check_updates` off |
+| `updates_file` | `/var/lib/heimdallr/updates.json` | The last update check |
 
 Most changes apply within a few seconds without a restart (see point 9 above); the port, `ragnar_dir` and file paths need `sudo systemctl restart heimdallr-bridge`.
 
