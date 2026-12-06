@@ -7,6 +7,7 @@ set -euo pipefail
 PREFIX=/opt/heimdallr
 CONF=/etc/ragnar/heimdallr.json
 UNIT=/etc/systemd/system/heimdallr-bridge.service
+UPD=/etc/systemd/system/heimdallr-update
 HERE="$(cd "$(dirname "$0")" && pwd)"
 
 die() { echo "error: $*" >&2; exit 1; }
@@ -15,8 +16,8 @@ die() { echo "error: $*" >&2; exit 1; }
 has_unit() { systemctl list-unit-files "$1" --no-legend 2>/dev/null | grep -q "^$1"; }
 
 if [ "${1:-install}" = "uninstall" ]; then
-    systemctl disable --now heimdallr-bridge 2>/dev/null || true
-    rm -f "$UNIT"
+    systemctl disable --now heimdallr-bridge heimdallr-update.path 2>/dev/null || true
+    rm -f "$UNIT" "$UPD.service" "$UPD.path" "$PREFIX/source"
     rm -rf "$UNIT.d" "$PREFIX/bridge"
     systemctl daemon-reload
     echo "Removed. Kept $CONF, /var/lib/heimdallr and /var/log/ragnar/heimdallr.jsonl."
@@ -73,8 +74,23 @@ echo "Allowing SQLite's shared-memory files under $ragnar_dir/data/networks"
 
 (cd "$PREFIX/bridge" && python3 -m heimdallr_bridge --self-test) || die "self-test failed"
 
+# One-click updates from Ragnar's Settings tab: remember the checkout this was
+# installed from (the updater runs git pull there), and install the units that
+# run an update when the tab asks for one.
+src="$(cd "$HERE/.." && pwd)"
+if [ -d "$src/.git" ]; then
+    echo "$src" > "$PREFIX/source"
+    echo "One-click updates will pull $src"
+else
+    rm -f "$PREFIX/source"
+    echo "$src isn't a git checkout: updates from the tab are off; update by hand"
+fi
+install -m 644 "$HERE/systemd/heimdallr-update.service" "$UPD.service"
+install -m 644 "$HERE/systemd/heimdallr-update.path" "$UPD.path"
+
 systemctl daemon-reload
 systemctl enable heimdallr-bridge >/dev/null
+systemctl enable --now heimdallr-update.path >/dev/null
 systemctl restart heimdallr-bridge
 sleep 2
 systemctl --no-pager --lines=5 status heimdallr-bridge || true

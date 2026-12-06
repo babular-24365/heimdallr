@@ -42,6 +42,7 @@ What it does:
     - Frame lines carry neighbours' addresses and network names, so they never go to the frames log, the findings or `aps.json`. Files Ragnar never collected are removed after 10 minutes.
     - `status.json` keeps a summary of the last capture (`last_capture`).
 13. **Checks for updates** (0.15.0, `updates.py`). Once a minute after it starts, then every 6 hours, it fetches `release.json` from this repository (one small file over HTTPS, at an address fixed in the code) and saves what it found to `/var/lib/heimdallr/updates.json`: the latest bridge, patch and firmware versions next to the installed ones, and whether this Ragnar is new enough for the latest patch. It only checks; nothing is downloaded or installed. `check_updates: false` turns the timed checks off; the tab's **Check for Updates** button still asks for one (`update_check_request`). A failed check keeps the last good answer and is tried again 15 minutes later.
+14. **Updates itself and the Ragnar patch** (0.16.0, `selfupdate.py`), when the tab's **Update** button asks or with `sudo python3 -m heimdallr_bridge --update`. It runs the README's update steps with every check first: the latest versions from `release.json`; the checkout install.sh was run from (saved in `/opt/heimdallr/source`) must be on `main` with no local changes; the applied patch must come off cleanly with `~/heimdallr-nodes.patch`. Then `git pull --ff-only` (the new code must be the versions `release.json` names, and the new patch must fit Ragnar's own files, checked against its git index), install.sh (a copy of the old bridge is kept in `/var/lib/heimdallr/rollback`), and the patch swap, with a compile check of the patched Python and a check that Ragnar stays up after its restart. A "no" before anything changes leaves everything as it was; a failure after puts the old bridge or the old patch back (a failed patch step keeps the new bridge, which works with the old patch). git runs as the owner of the checkout and of Ragnar's folder. The tab writes `/var/lib/heimdallr/update-request.json`; `heimdallr-update.path` starts `heimdallr-update.service`, which runs the update as root outside the bridge's sandbox and writes its progress to `/var/lib/heimdallr/update-status.json`.
 
 It starts and stops with Ragnar (`ragnar.service`). It works with no config file at all.
 
@@ -59,6 +60,7 @@ The installer:
 - runs the self-test
 - lets the locked-down service create SQLite's small `-shm` file under `<ragnar_dir>/data/networks`, which reading a WAL database can need (a drop-in in `/etc/systemd/system/heimdallr-bridge.service.d/`; the databases themselves are only read). If you change `ragnar_dir`, run the installer again.
 - installs and starts `heimdallr-bridge.service`, tied to `ragnar.service` (or started at boot if there's no `ragnar.service`)
+- for one-click updates (0.16.0): saves the checkout it was run from in `/opt/heimdallr/source` (only when it's a git checkout) and installs `heimdallr-update.path` and `heimdallr-update.service`, which run an update only when the tab asks for one
 
 Then:
 
@@ -83,6 +85,7 @@ python3 -m heimdallr_bridge --report                       # setup report: versi
 sudo python3 -m heimdallr_bridge --report --with-log       # plus the bridge log, addresses and names masked
 sudo python3 -m heimdallr_bridge --why --ch 11 --since 10:00 --until 10:45   # why deauths there were HIGH
 sudo python3 -m heimdallr_bridge --check-updates           # is a newer bridge, patch or firmware out?
+sudo python3 -m heimdallr_bridge --update                  # install the latest bridge and patch (checks first, rolls back)
 ```
 
 `--report` prints a setup report for testers and bug reports: versions (bridge, firmware, Ragnar, OS), USB serial devices (vendor/product IDs and names, never serial numbers), settings, and counts of APs, devices, timeline events and findings. It contains no MAC address, network name, IP address or device name, so it's safe to share as it is. `--with-log` adds the last 50 lines of the bridge's journal with MACs, IPs and every network and device name Heimdallr or Ragnar knows replaced by `MAC-n`, `IP-n`, `NAME-n`; that part is best-effort, so read it before sharing.

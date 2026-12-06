@@ -937,6 +937,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--check-updates", action="store_true",
                     help="check whether a newer bridge, Ragnar patch or sensor firmware is out, say what to "
                          "run, and exit (installs nothing)")
+    ap.add_argument("--update", action="store_true",
+                    help="update the bridge and the Ragnar patch to the latest release, with checks first and "
+                         "a rollback if a step fails (needs sudo; firmware is flashed from a computer)")
+    ap.add_argument("--from-request", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("-v", "--verbose", action="store_true")
     args = ap.parse_args(argv)
 
@@ -956,6 +960,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     if args.why:
         from . import why
         return why.main(cfg, ch=args.ch, since=args.since, until=args.until, date=args.date)
+    if args.update:
+        from . import selfupdate
+        return selfupdate.main(cfg, from_request=args.from_request)
     if args.check_updates:
         from . import updates
         return updates.main(cfg)

@@ -343,6 +343,73 @@ class PatchTest(unittest.TestCase):
         self.assertNotIn("innerHTML = u.", js, "nothing from the check goes into the page unescaped")
         app = (Path(RAGNAR_DIR) / "webapp_modern.py").read_text(encoding="utf-8")
         self.assertIn("@app.route('/api/heimdallr/updates', methods=['GET'])", app)
+        self.assertIn("@app.route('/api/heimdallr/update', methods=['POST'])", app)
+        self.assertIn('id="heimdallr-upd-go"', html)
+        self.assertIn("function heimdallrRunUpdate", js)
+
+    # -- one-click updates -------------------------------------------------------------
+
+    def one_click(self, bridge="0.16.0"):
+        p = lambda n: os.path.join(self.tmp.name, n)
+        v.UPDATE_REQUEST_PATH, v.UPDATE_STATUS_PATH = p("update-request.json"), p("update-status.json")
+        v.UPDATE_UNIT_PATH, v.UPDATE_SOURCE_PATH = p("heimdallr-update.path"), p("source")
+        Path(v.UPDATE_UNIT_PATH).write_text("[Path]\n")
+        Path(v.UPDATE_SOURCE_PATH).write_text("/home/x/heimdallr\n")
+        status = json.loads(Path(v.STATUS_PATH).read_text(encoding="utf-8"))
+        status["bridge_version"] = bridge
+        self.write(v.STATUS_PATH, status)
+
+    def test_update_button_needs_bridge_0_16_and_its_units(self):
+        self.one_click(bridge="0.15.0")
+        u = v.updates(self.now)
+        self.assertFalse(u["can_update"])
+        self.assertIn("bridge 0.16.0", u["update_why_not"])
+        with self.assertRaises(ValueError):
+            v.request_update(self.now)
+        self.assertFalse(os.path.exists(v.UPDATE_REQUEST_PATH))
+        self.one_click()
+        os.remove(v.UPDATE_SOURCE_PATH)
+        self.assertIn("git checkout", v.updates(self.now)["update_why_not"])
+        self.one_click()
+        self.assertTrue(v.updates(self.now)["can_update"])
+
+    def test_update_request_and_progress(self):
+        self.one_click()
+        at = v.request_update(self.now)
+        self.assertEqual(json.loads(Path(v.UPDATE_REQUEST_PATH).read_text(encoding="utf-8")), {"at": at},
+                         "only the time: the updater decides what to install")
+        with self.assertRaises(ValueError, msg="one at a time"):
+            v.request_update(self.now)
+        os.remove(v.UPDATE_REQUEST_PATH)
+        self.write(v.UPDATE_STATUS_PATH, {
+            "state": "running", "started": self.now - 30, "request_at": at, "finished": None, "message": "",
+            "steps": {"check": {"state": "ok", "msg": "bridge 0.16.0 → 0.17.0"},
+                      "download": {"state": "running", "msg": "<b>git pull</b>"},
+                      "bridge": {"state": "evil"}, "patch": "nope"}})
+        run = v.updates(self.now)["run"]
+        self.assertEqual(run["state"], "running")
+        self.assertEqual([s["state"] for s in run["steps"]], ["ok", "running", "waiting", "waiting"])
+        self.assertEqual(run["steps"][1]["msg"], "<b>git pull</b>", "kept as text; the page escapes it")
+        with self.assertRaises(ValueError):
+            v.request_update(self.now)
+
+    def test_a_dead_update_doesnt_stay_running(self):
+        self.one_click()
+        self.write(v.UPDATE_STATUS_PATH, {"state": "running", "started": self.now - 3600, "steps": {}})
+        run = v.updates(self.now)["run"]
+        self.assertEqual(run["state"], "failed")
+        self.assertIn("journalctl -u heimdallr-update", run["message"])
+        v.request_update(self.now)                  # and a new one can start
+        self.write(v.UPDATE_STATUS_PATH, {"state": "pwned", "steps": {}})
+        self.assertIsNone(v.updates(self.now)["run"])
+
+    def test_update_progress_is_never_rendered_raw(self):
+        js = (Path(RAGNAR_DIR) / "web" / "scripts" / "heimdallr.js").read_text(encoding="utf-8")
+        body = js.split("function _heimdallrRenderRun", 1)[1].split("\nfunction ", 1)[0]
+        self.assertIn("escapeHtml(st.msg)", body)
+        self.assertIn("escapeHtml(run.message)", body)
+        self.assertNotIn("${st.msg}", body)
+        self.assertNotIn("${run.message}", body)
 
     def test_slow_sweep_switch_and_status(self):
         self.assertTrue(v.update_settings({})["focus_sweep"], "on unless turned off")

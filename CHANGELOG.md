@@ -9,6 +9,38 @@ Bridge versions before 0.5.0 are reconstructed from the history: the bridge
 itself reported `0.1.0` until 0.5.0, so a report saying `0.1.0` means "older
 than 0.5.0". Ragnar patches before 0.5.0 show as "applied (before 0.5.0)".
 
+## Bridge 0.16.0, Ragnar patch 0.17.0 (2026-12-06)
+
+- **One-click updates for the bridge and the patch.** When the Heimdallr
+  software card has an update, an **Update** button installs it. It runs the
+  README's steps from your Heimdallr checkout, with every check made before
+  anything changes:
+  1. **Check:** the latest versions, a checkout of main with no local
+     changes, and the applied patch coming off cleanly with
+     `~/heimdallr-nodes.patch`.
+  2. **Download:** `git pull --ff-only`. The new code must be the versions
+     release.json names, and the new patch must fit this Ragnar.
+  3. **Bridge:** install.sh, keeping a copy of the old bridge.
+  4. **Patch:** swap it, check the Python compiles, restart Ragnar and make
+     sure it stays up.
+  A "no" at the check or download changes nothing. A failure later puts the
+  old version back: the old bridge if install.sh fails, the old patch (with
+  Ragnar restarted) if the new one doesn't go on, doesn't compile or Ragnar
+  doesn't stay up. The card shows each step as it runs, and the page reloads
+  when the patch changed. Firmware is still flashed from a computer.
+- The button only asks: Ragnar writes a request file, and a new
+  `heimdallr-update.path` unit starts `heimdallr-update.service`, which runs
+  the update as root outside the bridge's sandbox. git runs as the owner of
+  the checkout and of Ragnar's folder, so their files stay theirs. What to
+  install always comes from release.json, never from the page.
+- `sudo python3 -m heimdallr_bridge --update` does the same from the command
+  line. install.sh now remembers the checkout it was run from
+  (`/opt/heimdallr/source`) and installs the two units.
+- **The first time, update by hand** to bridge 0.16.0 and patch 0.17.0
+  (`git pull`, `install.sh`, swap the patch). Updates after that can use the
+  button. If the bridge wasn't installed from a git checkout, the card says
+  so and keeps showing the commands.
+
 ## Bridge 0.15.0, Ragnar patch 0.16.0 (2026-12-06)
 
 - **Update check (check only).** Settings has an **Updates** section with two

@@ -1,0 +1,11 @@
+[Unit]
+# Starts heimdallr-update.service when Ragnar's Heimdallr Settings tab asks for
+# an update (its Update button writes the request file). Installed by install.sh.
+Description=Heimdallr update requests from Ragnar
+
+[Path]
+PathExists=/var/lib/heimdallr/update-request.json
+Unit=heimdallr-update.service
+
+[Install]
+WantedBy=multi-user.target
