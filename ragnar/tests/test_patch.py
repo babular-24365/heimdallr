@@ -473,6 +473,71 @@ class PatchTest(unittest.TestCase):
         app = (Path(RAGNAR_DIR) / "webapp_modern.py").read_text(encoding="utf-8")
         self.assertIn("heimdallr_view.request_update(what=what)", app)
 
+    # -- Ragnar from the tab (bridge 0.18.0) -----------------------------------------
+
+    def test_ragnar_button_needs_bridge_0_18(self):
+        self.one_click(bridge="0.17.0")
+        u = v.updates(self.now)
+        self.assertFalse(u["can_update_ragnar"])
+        self.assertIn("bridge 0.18.0", u["update_ragnar_why_not"])
+        with self.assertRaises(ValueError):
+            v.request_update(self.now, what="ragnar")
+        self.one_click(bridge="0.18.0")
+        at = v.request_update(self.now, what="ragnar")
+        self.assertEqual(json.loads(Path(v.UPDATE_REQUEST_PATH).read_text(encoding="utf-8")),
+                         {"at": at, "what": "ragnar"})
+
+    def test_ragnar_card_states(self):
+        new, old = "c" * 40, "d" * 40
+        rg = {"commit": "ddddddd", "has_min": True, "branch": "main", "latest": new, "state": "update", "error": None}
+        p = v._ragnar_part(rg, head=old)
+        self.assertEqual((p["installed"], p["latest"], p["state"], p["branch"]), ("ddddddd", "ccccccc", "update", "main"))
+        self.assertEqual(v._ragnar_part(rg, head=new)["state"], "current", "updated since the check: shown at once")
+        self.assertEqual(v._ragnar_part(rg, head="e" * 40)["state"], "unknown", "changed some other way: check again")
+        self.assertEqual(v._ragnar_part({"commit": "ddddddd", "has_min": True})["state"], "unknown",
+                         "a bridge older than 0.18.0 doesn't say")
+        evil = dict(rg, latest="<script>", branch="x" * 500, error="<b>" * 300)
+        p = v._ragnar_part(evil, head=old)
+        self.assertIsNone(p["latest"])
+        self.assertLessEqual(len(p["branch"]), 60)
+        self.assertLessEqual(len(p["error"]), 200)
+        self.check(ragnar={"commit": "ddddddd", "has_min": True, "latest": new, "state": "update", "branch": "main"},
+                   ragnar_ready={"ok": False, "problems": ["Ragnar's folder has changes"]})
+        u = v.updates(self.now)
+        self.assertIn("ragnar", u["parts"])
+        self.assertEqual(u["ragnar_ready"], {"ok": False, "problems": ["Ragnar's folder has changes"]})
+
+    def test_ragnar_head_from_git_files(self):
+        with tempfile.TemporaryDirectory() as d:
+            gd = Path(d, ".git")
+            (gd / "refs" / "heads").mkdir(parents=True)
+            (gd / "HEAD").write_text("ref: refs/heads/main\n")
+            (gd / "refs" / "heads" / "main").write_text("a" * 40 + "\n")
+            self.assertEqual(v._ragnar_head(d), "a" * 40)
+            (gd / "refs" / "heads" / "main").unlink()
+            (gd / "packed-refs").write_text("# pack-refs\n%s refs/heads/main\n" % ("b" * 40))
+            self.assertEqual(v._ragnar_head(d), "b" * 40)
+            (gd / "HEAD").write_text("ref: refs/../../etc/passwd\n")
+            self.assertIsNone(v._ragnar_head(d))
+            (gd / "HEAD").write_text("c" * 40 + "\n")
+            self.assertEqual(v._ragnar_head(d), "c" * 40, "a detached HEAD")
+            self.assertIsNone(v._ragnar_head(os.path.join(d, "nowhere")))
+
+    def test_ragnar_card_and_warning_on_ragnars_own_button(self):
+        html = (Path(RAGNAR_DIR) / "web" / "index_modern.html").read_text(encoding="utf-8")
+        for i in ("heimdallr-upd-rg-badge", "heimdallr-upd-rg-rows", "heimdallr-upd-rg-go", "heimdallr-upd-rg-run",
+                  "heimdallr-upd-rg-ready", "heimdallr-upd-rg-why", "heimdallr-upd-rg-how"):
+            self.assertIn('id="%s"' % i, html)
+        self.assertIn("md:grid-cols-2 xl:grid-cols-3", html, "three cards in a row on a wide screen")
+        warn = html.split('<span id="update-btn-text">Update System</span>', 1)[1][:600]
+        self.assertIn("Heimdallr is installed: update Ragnar from Heimdallr Nodes", warn)
+        js = (Path(RAGNAR_DIR) / "web" / "scripts" / "heimdallr.js").read_text(encoding="utf-8")
+        self.assertIn("function heimdallrRunRagnarUpdate", js)
+        body = js.split("function _heimdallrRenderRagnarCard", 1)[1].split("\nfunction ", 1)[0]
+        self.assertIn("!blocked", body, "no Update button while something is in the way")
+        self.assertIn("escapeHtml(note)", body)
+        self.assertNotIn("${r.error}`", body.replace("${r.error}.`", ""), "the error goes through escapeHtml(note)")
+
     def test_update_progress_is_never_rendered_raw(self):
         js = (Path(RAGNAR_DIR) / "web" / "scripts" / "heimdallr.js").read_text(encoding="utf-8")
         body = js.split("function _heimdallrRenderRun", 1)[1].split("\nfunction ", 1)[0]

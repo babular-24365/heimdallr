@@ -9,6 +9,39 @@ Bridge versions before 0.5.0 are reconstructed from the history: the bridge
 itself reported `0.1.0` until 0.5.0, so a report saying `0.1.0` means "older
 than 0.5.0". Ragnar patches before 0.5.0 show as "applied (before 0.5.0)".
 
+## Bridge 0.18.0, Ragnar patch 0.19.0 (2026-12-07)
+
+- **Update Ragnar from the tab, keeping Heimdallr.** Settings → Updates gets
+  a third card, *Ragnar*, next to the other two (three in a row on a wide
+  screen). It shows the Ragnar commit running against the newest on its
+  branch, and its **Update** button runs the README's "When updating the
+  Ragnar service" steps:
+  1. **Check:** `git fetch` in Ragnar's folder; the patch is applied, comes
+     off cleanly with `~/heimdallr-nodes.patch`, and is the only change in
+     the folder.
+  2. **Download:** the patch to put back (the applied one, or a newer
+     Heimdallr release's) must fit the new Ragnar, checked in a scratch
+     index. If it doesn't, nothing changes and the card says to wait for a
+     Heimdallr patch that fits. Today that case removes the Heimdallr tab.
+  3. **Bridge:** installed in the same run when Heimdallr has an update.
+  4. **Ragnar:** patch off, fast-forward, patch on (its Python must
+     compile), Ragnar's own `scripts/post_update.sh --no-restart` (with
+     `--deps` when requirements.txt changed), restart, and Ragnar must stay
+     up; if not, the old commit and patch go back. Python packages that
+     post_update.sh upgraded stay upgraded.
+- **Why:** Ragnar's own Update button sets local changes aside and puts them
+  back. When Ragnar changed the lines the patch edits, the patch stays set
+  aside and the Heimdallr tab disappears, with every Update button on it.
+  Ragnar's own Updates card now says to use the Ragnar card instead (a note
+  only; its button works as before).
+- Each update check also asks Ragnar's GitHub repository for the newest
+  commit on its branch (`git ls-remote`, read-only), and saves whether Update
+  Ragnar could run (`ragnar_ready`) for the card. `--check-updates` prints
+  both. By hand: `sudo python3 -m heimdallr_bridge --update-ragnar`.
+- The update service's time limit is now 40 minutes, for Ragnar's
+  dependency installs on a Pi.
+- The first real run needs a new Ragnar commit upstream.
+
 ## Firmware 0.7.1 (2026-12-06)
 
 - **Fewer handshake messages lost on busy mornings.** The sensor dropped

@@ -6,16 +6,19 @@
 # sandbox: it pulls your Heimdallr checkout (as its owner), reinstalls
 # /opt/heimdallr/bridge, swaps the patch in Ragnar's folder (as its owner) and
 # restarts both services; for firmware it stops the bridge, flashes the sensor
-# through esptool (/opt/heimdallr/esptool) and starts the bridge again.
+# through esptool (/opt/heimdallr/esptool) and starts the bridge again; for
+# Ragnar it takes the patch off, fast-forwards Ragnar's folder (as its owner),
+# puts the patch back, runs Ragnar's scripts/post_update.sh and restarts Ragnar.
 #   Progress: /var/lib/heimdallr/update-status.json
 #   By hand:  cd /opt/heimdallr/bridge && sudo python3 -m heimdallr_bridge --update
 #             cd /opt/heimdallr/bridge && sudo python3 -m heimdallr_bridge --update-firmware
-Description=Heimdallr update (bridge and Ragnar patch, or sensor firmware)
+#             cd /opt/heimdallr/bridge && sudo python3 -m heimdallr_bridge --update-ragnar
+Description=Heimdallr update (bridge and Ragnar patch, sensor firmware, or Ragnar)
 
 [Service]
 Type=oneshot
 WorkingDirectory=/opt/heimdallr/bridge
 ExecStart=/usr/bin/python3 -m heimdallr_bridge --config /etc/ragnar/heimdallr.json --update --from-request
-TimeoutStartSec=15min
+TimeoutStartSec=40min
 Environment=PYTHONUNBUFFERED=1
 PrivateTmp=yes

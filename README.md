@@ -14,8 +14,8 @@ You need a Seeed XIAO ESP32-C5, a USB-C **data** cable and a Raspberry Pi runnin
 
 | | |
 |---|---|
-| Current versions | Firmware 0.7.1 · bridge 0.17.0 · Ragnar patch 0.18.0 |
-| Needs Ragnar | `456dd8d` (PierreGode/Ragnar#1137, 2026-12-04) or newer for patches 0.15.3 to 0.18.0; patch 0.15.2 fits `964cb09` to `d3c3b1f`. On an older Ragnar, update Ragnar first (see [When updating the Ragnar service](#when-updating-the-ragnar-service)). A patch already applied keeps working until then |
+| Current versions | Firmware 0.7.1 · bridge 0.18.0 · Ragnar patch 0.19.0 |
+| Needs Ragnar | `456dd8d` (PierreGode/Ragnar#1137, 2026-12-04) or newer for patches 0.15.3 to 0.19.0; patch 0.15.2 fits `964cb09` to `d3c3b1f`. On an older Ragnar, update Ragnar first (see [When updating the Ragnar service](#when-updating-the-ragnar-service)). A patch already applied keeps working until then |
 | Tested on hardware | Firmware 0.7.1, bridge 0.17.0 and patch 0.18.0 on a Raspberry Pi 4 (4 GB, Ragnar `299fd4c`, PierreGode/Ragnar#1143) with a XIAO ESP32-C5, all installed with the Update buttons: the software from 0.16.1 / 0.17.1 and the firmware from 0.7.0, flashed from the Pi (2026-12-07). First tested on a clean install with patch 0.15.3 and Ragnar `456dd8d` (2026-12-04) |
 | Firmware builds | [![Firmware](https://github.com/babular-24365/heimdallr/actions/workflows/firmware.yml/badge.svg)](https://github.com/babular-24365/heimdallr/actions/workflows/firmware.yml) Built from source by GitHub Actions with ESP-IDF in Espressif's Docker image, as a reproducible build; each [release](https://github.com/babular-24365/heimdallr/releases) lists the images' SHA-256, and the web flasher installs the latest one. See [Verify a release](flasher/README.md#verify-a-release). |
 | Checked daily | [![Ragnar compatibility](https://github.com/babular-24365/heimdallr/actions/workflows/ragnar-compat.yml/badge.svg)](https://github.com/babular-24365/heimdallr/actions/workflows/ragnar-compat.yml) Every day CI applies the patch to Ragnar's newest `main` and runs the tests; the run names the Ragnar commit it checked. Green: the patch fits the newest Ragnar. Red: hold off updating Ragnar until the patch is updated. |
@@ -78,7 +78,9 @@ With bridge 0.17.0 and patch 0.18.0 or newer, the firmware card's **Update** but
 
 #### When updating the Ragnar service
 
-Ragnar's updater expects its own files unmodified, so take the patch off first, then put it back:
+With bridge 0.18.0 and patch 0.19.0 or newer, use **Update** on the Ragnar card in Heimdallr Nodes → Settings → Updates (or `sudo python3 -m heimdallr_bridge --update-ragnar` in `/opt/heimdallr/bridge`). It checks that the patch fits the new Ragnar before changing anything, then does the steps below for you, runs Ragnar's own post-update script and restarts Ragnar, and puts the old version back if Ragnar doesn't stay up. Ragnar's own Update button can drop the patch, and with it the Heimdallr tab, when Ragnar changed the lines the patch edits.
+
+By hand: Ragnar's updater expects its own files unmodified, so take the patch off first, then put it back:
 
 ```bash
 cd /home/ragnar/Ragnar

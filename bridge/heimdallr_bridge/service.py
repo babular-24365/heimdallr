@@ -943,6 +943,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--update-firmware", action="store_true",
                     help="flash the sensor with the latest firmware release through esptool, keeping its "
                          "settings, with a copy of the old firmware to put back if it doesn't come up (needs sudo)")
+    ap.add_argument("--update-ragnar", action="store_true",
+                    help="update Ragnar to the newest commit on its branch, keeping the Heimdallr patch: checks "
+                         "the patch fits first, takes it off, updates, puts it back, restarts Ragnar, and rolls "
+                         "back if Ragnar doesn't stay up (needs sudo)")
     ap.add_argument("--from-request", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("-v", "--verbose", action="store_true")
     args = ap.parse_args(argv)
@@ -963,9 +967,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     if args.why:
         from . import why
         return why.main(cfg, ch=args.ch, since=args.since, until=args.until, date=args.date)
-    if args.update or args.update_firmware:
+    if args.update or args.update_firmware or args.update_ragnar:
         from . import selfupdate
-        return selfupdate.main(cfg, from_request=args.from_request, firmware=args.update_firmware)
+        return selfupdate.main(cfg, from_request=args.from_request, firmware=args.update_firmware,
+                               ragnar=args.update_ragnar)
     if args.check_updates:
         from . import updates
         return updates.main(cfg)

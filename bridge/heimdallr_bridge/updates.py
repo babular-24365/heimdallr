@@ -6,7 +6,9 @@ This only checks. Nothing is downloaded or installed apart from one small file,
 ``release.json`` from the Heimdallr repository, which lists the latest versions,
 the oldest Ragnar commit the latest patch fits and the checksum of the latest
 firmware's app image. The address is fixed here; nothing a user or a web page
-sends can change it.
+sends can change it. Since 0.18.0 each check also asks Ragnar's own GitHub
+repository (the https ``origin`` of Ragnar's clone) for the newest commit on
+its branch, with ``git ls-remote``: one read-only request that changes nothing.
 
 The service checks once a minute after it starts and then every 6 hours, unless
 ``check_updates`` is false in the config. The Ragnar tab's "Check for updates"
@@ -141,6 +143,54 @@ def ragnar_state(ragnar_dir: str, ragnar_min: str, rc: Runner = _git_rc,
     return {"commit": head, "has_min": None if code is None else code == 0}
 
 
+def _ls_remote(url: str, branch: str) -> Optional[str]:
+    try:
+        p = subprocess.run(["git", "ls-remote", url, "refs/heads/" + branch], capture_output=True, text=True,
+                           timeout=TIMEOUT_S, env=dict(os.environ, GIT_TERMINAL_PROMPT="0"))
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return p.stdout if p.returncode == 0 else None
+
+
+def ragnar_upstream(ragnar_dir: str, rc: Runner = _git_rc,
+                    out: Callable[[Sequence[str]], Optional[str]] = _git_out,
+                    ls_remote: Callable[[str, str], Optional[str]] = _ls_remote) -> Dict[str, object]:
+    """The newest commit on Ragnar's branch upstream, and whether this Ragnar has it.
+    state: current / update / ahead / unknown. Read-only: one ``git ls-remote``."""
+    res: Dict[str, object] = {"branch": None, "latest": None, "state": "unknown", "error": None}
+    if not ragnar_dir:
+        return res
+    branch = (out(_git(ragnar_dir) + ["rev-parse", "--abbrev-ref", "HEAD"]) or "").strip()
+    url = (out(_git(ragnar_dir) + ["config", "--get", "remote.origin.url"]) or "").strip()
+    head = (out(_git(ragnar_dir) + ["rev-parse", "HEAD"]) or "").strip()
+    if not branch or branch == "HEAD" or not head:
+        res["error"] = "Ragnar's folder isn't on a branch"
+        return res
+    res["branch"] = branch
+    if not url.startswith("https://"):
+        res["error"] = "Ragnar's origin isn't an https address, so it isn't checked"
+        return res
+    text = ls_remote(url, branch)
+    sha = (text or "").split()[0] if (text or "").strip() else ""
+    if not _SHA_RE.match(sha):
+        res["error"] = "couldn't ask Ragnar's repository for its newest commit"
+        return res
+    res["latest"] = sha
+    if sha == head:
+        res["state"] = "current"
+    elif rc(_git(ragnar_dir) + ["merge-base", "--is-ancestor", sha, "HEAD"]) == 0:
+        res["state"] = "ahead"
+    else:
+        res["state"] = "update"                 # a commit this clone doesn't have, or one after HEAD
+    return res
+
+
+def patch_paths(patch_text: str) -> List[str]:
+    """The files a patch changes or adds."""
+    found = re.findall(r"^(?:\+\+\+ b|--- a)/(\S+)$", patch_text, re.MULTILINE)
+    return sorted(set(found))
+
+
 def patch_version(ragnar_dir: str) -> Optional[str]:
     """The applied patch's version; '' if it's applied but too old to say; None if not applied."""
     if not ragnar_dir:
@@ -231,6 +281,74 @@ def readiness(ragnar_dir: str, source_file: str = SOURCE_FILE, run: Callable[[Se
     return out
 
 
+def ragnar_readiness(ragnar_dir: str, source_file: str = SOURCE_FILE,
+                     run: Callable[[Sequence[str]], Tuple[int, str]] = _run_both, home: Optional[str] = None,
+                     owner: Callable[[str], Optional[Tuple[str, str]]] = owner_of) -> Dict[str, object]:
+    """Could the Update Ragnar button run now? Read-only, like readiness():
+    Ragnar's folder is a git checkout on a branch, the patch is applied and
+    comes off cleanly with ~/heimdallr-nodes.patch, and nothing else in the
+    folder is changed. Returns {"ok", "problems", "patch_file"}."""
+    problems: List[str] = []
+    out: Dict[str, object] = {"ok": False, "problems": problems, "patch_file": None}
+
+    def git(*args: str) -> Tuple[int, str]:
+        return run(["git", "-c", "safe.directory=" + ragnar_dir, "--no-optional-locks", "-C", ragnar_dir]
+                   + list(args))
+
+    if not ragnar_dir or not os.path.isdir(os.path.join(ragnar_dir, ".git")):
+        problems.append("Ragnar's folder (%s) isn't a git checkout, so it can't be updated from here"
+                        % (ragnar_dir or "ragnar_dir"))
+        return out
+    code, branch = git("rev-parse", "--abbrev-ref", "HEAD")
+    if code or branch.strip() in ("", "HEAD"):
+        problems.append("Ragnar's folder isn't on a branch: update it from Ragnar's own Config tab or by hand")
+        return out
+    if not home:
+        try:
+            src = Path(source_file).read_text(encoding="utf-8").strip()
+        except OSError:
+            src = ""
+        who = owner(src) if src else None
+        who = who or owner(ragnar_dir)
+        home = who[1] if who else os.path.expanduser("~")
+    patch_file = os.path.join(home, PATCH_NAME)
+    out["patch_file"] = patch_file
+    if patch_version(ragnar_dir) is None:
+        problems.append("The Ragnar patch isn't applied: put it back by hand first (README, \"When updating "
+                        "the Ragnar service\")")
+        return out
+    try:
+        patch_text = Path(patch_file).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        problems.append("%s is missing, and it's needed to take the patch off and put it back: copy the "
+                        "version you applied there" % patch_file)
+        return out
+    code, msg = git("apply", "-R", "--check", patch_file)
+    if code:
+        last = [l for l in msg.splitlines() if l.strip()][-1:] or ["?"]
+        problems.append("The applied patch doesn't come off cleanly with %s (it's probably a different "
+                        "version): update by hand. git said: %s" % (patch_file, last[0][:200]))
+    ours = set(patch_paths(patch_text))
+    code, status = git("status", "--porcelain", "--untracked-files=all")
+    if code:
+        problems.append("git can't read Ragnar's folder: %s" % (status.splitlines()[-1:] or ["?"])[0][:200])
+    else:
+        other = []
+        for line in status.splitlines():
+            # "XY path"; the runner strips the output, so the first line may have lost its leading space
+            m = re.match(r"^\s*\S{1,2}\s+(.+)$", line)
+            path = m.group(1).split(" -> ")[-1].strip().strip('"') if m else ""
+            if path and path not in ours:
+                other.append(path)
+        if other:
+            problems.append("Ragnar's folder has changes that aren't the Heimdallr patch (%d file%s: %s): "
+                            "commit or undo them first, so updating Ragnar can't lose them"
+                            % (len(other), "" if len(other) == 1 else "s", ", ".join(other[:3])
+                               + (", ..." if len(other) > 3 else "")))
+    out["ok"] = not problems
+    return out
+
+
 def esptool_path(esptool_dir: str = ESPTOOL_DIR) -> Optional[str]:
     """The esptool install.sh put in its own venv, if it's there."""
     exe = os.path.join(esptool_dir, "bin", "esptool")
@@ -272,7 +390,9 @@ def _read_json(path: Optional[str]) -> object:
 def check(cfg: dict, fw_version: Optional[str], now: Optional[float] = None, fetcher: Fetcher = fetch,
           rc: Runner = _git_rc, out=_git_out, previous: object = None,
           ready: Optional[Callable[[str], dict]] = None, sensor: Optional[dict] = None,
-          fw_ready: Optional[Callable[..., dict]] = None) -> dict:
+          fw_ready: Optional[Callable[..., dict]] = None,
+          upstream: Optional[Callable[[str], dict]] = None,
+          ragnar_ready: Optional[Callable[[str], dict]] = None) -> dict:
     """One check. Never raises: a failure is reported in the result, and the
     last good answer from ``previous`` is kept with the time it was got."""
     now = time.time() if now is None else now
@@ -300,6 +420,26 @@ def check(cfg: dict, fw_version: Optional[str], now: Optional[float] = None, fet
         result["latest_checked"] = previous.get("latest_checked")
     if isinstance(result["latest"], dict):
         result["ragnar"] = ragnar_state(ragnar_dir, result["latest"].get("ragnar_min") or "", rc, out)
+    # Bridge 0.18.0+: is a newer Ragnar out (read-only ls-remote), and could Update Ragnar run?
+    unit = os.path.exists(UPDATE_UNIT)
+    if upstream is None and unit:
+        upstream = lambda d: ragnar_upstream(d, rc, out)
+    if upstream is not None:
+        try:
+            up = upstream(ragnar_dir)
+            result["ragnar"].update({"branch": up.get("branch"), "latest": up.get("latest"),
+                                     "state": up.get("state"), "error": up.get("error")})
+        except Exception as exc:
+            result["ragnar"].update({"state": "unknown", "error": "couldn't check: %s" % exc})
+    if ragnar_ready is None and unit:
+        ragnar_ready = ragnar_readiness
+    if ragnar_ready is not None:
+        try:
+            r = ragnar_ready(ragnar_dir)
+            result["ragnar_ready"] = {"ok": bool(r.get("ok")),
+                                      "problems": [str(p) for p in r.get("problems") or []][:5]}
+        except Exception as exc:
+            result["ragnar_ready"] = {"ok": False, "problems": ["couldn't check: %s" % exc]}
     # One-click updates: only where install.sh set them up (bridge 0.16.0+).
     if ready is None and os.path.exists(UPDATE_UNIT):
         ready = readiness
@@ -385,7 +525,11 @@ def describe(result: dict, ragnar_dir: str, now: Optional[float] = None) -> List
     for part, label in (("bridge", "Bridge"), ("patch", "Ragnar patch"), ("firmware", "Sensor firmware")):
         add("  %-16s %-20s latest %-8s %s" % (label + ":", shown[part] or "not known", latest[part], word[st[part]]))
     rg = result.get("ragnar") or {}
-    add("  %-16s %s" % ("Ragnar:", rg.get("commit") or "not found at the configured ragnar_dir"))
+    rg_word = {"current": "up to date", "update": "UPDATE AVAILABLE", "ahead": "newer than its branch"}.get(
+        rg.get("state") or "", "")
+    add("  %-16s %-20s %s" % ("Ragnar:", rg.get("commit") or "not found at the configured ragnar_dir",
+                               ("latest %-8s %s" % (str(rg.get("latest") or "")[:7], rg_word)) if rg_word else
+                               (rg.get("error") or "")))
 
     software = st["bridge"] == "update" or st["patch"] in ("update", "missing")
     if st["patch"] == "needs_ragnar":
@@ -429,6 +573,20 @@ def describe(result: dict, ragnar_dir: str, now: Optional[float] = None) -> List
         else:
             add("One-click updates: not possible right now:")
             for p in ready.get("problems") or []:
+                add("  - %s" % p)
+    rr = result.get("ragnar_ready")
+    if rg.get("state") == "update":
+        add("")
+        add("Ragnar: a newer commit is out. Press Update Ragnar on the tab's Ragnar card, or run")
+        add("  cd /opt/heimdallr/bridge && sudo python3 -m heimdallr_bridge --update-ragnar")
+        add("It takes the patch off, updates Ragnar, puts the patch back and restarts Ragnar, and")
+        add("first checks that the patch fits the new Ragnar. Ragnar's own Update button can drop the patch.")
+    if isinstance(rr, dict):
+        if rr.get("ok"):
+            add("Ragnar updates from the tab: ready.")
+        else:
+            add("Ragnar updates from the tab: not possible right now:")
+            for p in rr.get("problems") or []:
                 add("  - %s" % p)
     if isinstance(fw_ready, dict):
         if fw_ready.get("ok"):
