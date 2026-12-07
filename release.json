@@ -2,7 +2,7 @@
   "schema": 1,
   "bridge": "0.17.0",
   "patch": "0.18.0",
-  "firmware": "0.7.0",
-  "firmware_sha256": "df2dec563c969f4e2a93626336d8c0b9e340641f2be3b68b7b7cd9699cf67004",
+  "firmware": "0.7.1",
+  "firmware_sha256": "f8db6b9f40adb30b024023c5b67bc882af683bd55d9d229a8095e679e8d62dab",
   "ragnar_min": "456dd8d5836ef675875b4d345c40971d53951cf8"
 }
