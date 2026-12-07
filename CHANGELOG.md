@@ -9,6 +9,17 @@ Bridge versions before 0.5.0 are reconstructed from the history: the bridge
 itself reported `0.1.0` until 0.5.0, so a report saying `0.1.0` means "older
 than 0.5.0". Ragnar patches before 0.5.0 show as "applied (before 0.5.0)".
 
+## Firmware 0.7.1 (2026-12-06)
+
+- **Fewer handshake messages lost on busy mornings.** The sensor dropped
+  about 3% of login (EAPOL) messages when many devices joined at once (57 of
+  1,922 over one day). It now queues 96 instead of 32 and sends up to 60 a
+  second instead of 20, still capped so a flood can't swamp the USB link.
+  The heartbeat's `eap_dropped` count, shown by `--report`, tells whether
+  it's enough.
+- The first firmware that can be installed with the firmware card's
+  **Update** button (bridge 0.17.0 and patch 0.18.0).
+
 ## Bridge 0.17.0, Ragnar patch 0.18.0 (2026-12-06)
 
 - **Firmware updates from the tab.** When the Sensor firmware card has an

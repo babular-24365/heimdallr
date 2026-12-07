@@ -12,8 +12,8 @@
 #include "freertos/semphr.h"
 #include "report.h"
 
-#define EAP_QUEUE    32
-#define EAP_RATE     20       /* eap lines a second */
+#define EAP_QUEUE    96       /* a busy morning's burst of joins: 17 bytes each, 1.6 KB */
+#define EAP_RATE     60       /* eap lines a second: room for a burst of joins, still bounded under a flood */
 #define EAP_MAX_LEN  400      /* EAPOL-Key frames are short; bulk data is skipped at this check */
 #define PNL_MAX      32       /* devices the bridge asked about */
 #define PROBE_QUEUE  16
