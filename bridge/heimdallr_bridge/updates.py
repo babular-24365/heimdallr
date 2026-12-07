@@ -127,7 +127,7 @@ def _git_out(cmd: Sequence[str]) -> Optional[str]:
 def _git(ragnar_dir: str) -> List[str]:
     # Run as root against a repository owned by the ragnar user: trust this one
     # folder for these read-only calls, as --report does.
-    return ["git", "-c", "safe.directory=" + ragnar_dir, "-C", ragnar_dir]
+    return ["git", "-c", "safe.directory=" + ragnar_dir, "-c", "core.fileMode=false", "-C", ragnar_dir]
 
 
 def ragnar_state(ragnar_dir: str, ragnar_min: str, rc: Runner = _git_rc,
@@ -248,7 +248,8 @@ def readiness(ragnar_dir: str, source_file: str = SOURCE_FILE, run: Callable[[Se
     def git(repo: str, *args: str) -> Tuple[int, str]:
         # Read-only, as whoever we are: trust this one folder for these calls, and
         # never let git refresh the index (the bridge's sandbox can't write there).
-        return run(["git", "-c", "safe.directory=" + repo, "--no-optional-locks", "-C", repo] + list(args))
+        return run(["git", "-c", "safe.directory=" + repo, "-c", "core.fileMode=false", "--no-optional-locks",
+                    "-C", repo] + list(args))
 
     code, branch = git(src, "rev-parse", "--abbrev-ref", "HEAD")
     if code:
@@ -292,8 +293,10 @@ def ragnar_readiness(ragnar_dir: str, source_file: str = SOURCE_FILE,
     out: Dict[str, object] = {"ok": False, "problems": problems, "patch_file": None}
 
     def git(*args: str) -> Tuple[int, str]:
-        return run(["git", "-c", "safe.directory=" + ragnar_dir, "--no-optional-locks", "-C", ragnar_dir]
-                   + list(args))
+        # core.fileMode=false: Ragnar's installer runs chmod -R 755 on the whole folder,
+        # which git would otherwise report as ~1000 changed files
+        return run(["git", "-c", "safe.directory=" + ragnar_dir, "-c", "core.fileMode=false",
+                    "--no-optional-locks", "-C", ragnar_dir] + list(args))
 
     if not ragnar_dir or not os.path.isdir(os.path.join(ragnar_dir, ".git")):
         problems.append("Ragnar's folder (%s) isn't a git checkout, so it can't be updated from here"

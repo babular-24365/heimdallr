@@ -177,7 +177,10 @@ class Updater:
         return self._run(cmd, cwd=cwd, timeout=timeout)
 
     def git(self, repo: str, *args: str, timeout: float = 120) -> Result:
-        return self.run(["git", "-C", repo] + list(args), as_owner_of=repo, timeout=timeout)
+        # core.fileMode=false: Ragnar's installer runs chmod -R 755 on its folder, so
+        # most files differ from git in mode only; that isn't a change worth keeping
+        return self.run(["git", "-c", "core.fileMode=false", "-C", repo] + list(args),
+                        as_owner_of=repo, timeout=timeout)
 
     def save(self) -> None:
         if self.status_path:

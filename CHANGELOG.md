@@ -9,6 +9,16 @@ Bridge versions before 0.5.0 are reconstructed from the history: the bridge
 itself reported `0.1.0` until 0.5.0, so a report saying `0.1.0` means "older
 than 0.5.0". Ragnar patches before 0.5.0 show as "applied (before 0.5.0)".
 
+## Bridge 0.18.1 (2026-12-07)
+
+- **Fix:** the Ragnar card said Ragnar's folder had changes in about a
+  thousand files on a standard install, so Update Ragnar couldn't run.
+  Ragnar's installer runs `chmod -R 755` on its folder, and git counted every
+  file whose permissions changed. Heimdallr's git commands in Ragnar's folder
+  now ignore permission-only changes (`core.fileMode=false`), as do the steps
+  that update Ragnar. Real edits to Ragnar's files still block the update.
+- Install with the software card's **Update** button; patch 0.19.0 stays.
+
 ## Bridge 0.18.0, Ragnar patch 0.19.0 (2026-12-07)
 
 - **Update Ragnar from the tab, keeping Heimdallr.** Settings → Updates gets

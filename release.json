@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "bridge": "0.18.0",
+  "bridge": "0.18.1",
   "patch": "0.19.0",
   "firmware": "0.7.1",
   "firmware_sha256": "f8db6b9f40adb30b024023c5b67bc882af683bd55d9d229a8095e679e8d62dab",

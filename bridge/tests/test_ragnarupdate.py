@@ -239,6 +239,23 @@ class RagnarUpdateTest(unittest.TestCase):
         self.assertEqual(st["state"], "refused")
         self.assertIn("commits of its own", st["message"])
 
+    @unittest.skipUnless(os.name == "posix", "needs file modes")
+    def test_ragnars_chmod_r_755_is_not_a_change(self):
+        # Ragnar's installer runs chmod -R 755 on its folder: mode-only changes on every file
+        git(self.ragnar, "config", "core.fileMode", "true")
+        for root, dirs, files in os.walk(self.ragnar):
+            dirs[:] = [d for d in dirs if d != ".git"]
+            for name in files:
+                os.chmod(os.path.join(root, name), 0o755)
+        self.assertTrue(git(self.ragnar, "status", "--porcelain"), "git itself sees mode changes")
+        r = updates.ragnar_readiness(str(self.ragnar), source_file=str(self.source_file), home=str(self.home),
+                                     owner=lambda p: None)
+        self.assertEqual((r["ok"], r["problems"]), (True, []))
+        target = self.upstream_commit({"new.py": "print('new')\n"})
+        st = self.updater().update()
+        self.assertEqual(st["state"], "done", st["message"])
+        self.assertEqual(git(self.ragnar, "rev-parse", "HEAD"), target)
+
     def test_readiness_for_the_card(self):
         r = updates.ragnar_readiness(str(self.ragnar), source_file=str(self.source_file), home=str(self.home),
                                      owner=lambda p: None)
