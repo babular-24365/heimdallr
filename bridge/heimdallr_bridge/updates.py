@@ -287,10 +287,13 @@ def ragnar_readiness(ragnar_dir: str, source_file: str = SOURCE_FILE,
                      owner: Callable[[str], Optional[Tuple[str, str]]] = owner_of) -> Dict[str, object]:
     """Could the Update Ragnar button run now? Read-only, like readiness():
     Ragnar's folder is a git checkout on a branch, the patch is applied and
-    comes off cleanly with ~/heimdallr-nodes.patch, and nothing else in the
-    folder is changed. Returns {"ok", "problems", "patch_file"}."""
+    comes off cleanly with ~/heimdallr-nodes.patch. Other changes in the
+    folder (Ragnar writes its own config and databases there) don't block it:
+    they're listed in "local", and the update checks them against the files
+    the new Ragnar changes. Returns {"ok", "problems", "patch_file", "local"}."""
     problems: List[str] = []
-    out: Dict[str, object] = {"ok": False, "problems": problems, "patch_file": None}
+    local: List[str] = []
+    out: Dict[str, object] = {"ok": False, "problems": problems, "patch_file": None, "local": local}
 
     def git(*args: str) -> Tuple[int, str]:
         # core.fileMode=false: Ragnar's installer runs chmod -R 755 on the whole folder,
@@ -336,18 +339,12 @@ def ragnar_readiness(ragnar_dir: str, source_file: str = SOURCE_FILE,
     if code:
         problems.append("git can't read Ragnar's folder: %s" % (status.splitlines()[-1:] or ["?"])[0][:200])
     else:
-        other = []
         for line in status.splitlines():
             # "XY path"; the runner strips the output, so the first line may have lost its leading space
             m = re.match(r"^\s*\S{1,2}\s+(.+)$", line)
             path = m.group(1).split(" -> ")[-1].strip().strip('"') if m else ""
             if path and path not in ours:
-                other.append(path)
-        if other:
-            problems.append("Ragnar's folder has changes that aren't the Heimdallr patch (%d file%s: %s): "
-                            "commit or undo them first, so updating Ragnar can't lose them"
-                            % (len(other), "" if len(other) == 1 else "s", ", ".join(other[:3])
-                               + (", ..." if len(other) > 3 else "")))
+                local.append(path)
     out["ok"] = not problems
     return out
 

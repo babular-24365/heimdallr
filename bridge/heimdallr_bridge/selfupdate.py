@@ -454,9 +454,19 @@ class RagnarUpdater(Updater):
         if self.git(rd, "merge-base", "--is-ancestor", head, target)[0] != 0:
             raise Stop("Ragnar's folder has commits of its own that %s doesn't have (or is ahead of it): update "
                        "it by hand" % ("origin/" + branch), "refused")
+        # Local changes the new Ragnar doesn't touch stay as they are; ones it does would be lost or block
+        code, out = self.git(rd, "diff", "--name-only", head, target)
+        if code:
+            raise Stop("git can't compare Ragnar %s and %s: %s" % (head[:7], target[:7], _tail(out, 2)))
+        clash = sorted(set(ready["local"]) & {l.strip() for l in out.splitlines() if l.strip()})
+        if clash:
+            raise Stop("Ragnar %s changes file%s that also changed in Ragnar's folder (%s), so updating could lose "
+                       "those changes. Nothing was changed. Commit or undo them (git -C %s status), or update by "
+                       "hand." % (target[:7], "" if len(clash) == 1 else "s",
+                                  ", ".join(clash[:5]) + (", ..." if len(clash) > 5 else ""), rd), "refused")
         want_bridge = updates.compare(installed["bridge"], latest["bridge"]) == "update"
         want_patch = updates.compare(installed["patch"], latest["patch"]) == "update"
-        plan = {"head": head, "target": target, "branch": branch, "old_patch": ready["patch_file"],
+        plan = {"head": head, "target": target, "local": len(ready["local"]), "branch": branch, "old_patch": ready["patch_file"],
                 "installed": installed, "latest": latest, "want_bridge": want_bridge, "want_patch": want_patch,
                 "src": None}
         if want_bridge or want_patch:
@@ -582,7 +592,10 @@ class RagnarUpdater(Updater):
             sw = [("bridge %s → %s" % (plan["installed"]["bridge"], plan["latest"]["bridge"])) if plan["want_bridge"] else "",
                   ("patch %s → %s" % (plan["installed"]["patch"], plan["latest"]["patch"])) if plan["want_patch"] else ""]
             self.step("check", "ok", "Ragnar %s → %s%s" % (plan["head"][:7], plan["target"][:7],
-                                                          "".join(", " + x for x in sw if x)))
+                                                          "".join(", " + x for x in sw if x)
+                                                          + ("; %d locally changed file%s kept as they are"
+                                                             % (plan["local"], "" if plan["local"] == 1 else "s")
+                                                             if plan["local"] else "")))
             current = "download"
             self.step("download", "running", "checking that the patch fits Ragnar %s" % plan["target"][:7])
             self.download(plan)

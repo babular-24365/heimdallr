@@ -216,17 +216,35 @@ class RagnarUpdateTest(unittest.TestCase):
         self.assertEqual(git(self.ragnar, "diff", "--cached"), "")
         self.assertEqual(self.calls.count(["systemctl", "restart", "ragnar"]), 2)
 
-    def test_other_local_changes_are_refused(self):
-        self.upstream_commit({"new.py": "print('new')\n"})
+    def test_local_changes_the_update_doesnt_touch_are_kept(self):
+        # Ragnar writes its own config and databases into its folder
+        target = self.upstream_commit({"new.py": "print('new')\n"})
+        write(self.ragnar / "requirements.txt", "flask\nmine\n")
+        write(self.ragnar / "data" / "lan.db-shm", "runtime\n")
+        r = updates.ragnar_readiness(str(self.ragnar), source_file=str(self.source_file), home=str(self.home),
+                                     owner=lambda p: None)
+        self.assertEqual((r["ok"], r["problems"]), (True, []))
+        self.assertEqual(sorted(r["local"]), ["data/lan.db-shm", "requirements.txt"], "the patch's files don't count")
+        st = self.updater().update()
+        self.assertEqual(st["state"], "done", st["message"])
+        self.assertIn("2 locally changed files kept", st["steps"]["check"]["msg"])
+        self.assertEqual(git(self.ragnar, "rev-parse", "HEAD"), target)
+        self.assertEqual((self.ragnar / "requirements.txt").read_text(encoding="utf-8"), "flask\nmine\n")
+        self.assertEqual((self.ragnar / "data" / "lan.db-shm").read_text(encoding="utf-8"), "runtime\n")
+
+    def test_local_changes_the_update_touches_are_refused(self):
+        self.upstream_commit({"requirements.txt": "flask\nrequests\n", "notes.txt": "upstream\n"})
         write(self.ragnar / "requirements.txt", "flask\nmine\n")
         write(self.ragnar / "notes.txt", "my notes\n")
+        write(self.ragnar / "other.txt", "untouched\n")
         st = self.updater().update()
         self.assertEqual(st["state"], "refused")
-        self.assertIn("changes that aren't the Heimdallr patch (2 files:", st["message"])
-        self.assertIn("notes.txt", st["message"])
-        self.assertIn("requirements.txt", st["message"])
-        self.assertNotIn("heimdallr_view.py", st["message"], "the patch's own files don't count")
+        self.assertIn("changes files that also changed in Ragnar's folder (notes.txt, requirements.txt)",
+                      st["message"])
+        self.assertNotIn("other.txt", st["message"])
         self.assertEqual(git(self.ragnar, "rev-parse", "HEAD"), self.head)
+        self.assertEqual((self.ragnar / "requirements.txt").read_text(encoding="utf-8"), "flask\nmine\n")
+        self.assertEqual(self.view_version(), "0.1.0", "the patch is still on")
 
     def test_local_commits_are_refused(self):
         self.upstream_commit({"new.py": "print('new')\n"})

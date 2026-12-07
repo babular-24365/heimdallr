@@ -9,6 +9,16 @@ Bridge versions before 0.5.0 are reconstructed from the history: the bridge
 itself reported `0.1.0` until 0.5.0, so a report saying `0.1.0` means "older
 than 0.5.0". Ragnar patches before 0.5.0 show as "applied (before 0.5.0)".
 
+## Bridge 0.18.2 (2026-12-07)
+
+- **Fix:** the Ragnar card still blocked Update Ragnar on a standard install
+  because of files Ragnar changes itself while it runs (its config, network
+  databases and a script). Changes in Ragnar's folder now block the update only
+  when the new Ragnar commit changes the same files; then nothing is changed
+  and the message names them. Everything else stays exactly as it is through
+  the update, and the Check step says how many such files there were.
+- Install with the software card's **Update** button; patch 0.19.0 stays.
+
 ## Bridge 0.18.1 (2026-12-07)
 
 - **Fix:** the Ragnar card said Ragnar's folder had changes in about a
