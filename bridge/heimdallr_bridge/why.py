@@ -267,9 +267,11 @@ def main(cfg: dict, ch: Optional[int] = None, since: Optional[str] = None, until
     own = OwnNetworks(cfg.get("trust_file")).load()
     own.configure(cfg.get("own_ssids"), cfg.get("trusted_bssids"), aps.all(), cfg.get("distrusted_bssids") or [])
     out("Heimdallr --why (bridge %s; safe to share as it is: short MACs, no network names)" % __version__)
-    out("Deauths %s, %s to %s, checked against the rule for your APs' stale sessions." % (
+    zone = dt.datetime.fromtimestamp(t1).astimezone().tzname() or "local"
+    out("Deauths %s, %s to %s %s, checked against the rule for your APs' stale sessions." % (
         "on ch %d" % ch if ch is not None else "on every channel",
         dt.datetime.fromtimestamp(t0).strftime("%Y-%m-%d %H:%M:%S"),
-        dt.datetime.fromtimestamp(t1).strftime("%H:%M:%S")))
+        dt.datetime.fromtimestamp(t1).strftime("%H:%M:%S"), zone))
+    out("Times are this Pi's clock (%s); the web page shows your browser's time zone, which may differ." % zone)
     explain(cfg, read_frames(frame_logs(cfg["frames_log"]), t0, t1, ch), aps, own, out)
     return 0

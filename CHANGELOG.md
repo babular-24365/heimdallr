@@ -9,6 +9,24 @@ Bridge versions before 0.5.0 are reconstructed from the history: the bridge
 itself reported `0.1.0` until 0.5.0, so a report saying `0.1.0` means "older
 than 0.5.0". Ragnar patches before 0.5.0 show as "applied (before 0.5.0)".
 
+## Bridge 0.19.0 (2026-12-09)
+
+- **A flood's full size.** A flood's finding is written the moment it crosses
+  the threshold, so it said "30 frames in 10 s" even for an attack that went
+  on to send thousands. Now the bridge follows each flood it reported, and
+  when no frames have come for 30 s (`flood_end_s`) it writes one more finding
+  of the same kind and severity: "...: over, 3775 frames in 21 s (up to 929 in
+  10 s); the first alert counted 30", with every device it hit. A flood that
+  hardly grew after its alert gets none. Floods still going are wrapped up when
+  the sensor restarts or reconnects, and keep going through a settings save.
+  Found on the test bench: a directed deauth on 5 GHz was heard in full (about
+  100 frames a second each way) and reported in a second, but the finding
+  understated it about 30 times.
+- `--why` says its times are the Pi's clock and names its time zone (often
+  UTC), since the web page shows your browser's.
+- No patch change: the tab shows the new finding like the others. Install with
+  the software card's **Update** button.
+
 ## Bridge 0.18.2 (2026-12-07)
 
 - **Fix:** the Ragnar card still blocked Update Ragnar on a standard install

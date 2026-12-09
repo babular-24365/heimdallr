@@ -205,8 +205,10 @@ class Bridge:
         folder and file paths need a restart."""
         node = self.rules.node
         lookup = self.rules.lookup
+        floods = self.rules._floods          # a flood going on keeps going through a settings save
         self.rules = Rules(cfg["alerts"], lookup=lookup, clock=self.rules._clock, wall=self._wall,
                            own_ap=self._own_ap_signal, ap_info=self._ap_info)
+        self.rules._floods = floods
         self.rules.node = node
         if self.directory is not None:
             self.directory.set_known(cfg.get("known"))
@@ -370,6 +372,13 @@ class Bridge:
         self._note_restart(f, rec.get("bssid"))
         return f
 
+    def _write_findings(self, out: List[dict]) -> None:
+        """Write flood findings from the rules outside a frame (a flood's summary)."""
+        for finding in out:
+            self._note_restart(finding, finding.get("bssid") or finding.get("src"))
+            self.findings.write(finding)
+        self.status["findings_written"] += len(out)
+
     def _attack_findings(self, out: List[dict]) -> List[dict]:
         """Write findings from the attack detectors, unless the profile is off."""
         if self.cfg["alerts"]["profile"] == "off":
@@ -459,6 +468,7 @@ class Bridge:
         self._node_capture = False          # until its cfg line says otherwise
         self._node_deep = None
         self._pnl_sent = None
+        self._write_findings(self.rules.finish())   # floods still going when the link dropped
         self.rules.reset()
         self.rules.node = str(hello.get("node") or "heimdallr")
         self.status.update({
@@ -575,8 +585,11 @@ class Bridge:
             self.update_deep()               # your device list changes as devices join
             self.timeline.expire(self._wall())   # handshakes that stopped silently
             self.timeline.save()
+            up = rec.get("up_ms")
+            ended = self.rules.tick(up / 1000.0) if isinstance(up, (int, float)) else []
+            self._write_findings(ended)      # floods that went quiet: their full size
             out = self.attacks.heartbeat(rec) + self.handshakes.tick(self._wall())
-            return self._attack_findings(out)
+            return ended + self._attack_findings(out)
         if t == "eap":
             self.capture.handle(rec)         # a deep Wi-Fi Defense scan uses them too
             ts = self._frame_ts(rec)
@@ -661,6 +674,7 @@ class Bridge:
         elif t == "hello":
             # Unprompted hello: the node rebooted, so its uptime clock restarted.
             self._sync_clock(rec)
+            self._write_findings(self.rules.finish())   # its clock restarts: wrap up floods first
             self.rules.reset()
             self._pnl_sent = None            # the sensor forgot the device list
             self.status.update({"node": rec.get("node"), "fw_version": rec.get("ver")})
@@ -931,9 +945,9 @@ def main(argv: Optional[List[str]] = None) -> int:
                     help="say why deauths counted as HIGH: each sender's frames checked against the rule "
                          "for your APs' stale sessions (read-only, safe to share), then exit")
     ap.add_argument("--ch", type=int, help="with --why: only this channel")
-    ap.add_argument("--since", metavar="HH:MM", help="with --why: from this time (default: an hour ago)")
-    ap.add_argument("--until", metavar="HH:MM", help="with --why: up to this time (default: now)")
-    ap.add_argument("--date", metavar="YYYY-MM-DD", help="with --why: that day (default: today)")
+    ap.add_argument("--since", metavar="HH:MM", help="with --why: from this time, on the Pi's clock (often UTC; default: an hour ago)")
+    ap.add_argument("--until", metavar="HH:MM", help="with --why: up to this time, on the Pi's clock (default: now)")
+    ap.add_argument("--date", metavar="YYYY-MM-DD", help="with --why: that day, on the Pi's clock (default: today)")
     ap.add_argument("--check-updates", action="store_true",
                     help="check whether a newer bridge, Ragnar patch or sensor firmware is out, say what to "
                          "run, and exit (installs nothing)")

@@ -12,6 +12,11 @@ The node reports every frame it hears; this module applies a **profile**:
 ``watch`` lists MACs (or prefixes) that are always reported, in any profile but
 ``off``; ``ignore`` lists MACs that never are. Thresholds count frames within a
 sliding window (``window_s``).
+
+A flood's first finding is written when it crosses the threshold, so its count
+is only the start. The flood is followed until ``flood_end_s`` seconds pass with
+no frames; then one more finding, of the same kind and severity, gives its full
+size: every frame, how long it lasted, the busiest window and every device hit.
 """
 
 from __future__ import annotations
@@ -34,6 +39,7 @@ DEFAULTS = {
     "channel_flood_senders": 3,    # ... from at least this many senders
     "broadcast_high_frames": 10,   # broadcast frames from one sender: medium below, high at/above
     "realert_s": 60,               # repeat a standing alert at most this often (escalations go at once)
+    "flood_end_s": 30,             # a reported flood ends after this long without frames: one summary finding
     # An AP repeatedly removing clients for handshake/authentication reasons is
     # usually a wrong password or a security mismatch, not an attack: rate such a
     # flood lower so it shows in Watchtower without paging. Any other reason in
@@ -233,6 +239,7 @@ class Rules:
         self._ignore = _prefixes(self.cfg["ignore"])
         self._windows: Dict[tuple, Window] = {}
         self._alerted: Dict[tuple, Tuple[float, int]] = {}  # key -> (time, severity rank)
+        self._floods: Dict[tuple, dict] = {}                # key -> a reported flood still going
 
     # -- helpers -------------------------------------------------------------
 
@@ -381,9 +388,90 @@ class Rules:
     # -- main ------------------------------------------------------------------
 
     def reset(self) -> None:
-        """Forget all windows and alerts (the node restarted; its clock did too)."""
+        """Forget all windows, alerts and floods (the node restarted; its clock
+        did too). Call finish() first to keep the floods' summaries."""
         self._windows.clear()
         self._alerted.clear()
+        self._floods.clear()
+
+    # -- flood summaries -----------------------------------------------------------
+
+    def _flood_note(self, key: tuple, w: Window, now: float, count: int, rec: dict,
+                    found: Optional[dict], lead: Callable[[List[str], List[str]], str], grow: int) -> None:
+        """Follow a flood once it has a finding: ``found`` is the finding this
+        frame raised for ``key`` (or None); ``lead(targets, senders)`` names the
+        flood for its summary."""
+        ep = self._floods.get(key)
+        if ep is None:
+            if found is None:
+                return
+            first = w.items[0][0] if w.items else now
+            self._floods[key] = ep = {
+                "start": first, "start_ts": (self._ts - (now - first)) if self._ts is not None else None,
+                "last": now, "frames": w.frames, "peak": w.frames, "reported": 0, "rank": -1,
+                "finding": found, "targets": set(w.targets()), "senders": set(w.senders()),
+                "reasons": Counter(w.reasons()), "lead": lead, "grow": max(1, int(grow)), "ch": rec.get("ch")}
+        else:
+            ep["frames"] += count
+            ep["peak"] = max(ep["peak"], w.frames)
+            ep["last"] = now
+            ep["targets"].update(w.targets())
+            ep["senders"].update(w.senders())
+            reason = rec.get("reason") if isinstance(rec.get("reason"), int) else None
+            ep["reasons"]["hidden" if reason is None else str(reason)] += count
+        if found is not None:
+            ep["reported"] = max(ep["reported"], int(found.get("frames") or 0))
+            if SEV_RANK.get(found["severity"], 0) >= ep["rank"]:
+                ep["rank"] = SEV_RANK.get(found["severity"], 0)
+                ep["finding"] = found
+                ep["lead"] = lead
+
+    def _summary(self, ep: dict) -> Optional[dict]:
+        """The finding for a flood that ended, or None when it hardly grew
+        after its last finding (the finding already said it)."""
+        if ep["frames"] < ep["reported"] + ep["grow"]:
+            return None
+        base = ep["finding"]
+        span = int(self.cfg["window_s"])
+        dur = max(1, int(round(ep["last"] - ep["start"])))
+        f = dict(base)
+        f["ts"] = round(self._ts if self._ts is not None else self._wall(), 3)
+        targets, senders = sorted(ep["targets"]), sorted(ep["senders"])
+        f["summary"] = "%s: over, %d frames in %d s (up to %d in %d s); the first alert counted %d" % (
+            ep["lead"](targets, senders), ep["frames"], dur, ep["peak"], span, ep["reported"])
+        f.update({"ended": True, "frames": ep["frames"], "duration_s": dur, "peak": ep["peak"],
+                  "window_s": span, "reported_frames": ep["reported"], "reasons": dict(ep["reasons"]),
+                  "targets": len(targets), "senders": len(senders)})
+        if ep.get("start_ts") is not None:
+            f["started"] = round(ep["start_ts"], 3)
+        if len(targets) > 1 and f.get("target") not in (None, "multiple") and not str(f.get("target")).startswith("channel"):
+            f["target"] = "multiple"
+            f.pop("target_who", None)
+        return f
+
+    def tick(self, now: float) -> List[dict]:
+        """Summaries of floods with no frames for ``flood_end_s`` (``now`` on the
+        clock process() gets). The bridge calls it on every heartbeat."""
+        out: List[dict] = []
+        quiet = float(self.cfg["flood_end_s"])
+        for key in [k for k, ep in self._floods.items() if now - ep["last"] >= quiet]:
+            ep = self._floods.pop(key)
+            self._ts = None
+            f = self._summary(ep)
+            if f is not None:
+                out.append(f)
+        return out
+
+    def finish(self) -> List[dict]:
+        """Summaries of every flood still going (before a reset or a restart)."""
+        out: List[dict] = []
+        self._ts = None
+        for ep in self._floods.values():
+            f = self._summary(ep)
+            if f is not None:
+                out.append(f)
+        self._floods.clear()
+        return out
 
     def process(self, rec: dict, now: Optional[float] = None, ts: Optional[float] = None) -> List[dict]:
         """Findings for one ``df`` record (possibly none). ``now`` is the frame's
@@ -404,13 +492,14 @@ class Rules:
         reason = rec.get("reason") if isinstance(rec.get("reason"), int) else None
         ch = rec.get("ch")
         now = self._clock() if now is None else now
+        ended = self.tick(now) if self._floods else []
         self._ts = ts
         self._calls += 1
         if self._calls % 256 == 0:
             self._forget(now)
         span = int(self.cfg["window_s"])
         sub = rec.get("sub") or "deauth"
-        findings: List[dict] = []
+        findings: List[dict] = ended
         stale = False
 
         if dst == BROADCAST:
@@ -418,6 +507,7 @@ class Rules:
             w.add(now, count, reason, dst, src)
             n = w.frames
             sev = "high" if n >= int(self.cfg["broadcast_high_frames"]) else "medium"
+            had = len(findings)
             if self._due(("bcast", src), sev, now):
                 findings.append(self._finding(
                     rec, sev, "deauth_flood" if sev == "high" else "deauth_broadcast",
@@ -425,6 +515,10 @@ class Rules:
                         sub, self._name(src), ch, n, "" if n == 1 else "s", span,
                         describe(reason, bool(rec.get("prot")))),
                     src, BROADCAST, {"frames": n, "window_s": span, "reasons": w.reasons()}))
+            self._flood_note(("bcast", src), w, now, count, rec, findings[-1] if len(findings) > had else None,
+                             lambda t, s, src=src, sub=sub, ch=ch: "Broadcast %s from %s on ch %s" % (
+                                 sub, self._name(src), ch),
+                             int(self.cfg["broadcast_high_frames"]))
         else:
             # One of your trusted APs, as itself, turning away a device with a
             # stale session, at about the signal of its own beacons.
@@ -440,6 +534,7 @@ class Rules:
             sev = (self.cfg["ap_handshake_severity"] if ap_handshake
                    else self.cfg["neighbour_stale_severity"] if neighbour
                    else self.cfg["ap_stale_severity"] if ap_stale else "high")
+            had = len(findings)
             if n >= int(self.cfg["flood_frames"]) and self._due(("src", src), sev, now):
                 targets = w.targets()
                 target = targets[0] if len(targets) == 1 else "multiple"
@@ -481,8 +576,24 @@ class Rules:
                             sub.capitalize(), self._name(src), to, ch, n, span),
                         src, target, extra))
 
+            def lead(t: List[str], s: List[str], src: str = src, sub: str = sub, ch: object = ch,
+                     kind: str = ("handshake" if ap_handshake else "neighbour" if neighbour
+                                  else "stale" if ap_stale else "flood")) -> str:
+                to = self._name(t[0]) if len(t) == 1 else "%d devices" % len(t)
+                if kind == "handshake":
+                    return "AP %s repeatedly disconnecting %s on ch %s" % (self._name(src), to, ch)
+                if kind == "neighbour":
+                    return "A neighbour's AP %s (not one of yours) turning away %s on ch %s" % (
+                        self._name(src), to, ch)
+                if kind == "stale":
+                    return "Your AP %s turning away %s with stale sessions on ch %s" % (self._name(src), to, ch)
+                return "%s flood from %s to %s on ch %s" % (sub.capitalize(), self._name(src), to, ch)
+            self._flood_note(("src", src), w, now, count, rec, findings[-1] if len(findings) > had else None,
+                             lead, int(self.cfg["flood_frames"]))
+
         cw = self._win(("ch", ch))
         cw.add(now, count, reason, dst, src, stale)
+        had = len(findings)
         senders = cw.senders()
         ch_stale = cw.all_stale()
         ch_neighbour = ch_stale and cw.neighbours_only()
@@ -519,6 +630,14 @@ class Rules:
                     "Deauth flood on ch %s: %d frames from %d senders in %d s" % (
                         ch, cw.frames, len(senders), span),
                     "multiple", "channel %s" % ch, extra))
+        self._flood_note(("ch", ch), cw, now, count, rec, findings[-1] if len(findings) > had else None,
+                         lambda t, s, ch=ch, kind=("neighbour" if ch_neighbour else "stale" if ch_stale else "flood"):
+                             ("Neighbours' AP radios on ch %s turning away devices with stale sessions" % ch
+                              if kind == "neighbour" else
+                              "Your AP radios on ch %s turning away devices with stale sessions" % ch
+                              if kind == "stale" else
+                              "Deauth flood on ch %s from %d senders" % (ch, len(s))),
+                         int(self.cfg["channel_flood_frames"]))
 
         watched = any(_matches(m, self._watch) for m in (src, dst, bssid))
         if watched or self.cfg["profile"] == "troubleshoot":
