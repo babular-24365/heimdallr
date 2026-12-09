@@ -536,6 +536,7 @@ class Bridge:
         self.capture.poll(self.send, self._node_capture)
         self._capture_status()
         self.overwatch.poll(self.send)
+        self.handshakes.set_focus_bssid(self.overwatch.focus_bssid())
         if self.overwatch.status != self.status.get("overwatch"):
             self.status["overwatch"] = dict(self.overwatch.status)
             self._save()

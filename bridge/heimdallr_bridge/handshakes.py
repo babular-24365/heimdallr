@@ -60,6 +60,7 @@ class HandshakeWatch:
         self._name = name
         self.enabled = True
         self.pnl = False
+        self._focus_bssid: Optional[str] = None   # an Overwatch focus enables harvest detection for this one AP
         self._alerted: Dict[str, float] = {}
         self._pending: Dict[Tuple[str, str], Tuple[float, int, Optional[int]]] = {}  # (ap, dev) -> (ts, ch, rssi)
         self._unanswered: Dict[str, Deque[Tuple[float, str]]] = defaultdict(deque)   # ap -> (ts, device)
@@ -74,6 +75,13 @@ class HandshakeWatch:
     def configure(self, enabled: bool, pnl: bool) -> None:
         self.enabled = bool(enabled)
         self.pnl = bool(pnl)
+
+    def set_focus_bssid(self, bssid: Optional[str]) -> None:
+        """While a focus with a BSSID is active, run reconnect-after-deauth
+        (handshake_harvest) detection for that one AP too, as detection
+        enablement, not a trust assertion: the own-network PMKID advisories
+        stay off for it. Cleared (None) when the focus releases."""
+        self._focus_bssid = bssid.lower() if bssid else None
 
     # -- helpers ---------------------------------------------------------------------
 
@@ -133,10 +141,13 @@ class HandshakeWatch:
             return []
         self.stats["eap"] += 1
         out = self.tick(now)
-        if not self.own.is_trusted(bssid):
-            return out                      # other people's networks: not ours to judge
+        trusted = self.own.is_trusted(bssid)
+        if not trusted and bssid != self._focus_bssid:
+            return out                      # not yours and not the focused AP: not ours to judge
         ch, rssi = rec.get("ch"), rec.get("rssi")
-        if msg == 1 and rec.get("pmkid") is True:
+        # The PMKID advisories are about your own AP's configuration, so they stay own-network-only;
+        # a focus enables only the reconnect-after-deauth detection below.
+        if trusted and msg == 1 and rec.get("pmkid") is True:
             self.stats["pmkid_m1"] += 1
             self._pending[(bssid, sta)] = (now, ch, rssi)
             self.aps.note(bssid, "pmkid", round(now))

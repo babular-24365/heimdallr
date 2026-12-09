@@ -172,6 +172,11 @@ class FocusDesk:
 
     # -- the sensor ------------------------------------------------------------------
 
+    def focus_bssid(self) -> Optional[str]:
+        """The active engagement's target AP, if it gave one, for handshake detection."""
+        a = self.active
+        return a.get("bssid") if a is not None else None
+
     def reconnected(self, send: Optional[Callable[[dict], None]]) -> None:
         """The sensor restarted or reconnected: it forgot the pin."""
         self._send_pin(send, self._wall())

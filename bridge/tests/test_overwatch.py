@@ -165,6 +165,29 @@ class ServiceOverwatchTest(unittest.TestCase):
         b.handle({"t": "hello", "fw": "heimdallr", "node": "n", "up_ms": 300})
         self.assertEqual(sent[-1]["cmd"], "focus", "the restarted sensor gets the pin back")
 
+    def test_a_focus_confirms_a_reconnect_on_a_target_ap(self):
+        cfg = service.load_config(None)
+        cfg["focus_request_file"] = str(self.path)
+        findings, frames, sent = Mem(), Mem(), []
+        wall = Wall()
+        b = service.Bridge(cfg, findings, frames, StatusFile(None), None, wall=wall)
+        b.connected("COM5", {"node": "n", "up_ms": 1000})
+        b.send = sent.append
+        target = "02:cc:00:00:00:09"                  # not one of the operator's networks
+        self.path.write_text(json.dumps({"engagement_id": "eng-9", "channel": 44, "secs": 600,
+                                         "bssid": target}), encoding="utf-8")
+        b.poll_capture()
+        # a deauth at the target, then the device completes handshake messages right after
+        b.handle({"t": "df", "sub": "deauth", "src": "02:dd:00:00:00:01", "dst": STA, "bssid": target,
+                  "reason": 7, "prot": False, "rssi": -30, "ch": 44, "count": 1, "up_ms": 2000})
+        for m in (1, 2, 3):
+            b.handle({"t": "eap", "msg": m, "pmkid": False, "sta": STA, "bssid": target,
+                      "to_ap": m in (2, 4), "ch": 44, "rssi": -30, "up_ms": 2100 + m})
+        hh = [f for f in findings.items if f.get("detector") == "handshake_harvest"]
+        self.assertEqual(len(hh), 1, "the reconnect is confirmed for the focused target")
+        self.assertEqual(hh[0]["engagement_id"], "eng-9")
+        self.assertTrue(hh[0]["overwatch"])
+
 
 if __name__ == "__main__":
     unittest.main()

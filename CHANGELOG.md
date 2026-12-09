@@ -9,6 +9,20 @@ Bridge versions before 0.5.0 are reconstructed from the history: the bridge
 itself reported `0.1.0` until 0.5.0, so a report saying `0.1.0` means "older
 than 0.5.0". Ragnar patches before 0.5.0 show as "applied (before 0.5.0)".
 
+## Bridge 0.21.0 (2026-12-09)
+
+- **A focus confirms a reconnect on the AP it's watching.** Handshake-harvest
+  detection (a device completing a reconnect right after a deauth) only ran for
+  your own networks, because judging strangers' networks isn't the sensor's
+  job. Now, while a focus with a `bssid` is active, that detection also runs for
+  that one AP, for the life of the focus. It's detection enablement, not a trust
+  assertion: the own-network PMKID advisories stay off for it, nothing is
+  reclassified, and it ends when the focus releases. The resulting
+  `handshake_harvest` carries the engagement's id like other focus-window
+  findings. A Blue-only user who pins a suspect AP to watch for a
+  deauth-and-reconnect against someone gets the same.
+- No patch change. Install with the software card's **Update** button.
+
 ## Bridge 0.20.0 (2026-12-09)
 
 - **Overwatch can pin the sensor and tag an engagement.** An engagement tool (Overwatch)

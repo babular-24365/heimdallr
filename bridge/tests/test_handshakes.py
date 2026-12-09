@@ -89,6 +89,31 @@ class WatchTest(unittest.TestCase):
         self.clock.t += 3
         self.assertEqual(out + self.w.tick(self.clock.t), [])
 
+    def test_a_focus_enables_harvest_detection_for_the_target_ap(self):
+        self.w.set_focus_bssid(OTHER_AP)
+        self.w.deauth({"src": OTHER_AP, "dst": STA, "bssid": OTHER_AP}, False, False, self.clock.t)
+        out = self.run_eap(eap(1, bssid=OTHER_AP), eap(2, bssid=OTHER_AP))
+        self.assertEqual([(f["detector"], f["severity"]) for f in out], [("handshake_harvest", "high")])
+        self.assertEqual(out[0]["bssid"], OTHER_AP)
+
+    def test_a_focus_does_not_enable_the_pmkid_advisories_for_the_target(self):
+        self.w.set_focus_bssid(OTHER_AP)
+        out = self.run_eap(eap(1, bssid=OTHER_AP, pmkid=True))   # would be pmkid_exposed on your own AP
+        self.clock.t += 3
+        self.assertEqual(out + self.w.tick(self.clock.t), [], "no pmkid_exposed or pmkid_harvest about a target")
+        self.assertIsNone(self.aps.get(OTHER_AP))
+
+    def test_clearing_the_focus_turns_harvest_off_again(self):
+        self.w.set_focus_bssid(OTHER_AP)
+        self.w.set_focus_bssid(None)
+        self.w.deauth({"src": OTHER_AP, "dst": STA, "bssid": OTHER_AP}, False, False, self.clock.t)
+        self.assertEqual(self.run_eap(eap(1, bssid=OTHER_AP), eap(2, bssid=OTHER_AP)), [])
+
+    def test_your_own_pmkid_advisory_still_fires_during_a_focus_elsewhere(self):
+        self.w.set_focus_bssid(OTHER_AP)
+        out = self.run_eap(eap(1, pmkid=True), eap(2))          # AP is your own network
+        self.assertEqual([(f["detector"]) for f in out], ["pmkid_exposed"])
+
     def test_handshake_after_a_forged_deauth_is_high(self):
         self.w.deauth({"src": OTHER_AP, "dst": STA, "bssid": OTHER_AP}, False, False, self.clock.t)
         out = self.run_eap(eap(1), eap(2), eap(3))
