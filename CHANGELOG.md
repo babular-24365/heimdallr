@@ -9,6 +9,22 @@ Bridge versions before 0.5.0 are reconstructed from the history: the bridge
 itself reported `0.1.0` until 0.5.0, so a report saying `0.1.0` means "older
 than 0.5.0". Ragnar patches before 0.5.0 show as "applied (before 0.5.0)".
 
+## Bridge 0.20.0 (2026-12-09)
+
+- **Overwatch can pin the sensor and tag an engagement.** An engagement tool (Overwatch)
+  writes `/var/lib/heimdallr/focus-request.json` with `engagement_id`,
+  `channel`, `secs` and optionally `bssid`. The bridge pins the sensor to that
+  channel for that long, whatever the traffic: a slow, targeted attack that
+  never trips auto focus is still heard in full. Rewrite the file to renew;
+  `{"off": true}` or deleting it releases the sensor.
+- Every finding and frame-log line from the engagement carries its
+  `engagement_id` (plus `"overwatch": true`), so Overwatch matches results by
+  id instead of channel and time. End-of-flood summaries are matched by when
+  the flood started, so they're tagged even when they land after the release.
+- The pin comes back by itself after a sensor restart or reconnect, and after
+  a Wi-Fi Defense deep scan borrows the radio.
+- No patch change. Install with the software card's **Update** button.
+
 ## Bridge 0.19.0 (2026-12-09)
 
 - **A flood's full size.** A flood's finding is written the moment it crosses

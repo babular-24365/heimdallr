@@ -33,6 +33,7 @@ from . import __version__, serial_link
 from .aps import ApBook
 from .attacks import AttackDetector
 from .capture import CaptureDesk
+from .overwatch import FocusDesk, Tagged
 from .clients import ClientBook
 from .ownnet import OwnNetworks, family as own_family, finding_text as own_finding_text
 from .outputs import JsonlWriter, NullWriter, StatusFile, StdoutWriter
@@ -61,6 +62,7 @@ DEFAULTS = {
     "trust_file": "/var/lib/heimdallr/trusted.json",    # your AP radios learned by the bridge
     "timeline_file": "/var/lib/heimdallr/timeline.json",  # per-device join/roam/disconnect history
     "capture_dir": "/run/heimdallr",                # Wi-Fi Defense capture requests and files (in memory)
+    "focus_request_file": "/var/lib/heimdallr/focus-request.json",   # Overwatch pins the sensor (overwatch.py)
     "own_ssids": [],                                # your networks: evil-twin alerts, "yours" in the UI
     "trusted_bssids": [],                           # radios you trusted by hand (the Trust button)
     "distrusted_bssids": [],                        # radios you marked as not yours (Untrust)
@@ -118,8 +120,10 @@ class Bridge:
         self.aps = aps if aps is not None else ApBook(None, clock=wall)
         self.clients = clients if clients is not None else ClientBook(None, clock=wall)
         self.timeline = timeline if timeline is not None else Timeline(None, clock=wall)
-        self.findings = findings
-        self.frames = frames
+        # Overwatch: findings and frame-log lines from an engagement carry its id
+        self.overwatch = FocusDesk(cfg.get("focus_request_file"), wall=wall)
+        self.findings = Tagged(findings, self.overwatch)
+        self.frames = Tagged(frames, self.overwatch)
         self.status_file = status
         self.directory = directory
         self._wall = wall
@@ -531,6 +535,10 @@ class Bridge:
         """Start a capture Ragnar asked for, or end one the sensor didn't finish."""
         self.capture.poll(self.send, self._node_capture)
         self._capture_status()
+        self.overwatch.poll(self.send)
+        if self.overwatch.status != self.status.get("overwatch"):
+            self.status["overwatch"] = dict(self.overwatch.status)
+            self._save()
 
     def _capture_status(self) -> None:
         if self.capture.last is not None and self.capture.last != self.status.get("last_capture"):
@@ -626,6 +634,7 @@ class Bridge:
             self.status["focus"] = {k: v for k, v in rec.items() if k != "t"}
             self._save()
             log.info("node focus: %s", rec)
+            self.overwatch.focus_record(rec, self.send)   # an engagement keeps its pin
         elif t == "ap":
             old = self.aps.get(rec.get("bssid") or "")
             old = dict(old) if old else None
@@ -677,6 +686,7 @@ class Bridge:
             self._write_findings(self.rules.finish())   # its clock restarts: wrap up floods first
             self.rules.reset()
             self._pnl_sent = None            # the sensor forgot the device list
+            self.overwatch.reconnected(self.send)       # and any Overwatch pin
             self.status.update({"node": rec.get("node"), "fw_version": rec.get("ver")})
             log.info("node restarted: %s", rec)
         elif t == "err":
@@ -804,6 +814,7 @@ def run(cfg: dict, bridge: Bridge, stop: threading.Event, config_path: Optional[
         bridge.connected(link.device, link.hello)
         bridge.send = link.send
         link.send({"cmd": "get"})          # the node's channel plan, for channel focus
+        bridge.overwatch.reconnected(link.send)   # an Overwatch engagement still running keeps its pin
         if _version(link.hello.get("ver")) >= (0, 2, 0):
             link.send({"cmd": "aps"})       # learn every AP the node already knows
         why = "stopped"
