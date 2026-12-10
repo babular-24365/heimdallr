@@ -288,6 +288,10 @@ class Bridge:
         channels, and (focus_sweep) visiting one other channel every SWEEP_S
         seconds so an impersonator elsewhere is still heard. Turned off, restore
         the plan it had before and stop the sweep."""
+        if self.overwatch.scan_active:
+            self.status["focus_channels"] = None
+            self.status["sweep_s"] = self.overwatch.status.get("scan_sweep_s")
+            return
         if self.send is None or self._node_channels is None:
             return
         focus = bool(self.cfg.get("focus_own_channels"))
@@ -535,7 +539,9 @@ class Bridge:
         """Start a capture Ragnar asked for, or end one the sensor didn't finish."""
         self.capture.poll(self.send, self._node_capture)
         self._capture_status()
-        self.overwatch.poll(self.send)
+        node_config = self.status.get("node_config") or {}
+        self.overwatch.poll(self.send, sweep_s=self._node_sweep,
+                            focus_frames=node_config.get("focus_frames"))
         self.handshakes.set_focus_bssid(self.overwatch.focus_bssid())
         if self.overwatch.status != self.status.get("overwatch"):
             self.status["overwatch"] = dict(self.overwatch.status)
