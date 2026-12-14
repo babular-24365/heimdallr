@@ -17,6 +17,33 @@ die() { echo "error: $*" >&2; exit 1; }
 
 has_unit() { systemctl list-unit-files "$1" --no-legend 2>/dev/null | grep -q "^$1"; }
 
+# Ulfbehrt's privileged web runner is an optional host integration beside the
+# shared Bridge. Refresh it as part of a Bridge install/update when that
+# integration is present; Blue has no marker file and follows the stock path.
+refresh_ulfberht_runner() {
+    local config=/etc/heimdallr-red/runner.json red_repo red_owner red_home branch changes
+    [ -f "$config" ] || return 0
+    red_repo="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("red_repo", ""))' "$config")" \
+        || die "could not read Ulfbehrt repository path from $config"
+    case "$red_repo" in /*) ;; *) die "Ulfbehrt repository path is not absolute" ;; esac
+    [ -d "$red_repo/.git" ] || die "Ulfbehrt repository is not a Git checkout: $red_repo"
+    [ -f "$red_repo/integration/install_ulfberht_actions.py" ] || die "Ulfbehrt installer is missing"
+    red_owner="$(stat -c '%U' "$red_repo")"
+    red_home="$(getent passwd "$red_owner" | cut -d: -f6)"
+    [ -n "$red_home" ] || die "could not find the Ulfbehrt checkout owner's home"
+    branch="$(runuser -u "$red_owner" -- env HOME="$red_home" git -C "$red_repo" rev-parse --abbrev-ref HEAD)" \
+        || die "could not read Ulfbehrt repository branch"
+    [ "$branch" = main ] || die "Ulfbehrt repository must be on main for automatic integration updates"
+    changes="$(runuser -u "$red_owner" -- env HOME="$red_home" git -C "$red_repo" status --porcelain --untracked-files=no)" \
+        || die "could not check Ulfbehrt repository changes"
+    [ -z "$changes" ] || die "Ulfbehrt repository has tracked local changes; preserve or resolve them before updating"
+    echo "Refreshing the optional Ulfbehrt web integration from origin/main"
+    runuser -u "$red_owner" -- env HOME="$red_home" git -C "$red_repo" pull --ff-only origin main \
+        || die "could not fast-forward the Ulfbehrt integration repository"
+    python3 "$red_repo/integration/install_ulfberht_actions.py" --runner-only \
+        || die "could not install the refreshed Ulfbehrt web runner"
+}
+
 if [ "${1:-install}" = "uninstall" ]; then
     systemctl disable --now heimdallr-bridge heimdallr-update.path 2>/dev/null || true
     rm -f "$UNIT" "$UPD.service" "$UPD.path" "$PREFIX/source"
@@ -116,6 +143,7 @@ systemctl enable --now heimdallr-update.path >/dev/null
 systemctl restart heimdallr-bridge
 sleep 2
 systemctl --no-pager --lines=5 status heimdallr-bridge || true
+refresh_ulfberht_runner
 echo
 echo "Installed. Follow it with: journalctl -u heimdallr-bridge -f"
 echo "Status: cat /var/lib/heimdallr/status.json"
