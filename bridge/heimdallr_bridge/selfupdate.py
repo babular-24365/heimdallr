@@ -242,7 +242,8 @@ class Updater:
         if code:
             raise Stop("git pull failed in %s: %s" % (src, _tail(out, 3)))
         got = self.tree_versions(src)
-        for part in ("bridge", "patch"):
+        parts = ("bridge",) if plan.get("patch_channel") else ("bridge", "patch")
+        for part in parts:
             if got[part] != plan["latest"][part]:
                 self.git(src, "reset", "--keep", plan["old_commit"])
                 raise Stop("The downloaded %s is %s, not %s as release.json says: try again in a few "
@@ -418,6 +419,18 @@ class RagnarUpdater(Updater):
     """Update Ragnar, keeping the Heimdallr patch (see the module notes)."""
 
     def readiness_ragnar(self) -> dict:
+        try:
+            channel = updates.patch_channel_state(self.cfg, self.ragnar_dir)
+        except (OSError, ValueError, TypeError) as exc:
+            return {"ok": False, "problems": [str(exc)], "patch_file": None, "local": []}
+        if channel:
+            installed = channel.get("installed") or {}
+            if not installed.get("path"):
+                return {"ok": False, "problems": ["The installed patch for channel %s is not in its catalog." % channel["channel"]],
+                        "patch_file": None, "local": []}
+            return updates.ragnar_readiness(self.ragnar_dir, source_file=self.source_file,
+                                            run=lambda cmd: self.run(cmd), home=self.home, owner=self.owner,
+                                            patch_file=installed["path"])
         return updates.ragnar_readiness(self.ragnar_dir, source_file=self.source_file,
                                         run=lambda cmd: self.run(cmd), home=self.home, owner=self.owner)
 
@@ -433,6 +446,12 @@ class RagnarUpdater(Updater):
             raise Stop(str(exc))
         except Exception as exc:
             raise Stop("couldn't reach GitHub: %s" % (getattr(exc, "reason", None) or exc))
+        try:
+            patch_channel = updates.patch_channel_state(self.cfg, rd)
+        except (OSError, ValueError, TypeError) as exc:
+            raise Stop(str(exc), "refused")
+        if patch_channel:
+            latest["patch"] = patch_channel["latest"]["version"]
         code, branch = self.git(rd, "rev-parse", "--abbrev-ref", "HEAD")
         code2, head = self.git(rd, "rev-parse", "HEAD")
         if code or code2:
@@ -445,13 +464,16 @@ class RagnarUpdater(Updater):
         target = target.strip()
         if code or not target:
             raise Stop("origin/%s isn't there after fetching" % branch)
-        installed = {"bridge": self.installed_bridge(), "patch": updates.patch_version(rd)}
+        installed_patch = (patch_channel.get("installed") or {}).get("version") if patch_channel else updates.patch_version(rd)
+        installed = {"bridge": self.installed_bridge(), "patch": installed_patch}
+        want_bridge = updates.compare(installed["bridge"], latest["bridge"]) == "update"
+        want_patch = updates.compare(installed["patch"], latest["patch"]) == "update"
         self.status.update(installed=dict(installed, ragnar=head[:7]),
                            latest={"bridge": latest["bridge"], "patch": latest["patch"], "ragnar": target[:7]})
-        if target == head:
+        if target == head and not want_bridge and not want_patch:
             raise Stop("Ragnar is up to date (%s on %s). Ready for Ragnar updates from the tab." % (head[:7], branch),
                        "nothing")
-        if self.git(rd, "merge-base", "--is-ancestor", head, target)[0] != 0:
+        if target != head and self.git(rd, "merge-base", "--is-ancestor", head, target)[0] != 0:
             raise Stop("Ragnar's folder has commits of its own that %s doesn't have (or is ahead of it): update "
                        "it by hand" % ("origin/" + branch), "refused")
         # Local changes the new Ragnar doesn't touch stay as they are; ones it does would be lost or block
@@ -464,11 +486,9 @@ class RagnarUpdater(Updater):
                        "those changes. Nothing was changed. Commit or undo them (git -C %s status), or update by "
                        "hand." % (target[:7], "" if len(clash) == 1 else "s",
                                   ", ".join(clash[:5]) + (", ..." if len(clash) > 5 else ""), rd), "refused")
-        want_bridge = updates.compare(installed["bridge"], latest["bridge"]) == "update"
-        want_patch = updates.compare(installed["patch"], latest["patch"]) == "update"
         plan = {"head": head, "target": target, "local": len(ready["local"]), "branch": branch, "old_patch": ready["patch_file"],
                 "installed": installed, "latest": latest, "want_bridge": want_bridge, "want_patch": want_patch,
-                "src": None}
+                "src": None, "patch_channel": patch_channel}
         if want_bridge or want_patch:
             sw = self.readiness(need_patch=False)
             if not sw["ok"]:
@@ -498,10 +518,14 @@ class RagnarUpdater(Updater):
                 pass
 
     def download(self, plan: dict) -> None:                   # type: ignore[override]
-        if plan["want_bridge"] or plan["want_patch"]:
+        if plan["want_bridge"] or (plan["want_patch"] and not plan.get("patch_channel")):
             self.pull_checkout(plan)
-        plan["new_patch"] = (os.path.join(plan["src"], "ragnar", PATCH_NAME) if plan["want_patch"]
-                             else plan["old_patch"])
+        if plan.get("patch_channel"):
+            plan["new_patch"] = (plan["patch_channel"]["latest"]["path"] if plan["want_patch"]
+                                 else plan["old_patch"])
+        else:
+            plan["new_patch"] = (os.path.join(plan["src"], "ragnar", PATCH_NAME) if plan["want_patch"]
+                                 else plan["old_patch"])
         ok, out = self.fits(plan["new_patch"], plan["target"])
         if not ok:
             if plan.get("old_commit"):
@@ -551,7 +575,7 @@ class RagnarUpdater(Updater):
             self._back(plan, new_on=True, moved=True)
             raise Stop("The patched Python didn't compile on the new Ragnar, so Ragnar %s and the patch were put "
                        "back: %s" % (plan["head"][:7], _tail(out, 2)), "rolled_back")
-        if new != old:
+        if new != old and not plan.get("patch_channel"):
             plan["prev_patch"] = old + ".prev"
             self.copy_as_owner(old, plan["prev_patch"])
             self.copy_as_owner(new, old)
@@ -579,7 +603,7 @@ class RagnarUpdater(Updater):
                        " (Python packages post_update.sh upgraded stay upgraded)" if plan["deps"] else ""),
                    "rolled_back")
 
-    def update(self, request_at: Optional[float] = None) -> dict:
+    def update(self, request_at: Optional[float] = None, expected_commit: Optional[str] = None) -> dict:
         self.status = {"what": "ragnar", "started": round(self.clock()), "request_at": request_at,
                        "state": "running", "finished": None, "message": "", "steps": {}}
         for name in RAGNAR_STEPS:
@@ -589,6 +613,9 @@ class RagnarUpdater(Updater):
         try:
             self.step("check", "running", "checking Ragnar's newest commit, its folder and the applied patch")
             plan = self.check()
+            if expected_commit and plan["target"] != expected_commit:
+                raise Stop("The checked Ragnar revision changed after confirmation; review the update and confirm again.",
+                           "refused")
             sw = [("bridge %s → %s" % (plan["installed"]["bridge"], plan["latest"]["bridge"])) if plan["want_bridge"] else "",
                   ("patch %s → %s" % (plan["installed"]["patch"], plan["latest"]["patch"])) if plan["want_patch"] else ""]
             self.step("check", "ok", "Ragnar %s → %s%s" % (plan["head"][:7], plan["target"][:7],
@@ -883,8 +910,10 @@ def read_request(path: str = REQUEST_PATH) -> Dict[str, object]:
         return {"found": False, "at": None, "what": "software"}
     data = data if isinstance(data, dict) else {}
     at = data.get("at")
+    expected = data.get("expected_commit")
     return {"found": True, "at": at if isinstance(at, (int, float)) and not isinstance(at, bool) else None,
-            "what": data.get("what") if data.get("what") in ("firmware", "ragnar") else "software"}
+            "what": data.get("what") if data.get("what") in ("firmware", "ragnar") else "software",
+            "expected_commit": expected if isinstance(expected, str) and re.fullmatch(r"[0-9a-f]{40}", expected) else None}
 
 
 def take_request(path: str = REQUEST_PATH) -> Tuple[bool, Optional[float]]:
@@ -898,6 +927,7 @@ def main(cfg: dict, from_request: bool = False, firmware: bool = False, ragnar: 
               "and restarts the services")
         return 2
     request_at = None
+    expected_commit = None
     if from_request:
         req = read_request()
         if not req["found"]:
@@ -905,13 +935,14 @@ def main(cfg: dict, from_request: bool = False, firmware: bool = False, ragnar: 
         request_at = req["at"]
         firmware = req["what"] == "firmware"
         ragnar = req["what"] == "ragnar"
+        expected_commit = req.get("expected_commit") if isinstance(req.get("expected_commit"), str) else None
     lock = _lock(LOCK_PATH)
     if lock is None:
         print("another update is running")
         return 1
     if ragnar:
         print("Heimdallr update: Ragnar, keeping the Heimdallr patch")
-        status = RagnarUpdater(cfg, echo=print).update(request_at)
+        status = RagnarUpdater(cfg, echo=print).update(request_at, expected_commit=expected_commit)
     elif firmware:
         print("Heimdallr update: sensor firmware")
         status = FirmwareUpdater(cfg, echo=print).update(request_at)

@@ -20,6 +20,7 @@ with a check whether automatic checks are on or off. Each check is saved to
 from __future__ import annotations
 
 import json
+import hashlib
 import logging
 import os
 import re
@@ -284,7 +285,8 @@ def readiness(ragnar_dir: str, source_file: str = SOURCE_FILE, run: Callable[[Se
 
 def ragnar_readiness(ragnar_dir: str, source_file: str = SOURCE_FILE,
                      run: Callable[[Sequence[str]], Tuple[int, str]] = _run_both, home: Optional[str] = None,
-                     owner: Callable[[str], Optional[Tuple[str, str]]] = owner_of) -> Dict[str, object]:
+                     owner: Callable[[str], Optional[Tuple[str, str]]] = owner_of,
+                     patch_file: Optional[str] = None) -> Dict[str, object]:
     """Could the Update Ragnar button run now? Read-only, like readiness():
     Ragnar's folder is a git checkout on a branch, the patch is applied and
     comes off cleanly with ~/heimdallr-nodes.patch. Other changes in the
@@ -317,9 +319,10 @@ def ragnar_readiness(ragnar_dir: str, source_file: str = SOURCE_FILE,
         who = owner(src) if src else None
         who = who or owner(ragnar_dir)
         home = who[1] if who else os.path.expanduser("~")
-    patch_file = os.path.join(home, PATCH_NAME)
+    channel_patch = bool(patch_file)
+    patch_file = patch_file or os.path.join(home, PATCH_NAME)
     out["patch_file"] = patch_file
-    if patch_version(ragnar_dir) is None:
+    if not channel_patch and patch_version(ragnar_dir) is None:
         problems.append("The Ragnar patch isn't applied: put it back by hand first (README, \"When updating "
                         "the Ragnar service\")")
         return out
@@ -347,6 +350,60 @@ def ragnar_readiness(ragnar_dir: str, source_file: str = SOURCE_FILE,
                 local.append(path)
     out["ok"] = not problems
     return out
+
+
+def patch_channel_state(cfg: dict, ragnar_dir: str) -> Optional[dict]:
+    """Resolve an explicitly configured non-default patch channel.
+
+    The default ``ragnar-os`` channel continues to use release.json and
+    heimdallr-nodes.patch. Other channels use a checksum-verified local catalog
+    installed by that integration's installer. The channel name must match the
+    catalog, preventing one integration's updater from selecting another's patch.
+    """
+    channel = cfg.get("patch_channel", "ragnar-os")
+    if channel == "ragnar-os":
+        return None
+    catalog_name = cfg.get("patch_catalog_file")
+    if not isinstance(channel, str) or not re.fullmatch(r"[a-z0-9][a-z0-9-]{1,63}", channel):
+        raise ValueError("Configured patch channel name is invalid.")
+    if not isinstance(catalog_name, str) or not catalog_name:
+        raise ValueError("The selected patch channel has no catalog configured.")
+    catalog_path = Path(catalog_name).resolve()
+    doc = _read_json(str(catalog_path))
+    if doc.get("schema") != 1 or doc.get("channel") != channel or not isinstance(doc.get("releases"), list):
+        raise ValueError("The selected patch catalog is missing, invalid, or belongs to another channel.")
+    root = catalog_path.parent
+    releases = []
+    for row in doc["releases"]:
+        if not isinstance(row, dict):
+            continue
+        version = row.get("version")
+        relative = row.get("patch")
+        digest = row.get("sha256")
+        if (not isinstance(version, str) or not re.fullmatch(r"\d+\.\d+\.\d+", version)
+                or not isinstance(relative, str) or Path(relative).is_absolute()
+                or ".." in Path(relative).parts or not isinstance(digest, str)
+                or not re.fullmatch(r"[0-9a-f]{64}", digest)):
+            continue
+        patch_path = (root / relative).resolve()
+        if root not in patch_path.parents or not patch_path.is_file():
+            continue
+        try:
+            if hashlib.sha256(patch_path.read_bytes()).hexdigest() != digest:
+                continue
+        except OSError:
+            continue
+        releases.append((tuple(int(part) for part in version.split(".")), row, patch_path))
+    if not releases:
+        raise ValueError("The selected patch channel has no valid, checksum-verified releases.")
+    releases.sort(key=lambda item: item[0])
+    installed = None
+    for _sort, row, patch_path in releases:
+        if ragnar_dir and _git_rc(_git(ragnar_dir) + ["apply", "--reverse", "--check", str(patch_path)]) == 0:
+            installed = {"version": row["version"], "path": str(patch_path)}
+    latest = releases[-1]
+    return {"channel": channel, "installed": installed,
+            "latest": {"version": latest[1]["version"], "path": str(latest[2])}}
 
 
 def esptool_path(esptool_dir: str = ESPTOOL_DIR) -> Optional[str]:
@@ -397,16 +454,30 @@ def check(cfg: dict, fw_version: Optional[str], now: Optional[float] = None, fet
     last good answer from ``previous`` is kept with the time it was got."""
     now = time.time() if now is None else now
     ragnar_dir = cfg.get("ragnar_dir") or ""
+    selected_channel = None
+    channel_error = None
+    if cfg.get("patch_channel", "ragnar-os") != "ragnar-os":
+        try:
+            selected_channel = patch_channel_state(cfg, ragnar_dir)
+        except (OSError, ValueError, TypeError) as exc:
+            channel_error = str(exc)
     result = {
         "checked": round(now),
         "ok": False,
         "error": None,
-        "installed": {"bridge": __version__, "patch": patch_version(ragnar_dir),
+        "installed": {"bridge": __version__, "patch": (selected_channel.get("installed", {}).get("version")
+                                                              if selected_channel else patch_version(ragnar_dir)),
                       "firmware": fw_version if isinstance(fw_version, str) else None},
         "ragnar": {"commit": None, "has_min": None},
         "latest": None,
         "latest_checked": None,
     }
+    if cfg.get("patch_channel", "ragnar-os") != "ragnar-os":
+        result["patch_channel"] = cfg.get("patch_channel")
+        if channel_error:
+            result["patch_channel_error"] = channel_error
+        elif selected_channel:
+            result["patch_latest"] = selected_channel["latest"]["version"]
     try:
         latest = parse_manifest(fetcher(MANIFEST_URL))
     except ValueError as exc:
@@ -415,6 +486,11 @@ def check(cfg: dict, fw_version: Optional[str], now: Optional[float] = None, fet
         result["error"] = "couldn't reach GitHub: %s" % (getattr(exc, "reason", None) or exc)
     else:
         result.update(ok=True, latest=latest, latest_checked=round(now))
+        if selected_channel:
+            latest["patch"] = selected_channel["latest"]["version"]
+        elif channel_error:
+            result["error"] = channel_error
+            result["ok"] = False
     if not result["ok"] and isinstance(previous, dict) and isinstance(previous.get("latest"), dict):
         result["latest"] = previous["latest"]
         result["latest_checked"] = previous.get("latest_checked")
@@ -432,7 +508,12 @@ def check(cfg: dict, fw_version: Optional[str], now: Optional[float] = None, fet
         except Exception as exc:
             result["ragnar"].update({"state": "unknown", "error": "couldn't check: %s" % exc})
     if ragnar_ready is None and unit:
-        ragnar_ready = ragnar_readiness
+        if selected_channel:
+            installed_patch = selected_channel.get("installed") or {}
+            ragnar_ready = (lambda d: ragnar_readiness(d, patch_file=installed_patch["path"])) if installed_patch.get("path") else (
+                lambda d: {"ok": False, "problems": ["The installed patch for channel %s is not in its catalog." % selected_channel["channel"]]})
+        else:
+            ragnar_ready = ragnar_readiness
     if ragnar_ready is not None:
         try:
             r = ragnar_ready(ragnar_dir)

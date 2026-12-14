@@ -50,6 +50,8 @@ RESTART_WINDOW_S = 180                              # findings this soon after a
 SWEEP_S = 10                                        # with channel focus: one other channel every this many seconds
 DEFAULTS = {
     "ragnar_dir": DEFAULT_RAGNAR_DIR,
+    "patch_channel": "ragnar-os",                    # select a per-install Ragnar integration patch line
+    "patch_catalog_file": None,                       # optional channel-specific catalog, e.g. Ulfbehrt
     "port": None,                                   # None = find the node automatically
     "known": {},                                    # MAC or prefix -> name (AP radios)
     "alerts": dict(RULE_DEFAULTS),
