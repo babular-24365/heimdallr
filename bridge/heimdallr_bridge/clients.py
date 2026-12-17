@@ -99,11 +99,13 @@ class ClientBook:
 
     # -- persistence -------------------------------------------------------------
 
-    def update_identity(self, mac: str, identity: Optional[dict]) -> None:
+    def update_identity(self, mac: str, identity: Optional[dict], inventory_class: str) -> None:
         """Refresh local inventory without counting another wireless observation."""
         client = self.get(mac)
-        if client is None or client.get("identity") == identity:
+        if client is None or (client.get("identity") == identity
+                              and client.get("inventory_class") == inventory_class):
             return
+        client["inventory_class"] = inventory_class
         if identity is None:
             client.pop("identity", None)
         else:
@@ -149,6 +151,8 @@ def _client_name(client: dict) -> str:
         name = identity.get("display_name")
         if isinstance(name, str) and name:
             return "".join(ch for ch in name if ch.isprintable())
+    if client.get("inventory_class") == "managed":
+        return ""  # A customer scope never falls back to another site's label.
     return client.get("name") or ""
 
 

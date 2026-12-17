@@ -1,6 +1,8 @@
 {
   "ragnar_dir": "/home/ragnar/Ragnar",
   "port": null,
+  "client_inventory": {},
+  "managed_bssids": [],
   "known": {
     "f0:9f:c2:10:20": "Office AP (all radios)",
     "f0:9f:c2:10:21:3a": "Warehouse AP 5 GHz"

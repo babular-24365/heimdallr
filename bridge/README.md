@@ -181,6 +181,8 @@ Example findings (made-up addresses):
 | `timeline_file` | `/var/lib/heimdallr/timeline.json` | Per-device join / roam / disconnect history |
 | `aps_file` | `/var/lib/heimdallr/aps.json` | AP radios learned from beacons |
 | `clients_file` | `/var/lib/heimdallr/clients.json` | Devices seen joining, with PMF support |
+| `managed_bssids` | `[]` | Exact customer radios authorized for [local inventory only](CLIENT-IDENTITY.md#inventory-permissions). Leaves trust unchanged. |
+| `client_inventory` | `{}` | Trusted or Managed radio to [local inventory file stem](CLIENT-IDENTITY.md#optional-offline-imports) mapping |
 | `capture_dir` | `/run/heimdallr` | Wi-Fi Defense capture requests and files (in memory) |
 | `rescan_s`, `silence_s` | 5, 90 | How often to look for the sensor; reconnect after this long without hearing from it |
 | `sensors_file` | `/var/lib/heimdallr/sensors.json` | USB serial numbers of sensors that have answered. Only these are ever reset when they're plugged in but silent (at most once every 2 minutes) |

@@ -9,6 +9,16 @@ Bridge versions before 0.5.0 are reconstructed from the history: the bridge
 itself reported `0.1.0` until 0.5.0, so a report saying `0.1.0` means "older
 than 0.5.0". Ragnar patches before 0.5.0 show as "applied (before 0.5.0)".
 
+## Bridge 0.23.0 (unreleased)
+
+- **Managed radios** allow customer inventory without granting network
+  trust. The Bridge records the effective classification for each client.
+  Explicit distrust blocks enrichment.
+- Trusted and Managed radios can use local dnsmasq IPv4 leases and
+  timestamped router or discovery snapshots. Imports require an explicit
+  radio mapping. See the
+  [offline import guide](bridge/CLIENT-IDENTITY.md#optional-offline-imports).
+
 ## Bridge 0.22.0 (unreleased)
 
 - The local PMF readiness report prefers a full-MAC alias, then an asset

@@ -132,6 +132,7 @@ class ClientBookTest(unittest.TestCase):
         bridge.directory.set_known({DEV: "Cart C"})
         bridge.handle({"t": "hb", "up_ms": 60000})
         current = dict(book.get(DEV))
+        self.assertEqual(current.pop("inventory_class"), "trusted")
         self.assertEqual(current["identity"]["display_name"], "Cart C")
         self.assertEqual(current.pop("identity")["source"], "config")
         self.assertEqual(current, before)

@@ -35,6 +35,7 @@ from .attacks import AttackDetector
 from .capture import CaptureDesk
 from .overwatch import FocusDesk, Tagged
 from .clients import ClientBook
+from .inventory import LocalInventory
 from .ownnet import OwnNetworks, family as own_family, finding_text as own_finding_text
 from .outputs import JsonlWriter, NullWriter, StatusFile, StdoutWriter
 from .ragnar_devices import DEFAULT_RAGNAR_DIR, DeviceDirectory
@@ -54,6 +55,8 @@ DEFAULTS = {
     "patch_catalog_file": None,                       # optional channel-specific catalog, e.g. Ulfbehrt
     "port": None,                                   # None = find the node automatically
     "known": {},                                    # MAC or prefix -> name (AP radios)
+    "client_inventory": {},                         # radio -> local inventory file stem
+    "managed_bssids": [],                           # inventory only, never grants trust
     "alerts": dict(RULE_DEFAULTS),
     "watchtower_log": "/var/log/ragnar/heimdallr.jsonl",
     "frames_log": "/var/lib/heimdallr/frames.jsonl",
@@ -128,6 +131,7 @@ class Bridge:
         self.frames = Tagged(frames, self.overwatch)
         self.status_file = status
         self.directory = directory
+        self.inventory = LocalInventory(cfg.get("client_inventory"), managed=cfg.get("managed_bssids"))
         self._wall = wall
         lookup = (lambda mac: directory.lookup(mac).to_dict()) if directory else None
         self._lookup = lookup
@@ -225,6 +229,7 @@ class Bridge:
         self.own.save()
         self._forget_old_radios(cfg.get("forget_request"))
         self._start_fresh(cfg.get("fresh_request"))
+        self.inventory = LocalInventory(cfg.get("client_inventory"), managed=cfg.get("managed_bssids"))
         self._refresh_client_identities()
         self.clients.save(force=True)
         self.cfg = cfg
@@ -244,13 +249,16 @@ class Bridge:
                 continue
             ap, ssid = client.get("bssid"), client.get("ssid")
             identity = None
-            if resolve and isinstance(ap, str) and self.own.is_trusted(ap):
+            permission = self.inventory.classification(ap, self.own)
+            if permission == "trusted":
                 try:
-                    identity = resolve(key, ssid if isinstance(ssid, str) else "")
+                    if resolve:
+                        identity = resolve(key, ssid if isinstance(ssid, str) else "")
                 except (OSError, ValueError):
                     log.warning("Could not refresh local client inventory")
-                    continue
-            self.clients.update_identity(key, identity)
+            if permission in ("trusted", "managed"):
+                identity = self.inventory.enrich(ap, key, identity, self._wall())
+            self.clients.update_identity(key, identity, permission)
 
     def _forget_old_radios(self, req: object) -> None:
         """The tab's "Forget old radios": drop learned APs not heard for
