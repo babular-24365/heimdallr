@@ -79,6 +79,33 @@ class RagnarDevicesTest(unittest.TestCase):
     def tearDown(self):
         self.fake.close()
 
+    def test_identity_preserves_inventory_evidence_under_alias(self):
+        self.dir.set_known({LAPTOP.upper(): "Service cart"})
+        self.assertEqual(self.dir.client_identity(LAPTOP, "Home WiFi"), {
+            "schema": 1, "display_name": "Service cart", "source": "config",
+            "user_defined": True, "hostname": "ws-laptop", "vendor": "Intel",
+            "inventory_last_seen": "2026-11-24T10:05:00"})
+        self.dir.set_known({})
+        identity = self.dir.client_identity(LAPTOP, "Home WiFi")
+        self.assertEqual((identity["display_name"], identity["source"]), ("Test laptop", "ragnar_label"))
+        self.assertEqual(self.dir.client_identity(LAPTOP, "lan")["hostname"], "old-name")
+        self.assertIsNone(self.dir.client_identity(LAPTOP, "Unrelated")["hostname"])
+
+    def test_hostname_and_vendor_have_different_roles(self):
+        identity = self.dir.client_identity(AP_DEVICE, "Home WiFi")
+        self.assertEqual(identity["source"], "ragnar_hostname")
+        self.assertFalse(identity["user_defined"])
+        vendor = self.dir.client_identity(PHONE, "lan")
+        self.assertEqual(vendor["vendor"], "Apple")
+        self.assertIsNone(vendor["display_name"])
+        self.assertIsNone(vendor["source"])
+        self.assertIsNone(self.dir.client_identity(PHONE, "Home WiFi"))
+
+    def test_identity_rejects_prefix_guesses_and_group_addresses(self):
+        self.dir.set_known({"02:00:00": "Group", "ff:ff:ff:ff:ff:ff": "Broadcast"})
+        for mac in ("02:00:00:00:00:09", "ff:ff:ff:ff:ff:ff", "invalid"):
+            self.assertIsNone(self.dir.client_identity(mac, "Home WiFi"))
+
     def test_exact_uses_asset_label_and_live_record(self):
         m = self.dir.lookup(LAPTOP)
         self.assertEqual(m.kind, "exact")

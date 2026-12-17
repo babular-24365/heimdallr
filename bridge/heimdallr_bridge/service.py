@@ -157,6 +157,8 @@ class Bridge:
         }
         self._forget_old_radios(cfg.get("forget_request"))   # one made while the bridge was down
         self._start_fresh(cfg.get("fresh_request"))
+        self._refresh_client_identities()
+        self.clients.save(force=True)
 
     def _device_name(self, mac: str) -> str:
         """A device as findings name it: its name from Ragnar, else its address."""
@@ -223,6 +225,8 @@ class Bridge:
         self.own.save()
         self._forget_old_radios(cfg.get("forget_request"))
         self._start_fresh(cfg.get("fresh_request"))
+        self._refresh_client_identities()
+        self.clients.save(force=True)
         self.cfg = cfg
         self.handshakes.configure(cfg.get("watch_handshakes", True), cfg.get("pnl_check", False))
         self.status["profile"] = cfg["alerts"]["profile"]
@@ -230,6 +234,23 @@ class Bridge:
         self._save()
         self.update_focus()
         self.update_deep()
+
+    def _refresh_client_identities(self, mac: Optional[str] = None) -> None:
+        """Keep the inventory local to ClientBook. Focus never grants trust."""
+        resolve = getattr(self.directory, "client_identity", None)
+        for key in ([mac] if mac else self.clients.all()):
+            client = self.clients.get(key)
+            if not client:
+                continue
+            ap, ssid = client.get("bssid"), client.get("ssid")
+            identity = None
+            if resolve and isinstance(ap, str) and self.own.is_trusted(ap):
+                try:
+                    identity = resolve(key, ssid if isinstance(ssid, str) else "")
+                except (OSError, ValueError):
+                    log.warning("Could not refresh local client inventory")
+                    continue
+            self.clients.update_identity(key, identity)
 
     def _forget_old_radios(self, req: object) -> None:
         """The tab's "Forget old radios": drop learned APs not heard for
@@ -598,6 +619,8 @@ class Bridge:
                 "up_ms", "mgmt", "frames", "dropped", "out_dropped", "ch", "n_channels", "focus_ch", "sweep_s", "sweeps", "aps", "new_aps", "new_aps_rand",
                 "joins", "heap", "data", "eap", "eap_dropped", "probes")}
             self.status["handshakes"] = dict(self.handshakes.stats)
+            self._refresh_client_identities()
+            self.clients.save()
             self._save()
             self.update_deep()               # your device list changes as devices join
             self.timeline.expire(self._wall())   # handshakes that stopped silently
@@ -681,6 +704,8 @@ class Bridge:
                     who = None
             if self.clients.learn(rec, who, self.rules.node):
                 log.debug("device %s: %s", rec.get("mac"), rec)
+            if rec.get("mac"):
+                self._refresh_client_identities(rec["mac"])
             self.clients.save()
             self.timeline.on_sta(rec, who, ts=self._frame_ts(rec))   # the sensor's time, like its handshake messages
             self.timeline.save()

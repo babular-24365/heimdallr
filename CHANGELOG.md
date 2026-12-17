@@ -9,6 +9,13 @@ Bridge versions before 0.5.0 are reconstructed from the history: the bridge
 itself reported `0.1.0` until 0.5.0, so a report saying `0.1.0` means "older
 than 0.5.0". Ragnar patches before 0.5.0 show as "applied (before 0.5.0)".
 
+## Bridge 0.22.0 (unreleased)
+
+- The local PMF readiness report prefers a full-MAC alias, then an asset
+  label, then a hostname for clients on trusted radios. The Bridge preserves
+  the source, vendor hint and inventory timestamp in an optional client
+  record. See [the field and usage guide](bridge/CLIENT-IDENTITY.md).
+
 ## Bridge 0.21.0 (2026-12-09)
 
 - **A focus confirms a reconnect on the AP it's watching.** Handshake-harvest

@@ -2,6 +2,9 @@
 
 Runs on the Ragnar Pi. It reads a Heimdallr sensor on USB, names each device with what Ragnar already knows, and writes findings to Ragnar's Watchtower. Standard-library Python 3.7+; nothing to `pip install`.
 
+See [Client identity](CLIENT-IDENTITY.md) for the local inventory schema,
+name selection, data flow and change history.
+
 ## The bridge service
 
 What it does:

@@ -99,6 +99,17 @@ class ClientBook:
 
     # -- persistence -------------------------------------------------------------
 
+    def update_identity(self, mac: str, identity: Optional[dict]) -> None:
+        """Refresh local inventory without counting another wireless observation."""
+        client = self.get(mac)
+        if client is None or client.get("identity") == identity:
+            return
+        if identity is None:
+            client.pop("identity", None)
+        else:
+            client["identity"] = identity
+        self._dirty = True
+
     def clear(self) -> None:
         """Forget everything (Start fresh)."""
         self._clients = {}
@@ -132,6 +143,15 @@ class ClientBook:
         self._saved_at = now
 
 
+def _client_name(client: dict) -> str:
+    identity = client.get("identity")
+    if isinstance(identity, dict) and identity.get("schema") == 1:
+        name = identity.get("display_name")
+        if isinstance(name, str) and name:
+            return "".join(ch for ch in name if ch.isprintable())
+    return client.get("name") or ""
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="heimdallr_bridge.clients",
                                  description="PMF readiness of devices Heimdallr has seen joining")
@@ -152,11 +172,11 @@ def main(argv=None) -> int:
         by_net[c.get("ssid") or "(hidden)"].append((readiness(c, ap_pmf), mac, c))
     order = {"at_risk": 0, "unknown": 1, "ready": 2, "not_applicable": 3}
     for net in sorted(by_net, key=str.lower):
-        rows = sorted(by_net[net], key=lambda r: (order[r[0]], (r[2].get("name") or r[1]).lower()))
+        rows = sorted(by_net[net], key=lambda r: (order[r[0]], (_client_name(r[2]) or r[1]).lower()))
         risk = sum(1 for r in rows if r[0] == "at_risk")
         print("%s: %d devices, %d would lose Wi-Fi if PMF were required" % (net, len(rows), risk))
         for state, mac, c in rows:
-            print("  %-26s %s  %-10s %s" % (READINESS_TEXT[state], mac, c.get("sec", "?"), c.get("name") or ""))
+            print("  %-26s %s  %-10s %s" % (READINESS_TEXT[state], mac, c.get("sec", "?"), _client_name(c)))
     return 0
 
 

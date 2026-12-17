@@ -313,6 +313,12 @@ def known_names(cfg: dict, directory=None) -> List[str]:
         for c in (data.values() if isinstance(data, dict) else []):
             if isinstance(c, dict):
                 names.update(v for v in (c.get("name"), c.get("ssid")) if v)
+                identity = c.get("identity")
+                if isinstance(identity, dict):
+                    for field in ("display_name", "hostname"):
+                        value = identity.get(field)
+                        if isinstance(value, str):
+                            names.add(value)
                 names.update(n for n in c.get("networks") or [] if isinstance(n, str))
     for v in (cfg.get("known") or {}).values():
         if isinstance(v, str):

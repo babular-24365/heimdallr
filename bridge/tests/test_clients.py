@@ -13,6 +13,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from heimdallr_bridge import clients as clients_mod, service  # noqa: E402
 from heimdallr_bridge.clients import ClientBook, readiness  # noqa: E402
 from heimdallr_bridge.outputs import StatusFile  # noqa: E402
+from heimdallr_bridge.ragnar_devices import DeviceDirectory  # noqa: E402
+from heimdallr_bridge.report import known_names, mask  # noqa: E402
 
 DEV = "02:cc:00:00:00:01"
 AP = "06:aa:00:00:00:24"
@@ -97,6 +99,51 @@ class ClientBookTest(unittest.TestCase):
         b.handle(sta(pmf=0))
         self.assertEqual(b.status["clients_known"], 1)
         self.assertEqual(b.clients.get(DEV)["name"], "CN-LT-01")
+
+    def test_managed_inventory_refresh_and_trust_removal(self):
+        cfg = service.load_config(None)
+        cfg.update(known={DEV: "Cart A"}, trusted_bssids=[AP])
+        directory = DeviceDirectory(self.tmp.name, known=cfg["known"])
+        book = ClientBook(str(self.path), clock=self.clock)
+        bridge = service.Bridge(cfg, None, None, StatusFile(None), directory, clients=book, wall=self.clock)
+        bridge.handle(sta())
+        self.assertEqual(book.get(DEV)["identity"]["display_name"], "Cart A")
+        observed = book.get(DEV)["last_seen"]
+        self.clock.t += 45
+        bridge.apply_config(dict(cfg, known={DEV: "Cart B"}))
+        restored = ClientBook(str(self.path), clock=self.clock).load().get(DEV)
+        self.assertEqual(restored["identity"]["display_name"], "Cart B")
+        self.assertEqual((restored["joins"], restored["last_seen"]), (1, observed))
+        self.assertEqual(clients_mod._client_name(restored), "Cart B")
+        bridge.apply_config(dict(cfg, distrusted_bssids=[AP]))
+        self.assertNotIn("identity", book.get(DEV))
+        bridge.handle(sta())
+        self.assertNotIn("identity", book.get(DEV))
+
+    def test_heartbeat_backfills_legacy_clients_without_changing_radio_data(self):
+        cfg = service.load_config(None)
+        cfg.update(known={DEV: "Cart A"}, trusted_bssids=[AP])
+        book = ClientBook(str(self.path), clock=self.clock)
+        book.learn(sta())
+        before = dict(book.get(DEV))
+        bridge = service.Bridge(cfg, None, None, StatusFile(None),
+                                DeviceDirectory(self.tmp.name, known=cfg["known"]), clients=book, wall=self.clock)
+        self.assertEqual(book.get(DEV)["identity"]["display_name"], "Cart A")
+        bridge.directory.set_known({DEV: "Cart C"})
+        bridge.handle({"t": "hb", "up_ms": 60000})
+        current = dict(book.get(DEV))
+        self.assertEqual(current["identity"]["display_name"], "Cart C")
+        self.assertEqual(current.pop("identity")["source"], "config")
+        self.assertEqual(current, before)
+        bridge.handle(sta(bssid="02:00:00:00:00:04"))
+        self.assertNotIn("identity", book.get(DEV))
+
+    def test_cached_identity_names_masked_without_directory(self):
+        self.path.write_text(json.dumps({DEV: {"identity": {"schema": 1, "display_name": "Cart A",
+                                                             "hostname": "cart-device"}}}))
+        names = known_names({"clients_file": str(self.path)})
+        for value in ("Cart A", "cart-device"):
+            self.assertNotIn(value, mask(value, names))
 
     def test_cli_report(self):
         book = ClientBook(str(self.path), clock=self.clock)

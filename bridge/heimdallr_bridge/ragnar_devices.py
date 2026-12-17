@@ -231,6 +231,8 @@ class DeviceDirectory:
         self._clock = clock
         self._loaded_at: Optional[float] = None
         self._by_mac: Dict[str, Device] = {}
+        self._by_network: Dict[tuple, Device] = {}
+        self._labels: Dict[str, str] = {}
         self._by_family: Dict[str, Device] = {}
         self._records: List[Device] = []  # every network's records, for listing
         self.active_ssid: Optional[str] = None
@@ -265,6 +267,7 @@ class DeviceDirectory:
         labels = self._load_labels(warnings)
 
         by_mac: Dict[str, Device] = {}
+        by_network: Dict[tuple, Device] = {}
         for dev in devices:
             dev.label = labels.get(dev.mac, "")
             dev.name = _best_name(dev.label, dev.hostname, dev.vendor, dev.ip, dev.mac)
@@ -273,6 +276,9 @@ class DeviceDirectory:
             current = by_mac.get(dev.mac)
             if current is None or _prefer(dev, current):
                 by_mac[dev.mac] = dev
+            key = (dev.network, dev.mac)
+            if key not in by_network or _prefer(dev, by_network[key]):
+                by_network[key] = dev
         if active_slug is not None and devices and not any(d.active for d in devices):
             warnings.append("no devices recorded yet for the active network %s" % active_ssid)
 
@@ -289,6 +295,7 @@ class DeviceDirectory:
             by_family.setdefault(family_key(dev.mac), dev)
 
         self._by_mac, self._by_family, self._records = by_mac, by_family, records
+        self._by_network, self._labels = by_network, labels
         self.active_ssid, self.active_slug = active_ssid, active_slug
         self.warnings = warnings
         self._loaded_at = now
@@ -369,6 +376,32 @@ class DeviceDirectory:
             chosen = [d for d in self._records
                       if d.network_slug == want or d.network.lower() == network.strip().lower()]
         return sorted(chosen, key=lambda d: (d.network, d.name.lower()))
+
+    def client_identity(self, value: object, ssid: str) -> Optional[dict]:
+        """Exact local inventory evidence for a client on a managed network.
+
+        Caller checks AP trust. Keep this separate from the general display
+        lookup, which also allows prefixes, nearby radios and other networks.
+        """
+        mac = norm_mac(value)
+        if not mac or is_group(mac) or is_placeholder(mac):
+            return None
+        self.refresh()
+        dev = self._by_network.get((ssid, mac)) if ssid else None
+        alias = next((name for prefix, name in self._known if prefix == mac), "")
+        label = self._labels.get(mac, "")
+        hostname = dev.hostname if dev else ""
+        vendor = dev.vendor if dev else ""
+        if not (alias or label or hostname or vendor):
+            return None
+        source = ("config" if alias else "ragnar_label" if label else
+                  "ragnar_hostname" if hostname else None)
+        return {
+            "schema": 1, "display_name": alias or label or hostname or None,
+            "source": source, "user_defined": bool(alias or label),
+            "hostname": hostname or None, "vendor": vendor or None,
+            "inventory_last_seen": (dev.last_seen or None) if dev else None,
+        }
 
     def lookup(self, value: object) -> Match:
         self.refresh()
