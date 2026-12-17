@@ -105,20 +105,20 @@ Then reload the web UI with **Ctrl+F5**.
 | 3.1 `git apply --check` printed no `error:` lines (the "has type 100755" warnings on a fresh Ragnar are harmless) | The patch fits your Ragnar |
 | 3.2 **Mesh → Heimdallr Nodes** exists | Tab shows the node with a green dot and "seconds ago" |
 | 3.3 The tiles fill in | Mgmt frames and Deauth say "since <time>"; Findings says "last 24 h" |
-| 3.4 Each bubble opens: Findings, Access Points, PMF Readiness, Timeline, Settings | No errors, no blank sections |
+| 3.4 Each bubble opens: Findings, Access Points, PMF Readiness, Timeline, Monitoring, Settings | No errors, no blank sections |
 | 3.5 Any other Ragnar feature you use | Still works as before |
 | 3.6 Under the node status, a line `Heimdallr: tab … · bridge … · firmware …` | The three versions match the setup report (see *Reporting*); none says "not reported" |
 
 ## 4. Your networks and settings (15 min, then wait 15 min)
 
-1. **Settings** → tick your own network names → **Save settings**.
+1. **Monitoring** → tick your own network names → **Save monitoring**.
 2. A line "Learning: <network> (15 min left)" appears.
 3. After 15 minutes, open **Access Points**, tick **Your networks only**.
 
 | Check | Pass |
 |---|---|
 | 4.1 Save shows "Saved. The bridge applies it within a few seconds." | No "read-only" warning |
-| 4.2 After the learning window, every radio of your networks shows **yours** in the Yours? column | The Settings badge shows no count |
+| 4.2 After the learning window, every radio of your networks shows **yours** in the Yours? column | The Monitoring badge shows no count |
 | 4.3 The header reads "N of M radios" with the toggle on, "M radios" with it off | Counts make sense |
 | 4.4 Alert profile → **Troubleshoot** → Save; turn a phone's Wi-Fi off and on | Within a minute or two an **info** disconnect finding for the phone, with the reason in plain English. The sensor hops channels, so it can take two or three tries. Switch back to **Alert** afterwards. |
 
@@ -133,7 +133,7 @@ Only after 4.2 passed.
 |---|---|
 | 5.1 Within about a minute, a **high** finding "Unknown AP broadcasting your network '...'" | It says the security differs, e.g. "open, no PMF (yours: wpa2, PMF optional)" |
 | 5.2 The same finding in Watchtower and on the Dashboard | High findings reach both |
-| 5.3 Access Points (your networks only) lists the phone first, as **untrusted** | The Settings badge shows 1 |
+| 5.3 Access Points (your networks only) lists the phone first, as **untrusted** | The Monitoring badge shows 1 |
 | 5.4 After the phone's hotspot is off: **Clear** on Recent findings, confirm | The list says "Cleared …: N older findings hidden", the Findings tile shows 0, **show cleared** brings them back greyed out, and Watchtower still lists them |
 
 The phone stays listed as untrusted until it hasn't been heard for 30 days;

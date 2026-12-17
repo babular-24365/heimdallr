@@ -241,6 +241,65 @@ class PatchTest(unittest.TestCase):
         self.assertEqual([e["kind"] for e in t["events"]], ["join", "kicked", "join"])
         self.assertIn("frame from a station that isn't authenticated", t["events"][1]["why"])
 
+    def test_inventory_requires_new_bridge(self):
+        self.one_click("0.22.0")
+        self.assertTrue(all(a["inventory"] is None for a in v.snapshot(self.now)["aps"]))
+        with self.assertRaisesRegex(ValueError, "0.23.0"):
+            v.update_settings({"inventory": {"bssid": HIDDEN, "scope": "lab", "class": "unmanaged"}})
+
+    def test_manage_and_remove_leave_trust_alone(self):
+        self.one_click("0.23.0")
+        before = v._read_json(v.CONFIG_PATH)
+        before["client_inventory"] = {MINE: "first"}
+        self.write(v.CONFIG_PATH, before)
+        v.update_settings({"inventory": {"bssid": HIDDEN, "scope": "lab", "class": "unmanaged"}})
+        cfg = v._read_json(v.CONFIG_PATH)
+        self.assertEqual(cfg["managed_bssids"], [HIDDEN])
+        self.assertEqual(cfg["client_inventory"], {MINE: "first", HIDDEN: "lab"})
+        row = next(a for a in v.snapshot(self.now)["aps"] if a["bssid"] == HIDDEN)
+        self.assertEqual(row["inventory"]["class"], "managed")
+        self.assertIsNone(row["trust"])
+        v.update_settings({"inventory": {"bssid": HIDDEN, "scope": None}})
+        self.assertEqual(v._read_json(v.CONFIG_PATH), dict(before, managed_bssids=[]))
+
+    def test_inventory_blocks_conflicts_and_paths(self):
+        self.one_click("0.23.0")
+        v.update_settings({"untrust": NEIGHBOUR})
+        before = v._read_json(v.CONFIG_PATH)
+        for ap, scope in ((HIDDEN, "../lab"), (HIDDEN, ""), (NEIGHBOUR, "lab"),
+                          (MINE, "lab"), ("ff:ff:ff:ff:ff:ff", "lab")):
+            with self.assertRaises(ValueError):
+                v.update_settings({"inventory": {"bssid": ap, "scope": scope, "class": "unmanaged"}})
+        with self.assertRaises(ValueError):
+            v.update_settings({"inventory": {"bssid": HIDDEN, "scope": None}, "trust": HIDDEN})
+        self.assertEqual(v._read_json(v.CONFIG_PATH), before)
+        v.update_settings({"inventory": {"bssid": MINE, "scope": "lab", "class": "trusted"}})
+        self.assertEqual(v._read_json(v.CONFIG_PATH)["managed_bssids"], [])
+
+    def test_managed_pmf_name_is_scoped_and_revocable(self):
+        self.one_click("0.23.0")
+        v.update_settings({"inventory": {"bssid": HIDDEN, "scope": "lab", "class": "unmanaged"}})
+        row = {"name": "Other site", "match": "exact", "bssid": HIDDEN, "inventory_class": "managed"}
+        def report():
+            self.write(v.CLIENTS_PATH, {LAPTOP: row})
+            return v.snapshot(self.now)["clients"][0]
+        self.assertFalse(report()["name"])
+        row["identity"] = {"schema": 1, "display_name": "Cart", "source": "router",
+                           "hostname_last_seen": 123, "hostname_expires_at": self.now + 300}
+        named = report()
+        self.assertEqual((named["name"], named["name_from"], named["name_seen"]), ("Cart", "router", 123))
+        self.assertEqual(named["name_expires"], self.now + 300)
+        with self.assertRaisesRegex(ValueError, "previous customer"):
+            v.update_settings({"inventory": {"bssid": HIDDEN, "scope": "next", "class": "managed"}})
+        row["identity"]["hostname_expires_at"] = self.now - 5
+        self.assertFalse(report()["name"])
+        row["identity"]["hostname_expires_at"] = self.now + 300
+        row["identity"]["schema"] = 2
+        self.assertFalse(report()["name"])
+        row["identity"]["schema"] = 1
+        v.update_settings({"inventory": {"bssid": HIDDEN, "scope": None}})
+        self.assertFalse(report()["name"])
+
     def test_update_settings(self):
         out = v.update_settings({"own_ssids": ["Office WiFi", "Lab"], "profile": "troubleshoot",
                                  "trust": NEIGHBOUR.upper()})
@@ -330,6 +389,28 @@ class PatchTest(unittest.TestCase):
         self.assertEqual(v.updates(self.now)["requested_at"], cfg["update_check_request"]["at"])
         with self.assertRaises(ValueError):
             v.update_settings({"check_updates": "yes"})
+
+    def test_monitoring_and_settings_are_independent(self):
+        web = Path(RAGNAR_DIR) / "web"
+        html = (web / "index_modern.html").read_text(encoding="utf-8")
+        js = (web / "scripts" / "heimdallr.js").read_text(encoding="utf-8")
+        tabs = [html.index('id="heimdallr-nav-' + tab + '"')
+                for tab in ("timeline", "monitoring", "settings")]
+        self.assertEqual(tabs, sorted(tabs))
+        monitoring, settings = html.split('id="heimdallr-pane-monitoring"')[1].split(
+            'id="heimdallr-pane-settings"')
+        for field in ("networks", "watch", "ignore"):
+            self.assertIn("heimdallr-set-" + field, monitoring)
+            self.assertNotIn("heimdallr-set-" + field, settings)
+        self.assertLess(settings.index("heimdallr-inventory-summary"), settings.index("heimdallr-upd-auto"))
+        lists = js.split("function saveHeimdallrMonitoring()")[1].split("\n}")[0]
+        global_settings = js.split("function saveHeimdallrSettings()")[1].split("\n}")[0]
+        for key in ("own_ssids:", "watch:", "ignore:"):
+            self.assertIn(key, lists)
+            self.assertNotIn(key, global_settings)
+        for key in ("profile,", "focus_own_channels:", "focus_sweep:", "watch_handshakes:", "pnl_check:"):
+            self.assertIn(key, global_settings)
+            self.assertNotIn(key, lists)
 
     def test_updates_cards_and_route(self):
         web = Path(RAGNAR_DIR) / "web"

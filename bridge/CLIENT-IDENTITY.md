@@ -138,10 +138,11 @@ Legacy `name` and `match` retain their existing semantics and may contain
 older display text. ClientBook uses its existing save interval, 30-day cutoff
 on load and Start fresh action.
 
-## Ragnar patch 0.20.0 checklist
+## Ragnar patch 0.20.0 compatibility checklist
 
-The current 0.19.0 patch reads legacy `name` and `match` through
-`_pmf_report`. The following work is planned for the UI.
+Patch 0.19.0 reads legacy `name` and `match` through `_pmf_report`.
+Patch 0.20.0 adds local inventory to Access Points and PMF Readiness.
+Use these checks when validating the upgrade.
 
 - Show the effective classification separately from ownership. Gate editing
   on Bridge 0.23.0 or newer. For older records with no class, preserve

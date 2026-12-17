@@ -1,5 +1,23 @@
 # Ragnar patch: Heimdallr Nodes tab
 
+## Local client inventory (patch 0.20.0)
+
+With Bridge 0.23.0 or newer, open **Access Points** and find the radio
+by BSSID. Choose **Manage** for an authorized customer radio or **Map
+inventory** for a trusted radio. Enter the stem of an existing
+[local inventory export](../bridge/CLIENT-IDENTITY.md#optional-offline-imports).
+The Bridge reads the files on the Pi. The browser never uploads them.
+
+Trust and inventory have separate controls. Explicit distrust blocks
+imports. A trusted radio stays trusted when its mapping is removed.
+Use **Remove management** to revoke customer inventory access. Before
+switching customers, allow the Bridge to clear the old names. Removing
+management leaves the files on disk.
+
+**PMF Readiness** keeps the MAC visible alongside the selected label,
+source and available observation or expiry times. Managed rows without
+eligible names show **MAC only**. Earlier bridges retain their legacy view.
+
 `heimdallr-nodes.patch` adds a **Heimdallr Nodes** tab under **Ragnar Mesh**, next to CYD Nodes. It's a prototype of what we'd propose upstream to PierreGode/Ragnar.
 
 It modifies Ragnar's own source, so it is under **Ragnar's licence**, not this repository's MIT licence, and it is an unofficial proposal, not official Ragnar. See [NOTICE.md](NOTICE.md).
@@ -10,9 +28,9 @@ It modifies Ragnar's own source, so it is under **Ragnar's licence**, not this r
 
 | File | Change |
 |---|---|
-| `heimdallr_view.py` (new) | Reads the files the Heimdallr bridge already writes: `/var/lib/heimdallr/status.json`, `aps.json`, `clients.json`, `trusted.json`, `timeline.json`, and the last findings in `/var/log/ragnar/heimdallr.jsonl`. Works out PMF readiness per device and network. Its only write is the bridge config, from the Settings section. Costs nothing when Heimdallr isn't installed. |
+| `heimdallr_view.py` (new) | Reads the files the Heimdallr bridge already writes: `/var/lib/heimdallr/status.json`, `aps.json`, `clients.json`, `trusted.json`, `timeline.json`, and the last findings in `/var/log/ragnar/heimdallr.jsonl`. Works out PMF readiness per device and network. Its only write is the bridge config, from the Heimdallr controls. Costs nothing when Heimdallr isn't installed. |
 | `watchtower.py` | Adds Heimdallr to Watchtower's known sources, so its findings are labelled "Heimdallr (2.4/5 GHz deauth sensor)" like the CYD's. |
-| `webapp_modern.py` | Routes behind Ragnar's normal login: `GET /api/heimdallr/nodes` and `GET /api/heimdallr/timeline?mac=` (read-only); `POST /api/heimdallr/settings`, which validates and saves the Settings section, device names (`known`) one-time Forget old radios and Start fresh requests (`forget_request`, `fresh_request`) and the Findings Clear time (`findings_cleared_at`) into `/etc/ragnar/heimdallr.json`, keeping any other keys (the bridge applies it within a few seconds); `POST /api/ai/heimdallr-explain`, which sends one finding's or one device's evidence to Ragnar's AI; and `POST /api/ai/heimdallr-pmf-plan`, which asks it for a plan to require PMF on one network. `_build_ai_posture()` and `/api/ai/wifidef-analyze` add a compact Heimdallr block (`heimdallr_view.posture_summary()`) to the Dashboard's AI posture data. Also two read-only chat tools in the route table (`get_heimdallr`, `get_heimdallr_device`). |
+| `webapp_modern.py` | Routes behind Ragnar's normal login: `GET /api/heimdallr/nodes` and `GET /api/heimdallr/timeline?mac=` (read-only); `POST /api/heimdallr/settings`, which validates and saves Monitoring and Settings, device names (`known`) one-time Forget old radios and Start fresh requests (`forget_request`, `fresh_request`) and the Findings Clear time (`findings_cleared_at`) into `/etc/ragnar/heimdallr.json`, keeping any other keys (the bridge applies it within a few seconds); `POST /api/ai/heimdallr-explain`, which sends one finding's or one device's evidence to Ragnar's AI; and `POST /api/ai/heimdallr-pmf-plan`, which asks it for a plan to require PMF on one network. `_build_ai_posture()` and `/api/ai/wifidef-analyze` add a compact Heimdallr block (`heimdallr_view.posture_summary()`) to the Dashboard's AI posture data. Also two read-only chat tools in the route table (`get_heimdallr`, `get_heimdallr_device`). |
 | `ai_service.py` | `analyze_heimdallr()` explains a finding or a device's history and `analyze_pmf_plan()` writes a PMF rollout plan for one network, under Readiness and Blockers sections Heimdallr writes itself; `analyze_security_posture()` (the Dashboard's *Passive Monitoring & Wi-Fi Defense* card) gains a **Wi-Fi sensor** section when a Heimdallr block is present, and is unchanged otherwise; `analyze_wifi_defense()` (Analyze with AI on the Wi-Fi Defense page) gains a **Heimdallr sensor** section the same way; written like Ragnar's other analyses (cached, same language setting, works with OpenAI or a self-hosted model). Heimdallr's calls use Ragnar's own AI timeout (3 minutes, one retry), long enough for a self-hosted model busy with Ragnar's other AI requests. |
 | `ai_chat.py` | The two chat tools and their result shaping, sized for small local models. MAC addresses are shortened to their last three bytes. |
 | `docs/heimdallr.md` (new) | What Heimdallr is, its sections and findings, so the chat's documentation search can answer questions about it. |
@@ -26,7 +44,7 @@ It modifies Ragnar's own source, so it is under **Ragnar's licence**, not this r
 The tab has two boxes:
 1. **Header box, always visible:**
    - the title and Refresh
-   - bubble buttons for **Findings**, **Access Points**, **PMF Readiness**, **Timeline** and **Settings**, with count badges (red for devices at risk or untrusted radios)
+   - bubble buttons for **Findings**, **Access Points**, **PMF Readiness**, **Timeline**, **Monitoring** and **Settings**, with count badges (red for devices at risk or untrusted radios)
    - the description
    - each node's status: status dot, name, port, firmware, last heard, and tiles for management frames and deauths ("since" the sensor started), APs, findings in the last 24 hours, channel and alert profile
    - a version line: `Heimdallr: tab 0.13.0 · bridge 0.10.0 · firmware 0.6.0` ("not reported" when the bridge or sensor hasn't said)
@@ -36,7 +54,8 @@ The tab has two boxes:
    - **PMF Readiness:** devices seen joining, by network, with tiles for ready / would lose Wi-Fi / unknown / open, an "at risk only" filter, and **Plan with AI** for the picked network.
    - Unnamed devices (in PMF Readiness and Timeline) get an ⓘ hint on identifying them, and a **Name** button for devices Ragnar hasn't found; the name is saved in Heimdallr's config and shows at once. A name from Ragnar's Asset Inventory takes over once Ragnar finds the device.
    - **Timeline:** each device's joins, roams and disconnects with reasons, with **Explain with AI** for the selected device.
-   - **Settings:** your networks (ticked from the networks the sensor has heard), alert profile, listening only on your channels, and watch and ignore lists; and **Start fresh**, which forgets what the bridge learned and learns your networks' radios again for 15 minutes. Its badge counts radios broadcasting your network names that aren't trusted.
+   - **Monitoring** lets you select your networks and edit the watch and ignore lists. The badge counts untrusted radios broadcasting your network names.
+   - **Settings** holds the alert profile, channel focus, sensor checks, inventory summary, updates and **Start fresh**, which forgets what the bridge learned and learns your networks' radios again for 15 minutes.
    - In **Access Points**, a "Your networks only" toggle and a **Yours?** column with Trust and Untrust buttons; untrusted radios are listed first. A radio whose address follows the pattern of one of your trusted radios gets a hint ("looks like another network of your AP: check, then Trust", "your AP's hidden network", or "a network of your AP" for a named network that isn't yours); it is never trusted automatically. **Forget old radios** (15 min / 1 h / 1 day) asks the bridge to drop radios it hasn't heard for that long, such as networks you've switched off; the count next to the heading says how many went. A **Last heard** column shows when each radio was last reported, and with firmware 0.4.0, "stopped beaconing …" while a radio is silent and "restarted … (down N s)" for an hour after it comes back. Explain's signal check uses the radio's signal baseline when there is one, and a **Restart check** fact says when the AP restarted near the finding.
 
 The browser remembers the last section opened.

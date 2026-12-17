@@ -505,10 +505,10 @@ index 124c390..c4da037 100755
          return resp
 diff --git a/docs/heimdallr.md b/docs/heimdallr.md
 new file mode 100644
-index 0000000..8a5dded
+index 0000000..0da4d84
 --- /dev/null
 +++ b/docs/heimdallr.md
-@@ -0,0 +1,211 @@
+@@ -0,0 +1,212 @@
 +# Heimdallr — passive 2.4/5 GHz deauth sensor
 +
 +Heimdallr is a **passive Wi-Fi sensor**: a Seeed XIAO ESP32-C5 cabled to the Pi
@@ -553,8 +553,9 @@ index 0000000..8a5dded
 +  your AP or controller's client list or its own web page, then give it a
 +  name with **Name** (saved in Heimdallr's config). A device you can't
 +  account for should be treated as possibly unauthorized.
-+- **Settings** — your networks, the alert profile, channel focus, and the
-+  watch / ignore lists. While focused, the **slow sweep** (on unless you turn
++- **Monitoring** — select your networks and edit the watch and ignore lists.
++  The badge counts untrusted radios using your network names.
++- **Settings** — alert profile, channel focus, sensor checks and updates. While focused, the **slow sweep** (on unless you turn
 +  it off) still visits one other channel every 10 seconds, so an impersonator
 +  of your network on another channel is heard within a few minutes; it needs
 +  firmware 0.5.0 or later. Saved to `/etc/ragnar/heimdallr.json`; the bridge
@@ -1119,10 +1120,10 @@ index 0000000..8fdcf5d
 +    return note_deep_cards(mark_neighbour_twins(result), raw)
 diff --git a/heimdallr_view.py b/heimdallr_view.py
 new file mode 100644
-index 0000000..8dc51ad
+index 0000000..cc4bdac
 --- /dev/null
 +++ b/heimdallr_view.py
-@@ -0,0 +1,1897 @@
+@@ -0,0 +1,2011 @@
 +#!/usr/bin/env python3
 +"""heimdallr_view.py — read-only view of Heimdallr sensor nodes for the Mesh tab.
 +
@@ -1151,7 +1152,7 @@ index 0000000..8dc51ad
 +import time
 +
 +# Version of this Heimdallr patch to Ragnar (heimdallr_bridge --report reads it).
-+VERSION = '0.19.0'
++VERSION = '0.20.0'
 +
 +STATUS_PATH = '/var/lib/heimdallr/status.json'
 +APS_PATH = '/var/lib/heimdallr/aps.json'
@@ -1268,7 +1269,36 @@ index 0000000..8dc51ad
 +    return 'at_risk'                     # would be refused if the network required PMF
 +
 +
-+def _pmf_report(raw_clients, raw_aps, known=None):
++def _inventory_supported(status):
++    return isinstance(status, dict) and (_ver(status.get('bridge_version')) or ()) >= (0, 23, 0)
++
++
++def _inventory_radios(cfg, learned):
++    """Effective inventory permissions, independent of SSID ownership."""
++    cfg = cfg if isinstance(cfg, dict) else {}
++    def canonical(value):
++        return value.strip().lower().replace('-', ':') if isinstance(value, str) else ''
++    def addresses(key):
++        raw = cfg.get(key)
++        return {canonical(x) for x in raw} if isinstance(raw, list) else set()
++    managed = addresses('managed_bssids')
++    trusted = addresses('trusted_bssids') | set(learned)
++    blocked = addresses('distrusted_bssids')
++    raw = cfg.get('client_inventory')
++    scopes = {canonical(k): v for k, v in raw.items() if isinstance(v, str)
++              and re.fullmatch(r'[a-zA-Z0-9_-]{1,48}', v)} if isinstance(raw, dict) else {}
++    result = {}
++    for ap in managed | trusted | blocked | set(scopes):
++        if not _MAC_RE.fullmatch(ap) or int(ap[:2], 16) & 1 or ap.startswith('00:00:'):
++            continue
++        kind = ('unmanaged' if ap in blocked else 'trusted' if ap in trusted
++                else 'managed' if ap in managed else 'unmanaged')
++        result[ap] = {'class': kind, 'managed': ap in managed, 'blocked': ap in blocked,
++                      'scope': scopes.get(ap)}
++    return result
++
++
++def _pmf_report(raw_clients, raw_aps, known=None, inventory=None):
 +    clients, nets = [], {}
 +    for mac, c in raw_clients.items():
 +        if not isinstance(c, dict):
@@ -1277,7 +1307,39 @@ index 0000000..8dc51ad
 +        state = _readiness(c, ap.get('pmf') if isinstance(ap, dict) else None)
 +        ssid = c.get('ssid') or ''
 +        name, name_from, hint = _naming(mac, c.get('name') or '', c.get('match') or '', known or {})
++        extra = {}
++        recorded = c.get('inventory_class')
++        if recorded == 'managed':
++            name, name_from, hint = '', '', ''
++            extra['scoped'] = True
++        if inventory is not None:
++            radio = inventory.get(c.get('bssid'), {})
++            kind = radio.get('class', 'unmanaged')
++            if kind == 'managed':
++                name, name_from, hint = '', '', ''
++                extra['scoped'] = True
++            if recorded in ('trusted', 'managed', 'unmanaged'):
++                extra['inventory_class'] = kind
++            item = c.get('identity')
++            if (recorded == kind and kind in ('trusted', 'managed')
++                    and isinstance(item, dict) and item.get('schema') == 1):
++                source = item.get('source')
++                allowed = ('dhcp', 'router', 'discovery') if radio.get('scope') else ()
++                if kind == 'trusted':
++                    allowed += ('config', 'ragnar_label', 'ragnar_hostname')
++                display = item.get('display_name')
++                expiry = item.get('hostname_expires_at')
++                expired = (source in ('dhcp', 'router', 'discovery') and
++                           isinstance(expiry, (float, int)) and expiry <= time.time())
++                if not expired and source in allowed and isinstance(display, str) and display.strip():
++                    name, name_from, hint = display[:253], source, ''
++                    if source in ('dhcp', 'router', 'discovery'):
++                        extra['name_seen'] = item.get('hostname_last_seen')
++                        extra['name_expires'] = item.get('hostname_expires_at')
++                    elif source == 'ragnar_hostname':
++                        extra['inventory_seen'] = item.get('inventory_last_seen')
 +        clients.append({
++            **extra,
 +            'mac': mac,
 +            'name': name,
 +            'name_from': name_from,
@@ -1580,11 +1642,56 @@ index 0000000..8dc51ad
 +    return out
 +
 +
++def _edit_inventory(cfg, change):
++    if not _inventory_supported(_read_json(STATUS_PATH)):
++        raise ValueError('Inventory settings require Bridge 0.23.0 or newer')
++    if not isinstance(change, dict):
++        raise ValueError('Expected a radio inventory change')
++    ap = change.get('bssid')
++    scope = change.get('scope')
++    if (not isinstance(ap, str) or not _MAC_RE.fullmatch(ap) or int(ap[:2], 16) & 1
++            or ap.startswith('00:00:')):
++        raise ValueError('Select one valid radio')
++    if 'scope' not in change or (scope is not None and (
++            not isinstance(scope, str) or not re.fullmatch(r'[a-zA-Z0-9_-]{1,48}', scope))):
++        raise ValueError('Use 1–48 letters, digits, underscores or hyphens for the file stem')
++    raw = cfg.get('client_inventory', {})
++    managed = cfg.get('managed_bssids', [])
++    if not isinstance(raw, dict) or not isinstance(managed, list):
++        raise ValueError('Check client_inventory and managed_bssids in the Bridge config')
++    trust = _read_json(TRUST_PATH)
++    learned = trust.get('learned') if isinstance(trust, dict) else None
++    radio = _inventory_radios(cfg, learned if isinstance(learned, dict) else {}).get(ap, {})
++    if scope is not None:
++        aps = _read_json(APS_PATH)
++        if not isinstance(aps, dict) or ap not in aps:
++            raise ValueError('Select a radio in Access Points')
++        if radio.get('blocked'):
++            raise ValueError('Explicit distrust blocks inventory enrichment')
++        if change.get('class') != radio.get('class', 'unmanaged'):
++            raise ValueError('Radio classification changed. Refresh and try again.')
++        if scope != radio.get('scope'):
++            clients = _read_json(CLIENTS_PATH)
++            if isinstance(clients, dict) and any(
++                    isinstance(c, dict) and c.get('bssid') == ap and c.get('inventory_class') == 'managed'
++                    and c.get('identity') for c in clients.values()):
++                raise ValueError('Remove management first and wait for the Bridge to clear the previous customer names.')
++    def other(key):
++        return not isinstance(key, str) or key.strip().lower().replace('-', ':') != ap
++    mapping = {k: v for k, v in raw.items() if other(k)}
++    managed = [k for k in managed if other(k)]
++    if scope is not None:
++        mapping[ap] = scope
++        if radio.get('class') != 'trusted':
++            managed.append(ap)
++    cfg.update(client_inventory=mapping, managed_bssids=managed)
++
++
 +def update_settings(payload, path=None):
 +    """Validate and merge settings into the bridge config; returns the new settings.
 +    Keys (all optional): own_ssids, profile, focus_own_channels, focus_sweep, watch_handshakes,
 +    pnl_check, check_updates, check_updates_now, watch, ignore,
-+    and the single actions trust / untrust (one BSSID). Other config keys are
++    and the single actions trust / untrust or inventory (one BSSID). Other config keys are
 +    kept as they are. Raises ValueError for invalid input."""
 +    path = path or CONFIG_PATH
 +    if not isinstance(payload, dict):
@@ -1595,6 +1702,11 @@ index 0000000..8dc51ad
 +            raise ValueError('%s is not valid JSON; fix or remove it first' % path)
 +        cfg = {}
 +    alerts = cfg.get('alerts') if isinstance(cfg.get('alerts'), dict) else {}
++
++    if 'inventory' in payload:
++        if len(payload) != 1:
++            raise ValueError('Save inventory separately from other settings')
++        _edit_inventory(cfg, payload['inventory'])
 +
 +    if 'own_ssids' in payload:
 +        ssids = payload['own_ssids']
@@ -1680,8 +1792,9 @@ index 0000000..8dc51ad
 +                trusted = [m for m in trusted if m != mac]
 +                if mac not in distrusted:
 +                    distrusted.append(mac)
-+    cfg['trusted_bssids'] = trusted
-+    cfg['distrusted_bssids'] = distrusted
++    if 'inventory' not in payload:
++        cfg['trusted_bssids'] = trusted
++        cfg['distrusted_bssids'] = distrusted
 +    if alerts:
 +        cfg['alerts'] = alerts
 +
@@ -2937,6 +3050,7 @@ index 0000000..8dc51ad
 +    learned = trust.get('learned') if isinstance(trust, dict) and isinstance(trust.get('learned'), dict) else {}
 +
 +    aps = []
++    inventory = _inventory_radios(cfg, learned) if _inventory_supported(status) else None
 +    raw = _read_json(APS_PATH)
 +    if isinstance(raw, dict):
 +        for bssid, a in raw.items():
@@ -2953,6 +3067,7 @@ index 0000000..8dc51ad
 +                'rssi': a.get('rssi'),
 +                'last_seen': a.get('last_seen'),
 +                'trust': _trust_state(bssid, a.get('ssid') or '', settings, learned),
++                'inventory': inventory.get(bssid, {'class': 'unmanaged'}) if inventory is not None else None,
 +                'gone_since': a.get('gone_since'),
 +                'last_restart': (a.get('restarts') or [None])[-1],
 +                'sec_changes': _sec_changes(a, now),
@@ -2981,7 +3096,7 @@ index 0000000..8dc51ad
 +    raw_clients = _read_json(CLIENTS_PATH)
 +    clients, networks = _pmf_report(raw_clients if isinstance(raw_clients, dict) else {},
 +                                    raw if isinstance(raw, dict) else {},
-+                                    _known_names(cfg))
++                                    _known_names(cfg), inventory)
 +
 +    ssids = {}
 +    for a in aps:
@@ -3067,7 +3182,7 @@ index 0f1ba54..72c0cc1 100755
  
  # Directories globbed for `*.jsonl`; the basename becomes the source name. This is
 diff --git a/web/index_modern.html b/web/index_modern.html
-index d8d7d89..9088384 100644
+index d8d7d89..aba1c9c 100644
 --- a/web/index_modern.html
 +++ b/web/index_modern.html
 @@ -4110,9 +4110,9 @@
@@ -3090,7 +3205,7 @@ index d8d7d89..9088384 100644
                  </div>
              </div>
  
-@@ -4845,6 +4846,250 @@
+@@ -4845,6 +4846,291 @@
                  </div>
              </div><!-- /mesh-view-cyd -->
  
@@ -3104,12 +3219,13 @@ index d8d7d89..9088384 100644
 +                        </div>
 +                        <button onclick="loadHeimdallrNodes()" class="bg-slate-700 hover:bg-slate-600 text-white px-4 py-2 rounded-lg text-sm transition-colors">Refresh</button>
 +                    </div>
-+                    <div class="flex flex-wrap items-center gap-2 mt-2 mb-3">
++                    <div id="heimdallr-nav" class="flex flex-wrap items-center gap-2 mt-2 mb-3">
 +                        <button id="heimdallr-nav-findings" onclick="showHeimdallrPane('findings')" class="px-3 py-1.5 rounded-lg text-sm bg-slate-700 text-gray-300 hover:text-white transition-colors">Findings<span id="heimdallr-badge-findings" class="hidden ml-1.5 text-xs bg-slate-600 text-white px-1.5 rounded-full">0</span></button>
 +                        <button id="heimdallr-nav-aps" onclick="showHeimdallrPane('aps')" class="px-3 py-1.5 rounded-lg text-sm bg-slate-700 text-gray-300 hover:text-white transition-colors">Access Points<span id="heimdallr-badge-aps" class="hidden ml-1.5 text-xs bg-slate-600 text-white px-1.5 rounded-full">0</span></button>
 +                        <button id="heimdallr-nav-pmf" onclick="showHeimdallrPane('pmf')" class="px-3 py-1.5 rounded-lg text-sm bg-slate-700 text-gray-300 hover:text-white transition-colors">PMF Readiness<span id="heimdallr-badge-pmf" class="hidden ml-1.5 text-xs bg-red-500 text-white font-bold px-1.5 rounded-full">0</span></button>
 +                        <button id="heimdallr-nav-timeline" onclick="showHeimdallrPane('timeline')" class="px-3 py-1.5 rounded-lg text-sm bg-slate-700 text-gray-300 hover:text-white transition-colors">Timeline</button>
-+                        <button id="heimdallr-nav-settings" onclick="showHeimdallrPane('settings')" class="px-3 py-1.5 rounded-lg text-sm bg-slate-700 text-gray-300 hover:text-white transition-colors">Settings<span id="heimdallr-badge-settings" class="hidden ml-1.5 text-xs bg-red-500 text-white font-bold px-1.5 rounded-full">0</span></button>
++                        <button id="heimdallr-nav-monitoring" onclick="showHeimdallrPane('monitoring')" class="px-3 py-1.5 rounded-lg text-sm bg-slate-700 text-gray-300 hover:text-white transition-colors">Monitoring<span id="heimdallr-badge-monitoring" class="hidden ml-1.5 text-xs bg-red-500 text-white font-bold px-1.5 rounded-full">0</span></button>
++                        <button id="heimdallr-nav-settings" onclick="showHeimdallrPane('settings')" class="px-3 py-1.5 rounded-lg text-sm bg-slate-700 text-gray-300 hover:text-white transition-colors">Settings</button>
 +                    </div>
 +                    <p class="text-sm text-gray-400 mb-4">Passive deauth/disassoc sensors (Seeed XIAO ESP32-C5, 2.4 and 5&nbsp;GHz) cabled to this Pi over USB. Each reports every deauth with its sender, target, reason and signal, learns nearby APs from their beacons, and records which devices support PMF as they join. The Heimdallr bridge service names devices from Ragnar's own data and sends findings to Watchtower. Passive: it never transmits.</p>
 +                    <div id="heimdallr-nodes-list" class="bg-slate-800/40 border border-slate-700 rounded-lg divide-y divide-slate-700/50"><p class="text-gray-500 text-sm p-4">Loading…</p></div>
@@ -3137,6 +3253,29 @@ index d8d7d89..9088384 100644
 +                        <div id="heimdallr-findings" class="bg-slate-800/40 border border-slate-700 rounded-lg divide-y divide-slate-700/50"><p class="text-gray-500 text-sm p-4">None yet.</p></div>
 +                    </div>
 +
++                    <style>
++                        #heimdallr-pane-aps table,#heimdallr-pane-pmf table {word-break:normal;overflow-wrap:normal}
++                        #heimdallr-pane-aps th,#heimdallr-pane-pmf th,#heimdallr-aps-body td:last-child,#heimdallr-pmf-body td:last-child{white-space:nowrap}
++                        #heimdallr-pmf-body td:first-child>div{white-space:normal;max-width:26rem}
++                        @media(max-width:760px){
++                            #heimdallr-nav{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
++                            #heimdallr-nav button{min-height:40px;padding:6px 4px}
++                        :is(#heimdallr-pane-aps,#heimdallr-pane-pmf) table,
++                        :is(#heimdallr-pane-aps,#heimdallr-pane-pmf) tbody{display:block}
++                        :is(#heimdallr-pane-aps,#heimdallr-pane-pmf) thead{position:absolute;clip-path:inset(50%);height:1px;width:1px;overflow:hidden}
++                        :is(#heimdallr-aps-body,#heimdallr-pmf-body) tr {display:flex;flex-wrap:wrap;gap:5px 12px;padding:13px 0;align-items:baseline}
++                        :is(#heimdallr-aps-body,#heimdallr-pmf-body) tr td {padding:0;white-space:normal;overflow-wrap:anywhere;font-size:12px}
++                        :is(#heimdallr-aps-body,#heimdallr-pmf-body) tr td:first-child {font-size:15px;font-weight:600;flex-basis:100%}
++                        #heimdallr-aps-body tr td:nth-child(2),#heimdallr-pmf-body tr td:nth-child(2){flex-basis:100%}
++                        :is(#heimdallr-aps-body,#heimdallr-pmf-body) tr td:last-child{order:5;flex-basis:100%}
++                        #heimdallr-aps-body td:nth-child(4)::before{content:'Ch '}
++                        #heimdallr-aps-body td:nth-child(6)::before{content:'PMF '}
++                        #heimdallr-aps-body td:last-child::before{content:'BSSID '}
++                        #heimdallr-pmf-body td:last-child::before{content:'MAC '}
++                        #heimdallr-pmf-body td:first-child>div{font-weight:400;margin-top:4px}
++                        #heimdallr-aps-body button,#heimdallr-pmf-body button{padding:5px 7px;margin-top:3px}
++                        }
++                    </style>
 +                    <div id="heimdallr-pane-aps" class="hidden">
 +                        <div id="heimdallr-card" class="hidden mb-4 bg-slate-800/40 border border-slate-700 rounded-lg p-3">
 +                            <div class="flex items-center justify-between gap-2 mb-2 flex-wrap">
@@ -3208,63 +3347,80 @@ index d8d7d89..9088384 100644
 +                        </div>
 +                    </div>
 +
-+                    <div id="heimdallr-pane-settings" class="hidden">
-+                        <h4 class="font-semibold mb-1">Settings <span class="text-xs text-gray-500 font-normal">— saved to the Heimdallr bridge; applied within a few seconds, no restart</span></h4>
-+                        <p id="heimdallr-settings-readonly" class="hidden text-sm text-amber-400 mb-3">Ragnar can't write the Heimdallr config on this unit, so these settings are read-only here.</p>
++                    <div id="heimdallr-pane-monitoring" class="hidden">
++                        <h4 class="font-semibold mb-1">Monitoring <span class="text-xs text-gray-400 font-normal">— saved to the Heimdallr bridge; applied within a few seconds, no restart</span></h4>
++                        <p id="heimdallr-monitoring-readonly" class="hidden text-sm text-amber-400 mb-3">Ragnar can't write the Heimdallr config on this unit, so these settings are read-only here.</p>
 +
 +                        <div class="mt-4">
 +                            <div class="font-semibold text-sm mb-1">Your networks</div>
-+                            <p class="text-xs text-gray-500 mb-2">Tick the networks that are yours. Radios already broadcasting them are trusted, and so is any heard in the next 15 minutes. After that, any other radio broadcasting one of your network names raises a <span class="text-red-400">high "evil twin"</span> finding. A new radio on one of your existing APs is trusted automatically. Review trust in <a href="#" onclick="showHeimdallrPane('aps'); return false;" class="text-sky-400 hover:underline">Access Points</a>.</p>
++                            <p class="text-xs text-gray-400 mb-2">Tick the networks that are yours. Radios already broadcasting them are trusted, and so is any heard in the next 15 minutes. After that, any other radio broadcasting one of your network names raises a <span class="text-red-400">high "evil twin"</span> finding. A new radio on one of your existing APs is trusted automatically. Review trust in <a href="#" onclick="showHeimdallrPane('aps'); return false;" class="text-sky-400 hover:underline">Access Points</a>.</p>
 +                            <div id="heimdallr-set-networks" class="grid grid-cols-1 md:grid-cols-2 gap-1 bg-slate-800/40 border border-slate-700 rounded-lg p-3 max-h-64 overflow-y-auto"></div>
 +                            <p id="heimdallr-set-learning" class="text-xs text-sky-400 mt-1"></p>
-+                        </div>
-+
-+                        <div class="mt-4">
-+                            <div class="font-semibold text-sm mb-1">Alert profile</div>
-+                            <div class="flex flex-col gap-1 text-sm">
-+                                <label class="flex items-start gap-2 cursor-pointer"><input type="radio" name="heimdallr-set-profile" value="alert" class="mt-1">
-+                                    <span><span class="text-gray-200">Alert</span> <span class="text-gray-500">— broadcast deauths and floods only. Normal disconnects and roaming stay out of Watchtower.</span></span></label>
-+                                <label class="flex items-start gap-2 cursor-pointer"><input type="radio" name="heimdallr-set-profile" value="troubleshoot" class="mt-1">
-+                                    <span><span class="text-gray-200">Troubleshoot</span> <span class="text-gray-500">— also every disconnect, with names and the reason in plain English. For chasing drop-outs and roaming problems.</span></span></label>
-+                                <label class="flex items-start gap-2 cursor-pointer"><input type="radio" name="heimdallr-set-profile" value="off" class="mt-1">
-+                                    <span><span class="text-gray-200">Off</span> <span class="text-gray-500">— nothing to Watchtower; frames are still logged.</span></span></label>
-+                            </div>
-+                        </div>
-+
-+                        <div class="mt-4">
-+                            <label class="flex items-start gap-2 text-sm cursor-pointer"><input id="heimdallr-set-focus" type="checkbox" class="mt-1 rounded bg-slate-900 border-slate-700">
-+                                <span><span class="text-gray-200">Listen only on your networks' channels</span> <span class="text-gray-500">— deauth attacks on your network happen on your APs' channels, so the sensor catches far more of them. Other channels are only heard by the sweep below; turning this off restores its previous channel list.</span></span></label>
-+                            <p id="heimdallr-set-focus-now" class="text-xs text-gray-500 mt-1 ml-6"></p>
-+                            <label class="flex items-start gap-2 text-sm cursor-pointer mt-2 ml-6"><input id="heimdallr-set-sweep" type="checkbox" class="mt-1 rounded bg-slate-900 border-slate-700">
-+                                <span><span class="text-gray-200">Still sweep the other channels, slowly</span> <span class="text-gray-500">— while focused, visit one other channel every 10 seconds, so an impersonator of your network on another channel is still heard, within a few minutes. Costs your channels about 2.5% of listening time. Turn it off only while chasing a problem on your channels.</span></span></label>
-+                            <p id="heimdallr-set-sweep-now" class="text-xs text-gray-500 mt-1 ml-12"></p>
-+                        </div>
-+
-+                        <div class="mt-4">
-+                            <label class="flex items-start gap-2 text-sm cursor-pointer"><input id="heimdallr-set-handshakes" type="checkbox" class="mt-1 rounded bg-slate-900 border-slate-700">
-+                                <span><span class="text-gray-200">Watch handshakes</span> <span class="text-gray-500">— alerts when someone grabs your network's PMKID or forces devices to reconnect to capture their handshake (both are ways to crack the Wi-Fi password offline). The sensor sends only which handshake message it heard, never anything crackable.</span></span></label>
-+                            <label class="flex items-start gap-2 text-sm cursor-pointer mt-2"><input id="heimdallr-set-pnl" type="checkbox" class="mt-1 rounded bg-slate-900 border-slate-700">
-+                                <span><span class="text-gray-200">Check for leaked saved-network names</span> <span class="text-gray-500">— off by default. Reports when one of your devices asks for 4 or more networks that aren't yours by name, which is what an evil twin needs to lure it. Reads only your own devices' requests; also lets a Wi-Fi Defense deep scan with the sensor check every nearby device.</span></span></label>
-+                            <p id="heimdallr-set-deep-now" class="text-xs text-gray-500 mt-1 ml-6"></p>
 +                        </div>
 +
 +                        <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mt-4">
 +                            <div>
 +                                <div class="font-semibold text-sm mb-1">Watch list</div>
-+                                <p class="text-xs text-gray-500 mb-1">Devices whose every disconnect is reported (as low), in any profile but Off. One MAC address or prefix per line.</p>
++                                <p class="text-xs text-gray-400 mb-1">Devices whose every disconnect is reported (as low), in any profile but Off. One MAC address or prefix per line.</p>
 +                                <textarea id="heimdallr-set-watch" rows="4" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-sm font-mono" placeholder="aa:bb:cc:dd:ee:ff"></textarea>
 +                            </div>
 +                            <div>
 +                                <div class="font-semibold text-sm mb-1">Ignore list</div>
-+                                <p class="text-xs text-gray-500 mb-1">Devices never reported (frames are still logged). One MAC address or prefix per line.</p>
++                                <p class="text-xs text-gray-400 mb-1">Devices never reported (frames are still logged). One MAC address or prefix per line.</p>
 +                                <textarea id="heimdallr-set-ignore" rows="4" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-sm font-mono" placeholder="aa:bb:cc"></textarea>
 +                            </div>
++                        </div>
++
++                        <div class="flex items-center gap-3 mt-4 flex-wrap">
++                            <button id="heimdallr-monitoring-save" onclick="saveHeimdallrMonitoring()" class="bg-Ragnar-600 hover:bg-Ragnar-700 text-white px-4 py-2 rounded-lg text-sm transition-colors">Save monitoring</button>
++                            <button onclick="renderHeimdallrMonitoring(true)" class="bg-slate-700 hover:bg-slate-600 text-white px-4 py-2 rounded-lg text-sm transition-colors">Undo changes</button>
++                            <span id="heimdallr-monitoring-msg" class="text-sm"></span>
++                        </div>
++                    </div>
++
++                    <div id="heimdallr-pane-settings" class="hidden">
++                        <h4 class="font-semibold mb-1">Global settings <span class="text-xs text-gray-400 font-normal">— saved to the Heimdallr bridge; applied within a few seconds, no restart</span></h4>
++                        <p id="heimdallr-settings-readonly" class="hidden text-sm text-amber-400 mb-3">Ragnar can't write the Heimdallr config on this unit, so these settings are read-only here.</p>
++
++                        <div class="mt-4">
++                            <div class="font-semibold text-sm mb-1">Alert profile</div>
++                            <div class="flex flex-col gap-1 text-sm">
++                                <label class="flex items-start gap-2 cursor-pointer"><input type="radio" name="heimdallr-set-profile" value="alert" class="mt-1">
++                                    <span><span class="text-gray-200">Alert</span> <span class="text-gray-400">— broadcast deauths and floods only. Normal disconnects and roaming stay out of Watchtower.</span></span></label>
++                                <label class="flex items-start gap-2 cursor-pointer"><input type="radio" name="heimdallr-set-profile" value="troubleshoot" class="mt-1">
++                                    <span><span class="text-gray-200">Troubleshoot</span> <span class="text-gray-400">— also every disconnect, with names and the reason in plain English. For chasing drop-outs and roaming problems.</span></span></label>
++                                <label class="flex items-start gap-2 cursor-pointer"><input type="radio" name="heimdallr-set-profile" value="off" class="mt-1">
++                                    <span><span class="text-gray-200">Off</span> <span class="text-gray-400">— nothing to Watchtower; frames are still logged.</span></span></label>
++                            </div>
++                        </div>
++
++                        <div class="mt-4">
++                            <label class="flex items-start gap-2 text-sm cursor-pointer"><input id="heimdallr-set-focus" type="checkbox" class="mt-1 rounded bg-slate-900 border-slate-700">
++                                <span><span class="text-gray-200">Listen only on your networks' channels</span> <span class="text-gray-400">— deauth attacks on your network happen on your APs' channels, so the sensor catches far more of them. Other channels are only heard by the sweep below; turning this off restores its previous channel list.</span></span></label>
++                            <p id="heimdallr-set-focus-now" class="text-xs text-gray-400 mt-1 ml-6"></p>
++                            <label class="flex items-start gap-2 text-sm cursor-pointer mt-2 ml-6"><input id="heimdallr-set-sweep" type="checkbox" class="mt-1 rounded bg-slate-900 border-slate-700">
++                                <span><span class="text-gray-200">Still sweep the other channels, slowly</span> <span class="text-gray-400">— while focused, visit one other channel every 10 seconds, so an impersonator of your network on another channel is still heard, within a few minutes. Costs your channels about 2.5% of listening time. Turn it off only while chasing a problem on your channels.</span></span></label>
++                            <p id="heimdallr-set-sweep-now" class="text-xs text-gray-400 mt-1 ml-12"></p>
++                        </div>
++
++                        <div class="mt-4">
++                            <label class="flex items-start gap-2 text-sm cursor-pointer"><input id="heimdallr-set-handshakes" type="checkbox" class="mt-1 rounded bg-slate-900 border-slate-700">
++                                <span><span class="text-gray-200">Watch handshakes</span> <span class="text-gray-400">— alerts when someone grabs your network's PMKID or forces devices to reconnect to capture their handshake (both are ways to crack the Wi-Fi password offline). The sensor sends only which handshake message it heard, never anything crackable.</span></span></label>
++                            <label class="flex items-start gap-2 text-sm cursor-pointer mt-2"><input id="heimdallr-set-pnl" type="checkbox" class="mt-1 rounded bg-slate-900 border-slate-700">
++                                <span><span class="text-gray-200">Check for leaked saved-network names</span> <span class="text-gray-400">— off by default. Reports when one of your devices asks for 4 or more networks that aren't yours by name, which is what an evil twin needs to lure it. Reads only your own devices' requests; also lets a Wi-Fi Defense deep scan with the sensor check every nearby device.</span></span></label>
++                            <p id="heimdallr-set-deep-now" class="text-xs text-gray-400 mt-1 ml-6"></p>
 +                        </div>
 +
 +                        <div class="flex items-center gap-3 mt-4 flex-wrap">
 +                            <button id="heimdallr-set-save" onclick="saveHeimdallrSettings()" class="bg-Ragnar-600 hover:bg-Ragnar-700 text-white px-4 py-2 rounded-lg text-sm transition-colors">Save settings</button>
 +                            <button onclick="renderHeimdallrSettings(true)" class="bg-slate-700 hover:bg-slate-600 text-white px-4 py-2 rounded-lg text-sm transition-colors">Undo changes</button>
 +                            <span id="heimdallr-set-msg" class="text-sm"></span>
++                        </div>
++
++                        <div id="heimdallr-inventory-summary" class="hidden mt-6 pt-4 border-t border-slate-700/60">
++                            <h5 class="font-semibold text-sm mb-1">Device inventory</h5>
++                            <p id="heimdallr-inventory-count" class="text-sm text-gray-300"></p>
++                            <p class="text-xs text-gray-400 mt-1">Manage local inventory mappings in <button type="button" class="text-sky-400 hover:underline" onclick="showHeimdallrPane('aps')">Access Points</button>. Managed radios can use local device names without being trusted.</p>
 +                        </div>
 +
 +                        <div class="mt-6 pt-4 border-t border-slate-700/60">
@@ -3336,12 +3492,12 @@ index d8d7d89..9088384 100644
 +                    </div>
 +                </div>
 +            </div><!-- /mesh-view-heimdallr -->
-+            <script src="/web/scripts/heimdallr.js?v=0.19.0" defer></script>
++            <script src="/web/scripts/heimdallr.js?v=0.20.0" defer></script>
 +
              <!-- File Transfer view -->
              <div id="mesh-view-transfer" class="hidden">
                  <div class="glass rounded-xl p-6">
-@@ -8517,6 +8762,7 @@
+@@ -8517,6 +8803,7 @@
                                  </svg>
                                  <span id="update-btn-text">Update System</span>
                              </button>
@@ -3351,10 +3507,10 @@ index d8d7d89..9088384 100644
  
 diff --git a/web/scripts/heimdallr.js b/web/scripts/heimdallr.js
 new file mode 100644
-index 0000000..34b8d26
+index 0000000..a88dd77
 --- /dev/null
 +++ b/web/scripts/heimdallr.js
-@@ -0,0 +1,1216 @@
+@@ -0,0 +1,1309 @@
 +// Heimdallr Nodes tab (Ragnar Mesh → Heimdallr Nodes): passive 2.4/5 GHz deauth
 +// sensors on USB, read through the Heimdallr bridge's files by heimdallr_view.py.
 +// Kept in its own file, like skyview.js, so Ragnar's own script and its cache
@@ -3386,7 +3542,7 @@ index 0000000..34b8d26
 +}
 +
 +function showHeimdallrPane(pane, quiet) {
-+    const panes = ['findings', 'aps', 'pmf', 'timeline', 'settings'];
++    const panes = ['findings', 'aps', 'pmf', 'timeline', 'monitoring', 'settings'];
 +    if (!panes.includes(pane)) pane = 'findings';
 +    if (pane !== _heimdallrPane) {
 +        // An explanation belongs to the section it was asked from.
@@ -3489,7 +3645,7 @@ index 0000000..34b8d26
 +        _heimdallrBadge('heimdallr-badge-findings', (_heimdallrData.findings || []).filter(f => !f.cleared).length);
 +        _heimdallrBadge('heimdallr-badge-aps', _heimdallrData.aps_total || 0);
 +        _heimdallrBadge('heimdallr-badge-pmf', atRisk);
-+        _heimdallrBadge('heimdallr-badge-settings', (_heimdallrData.own || {}).untrusted || 0);
++        _heimdallrBadge('heimdallr-badge-monitoring', (_heimdallrData.own || {}).untrusted || 0);
 +        _renderHeimdallrPane();
 +    }).catch(() => { box.innerHTML = '<p class="text-red-400 text-sm p-4">Failed to load Heimdallr nodes.</p>'; });
 +}
@@ -3501,6 +3657,8 @@ index 0000000..34b8d26
 +        renderHeimdallrPmf();
 +    } else if (_heimdallrPane === 'timeline') {
 +        loadHeimdallrTimeline();
++    } else if (_heimdallrPane === 'monitoring') {
++        renderHeimdallrMonitoring(false);
 +    } else if (_heimdallrPane === 'settings') {
 +        renderHeimdallrSettings(false);
 +    } else {
@@ -3660,6 +3818,52 @@ index 0000000..34b8d26
 +    return ` · forgot ${f.removed} radio${f.removed === 1 ? '' : 's'} ${_cydAgo(Math.max(0, Math.round(Date.now() / 1000 - f.applied_at)))}`;
 +}
 +
++function _heimdallrInventoryLabel(kind) {
++    const label = {trusted: 'Trusted', managed: 'Managed', unmanaged: 'Unmanaged'}[kind];
++    const color = kind === 'managed' ? 'text-blue-400' : kind === 'trusted' ? 'text-green-400' : 'text-gray-400';
++    return label ? `<span class="${color}">${escapeHtml(label)}</span>` : '';
++}
++
++function _heimdallrInventoryCell(a) {
++    const i = a.inventory;
++    if (!i) return '';
++    const controls = [];
++    const button = (label, remove) =>
++        `<button type="button" class="ml-1 px-1.5 py-0.5 rounded bg-slate-700 hover:bg-slate-600 text-white" data-radio="${escapeAttr(a.bssid)}" onclick="heimdallrInventory(this.dataset.radio, ${remove})">${label}</button>`;
++    if ((_heimdallrData || {}).settings_writable !== false) {
++        if (!i.blocked) controls.push(button(i.scope ? 'Edit mapping' : i.class === 'trusted' ? 'Map inventory' : 'Manage', false));
++        if (i.managed || i.scope) controls.push(button(i.managed ? 'Remove management' : 'Remove mapping', true));
++    }
++    const note = i.blocked ? 'Inventory blocked by distrust' : i.managed && i.class === 'trusted' ? 'Trust takes priority' :
++        i.managed && !i.scope ? 'Missing file mapping' : '';
++    return `<div class="mt-1 text-xs">${_heimdallrInventoryLabel(i.class)}${controls.join('')}
++        ${note ? `<div class="text-amber-400">${escapeHtml(note)}</div>` : ''}</div>`;
++}
++
++async function heimdallrInventory(bssid, remove) {
++    const row = _heimdallrAps.find(a => a.bssid === bssid);
++    if (!row || !row.inventory || _heimdallrData.settings_writable === false) return;
++    const i = row.inventory;
++    let scope = null;
++    if (remove) {
++        if (!window.confirm(`Remove the inventory mapping and management permission for ${bssid}? Trust and inventory files stay unchanged.`)) return;
++    } else {
++        if (i.blocked) return;
++        const effect = i.class === 'trusted' ? 'This radio stays trusted.' : 'Only manage radios you are authorized to service. Trust and alerts stay unchanged.';
++        scope = window.prompt(`${bssid}\n${effect}\nEnter the local inventory file stem, without .leases or .json. Use a separate stem for each customer.`, i.scope || '');
++        if (scope === null) return;
++        scope = scope.trim();
++        if (!/^[a-zA-Z0-9_-]{1,48}$/.test(scope)) return alert('Use 1–48 letters, digits, underscores or hyphens.');
++    }
++    try {
++        await postAPI('/api/heimdallr/settings', {inventory: {bssid, scope, class: i.class}});
++        loadHeimdallrNodes();
++        setTimeout(loadHeimdallrNodes, 6000);
++    } catch (err) {
++        alert('Could not save inventory settings. ' + (err.message || err));
++    }
++}
++
 +function _heimdallrTrustCell(a) {
 +    const btn = (label, action, cls) =>
 +        `<button data-bssid="${escapeAttr(a.bssid)}" data-action="${action}" onclick="heimdallrTrust(this.dataset.bssid, this.dataset.action)" class="ml-1.5 text-xs px-1.5 py-0.5 rounded ${cls}">${label}</button>`;
@@ -3780,7 +3984,7 @@ index 0000000..34b8d26
 +    }
 +    body.innerHTML = rows.map(a => `<tr>
 +        <td class="py-1.5 pr-3">${a.ssid ? escapeHtml(a.ssid) : '<span class="text-gray-500 italic">hidden</span>'}</td>
-+        <td class="py-1.5 pr-3 whitespace-nowrap">${_heimdallrTrustCell(a)}</td>
++        <td class="py-1.5 pr-3 whitespace-nowrap">${_heimdallrTrustCell(a)}${_heimdallrInventoryCell(a)}</td>
 +        <td class="py-1.5 pr-3 text-gray-400 whitespace-nowrap">${escapeHtml(a.band || '')}</td>
 +        <td class="py-1.5 pr-3">${escapeHtml(String(a.ch ?? ''))}</td>
 +        <td class="py-1.5 pr-3">${escapeHtml(a.sec || '')}${_heimdallrBadges((a.issues || []).filter(c => !(c === 'pmf_off' || c === 'hidden')))}${_heimdallrSecNote(a)}</td>
@@ -3886,6 +4090,20 @@ index 0000000..34b8d26
 +};
 +
 +// Name (or 'unnamed' / 'private address') with an ⓘ hint; `withButton` adds Name / Rename.
++function _heimdallrInventoryName(c) {
++    const source = {config: 'Alias', ragnar_label: 'Asset label', ragnar_hostname: 'Ragnar hostname',
++                    dhcp: 'DHCP', router: 'Router', discovery: 'Local discovery'}[c.name_from];
++    const details = [];
++    if (c.inventory_class) details.push(_heimdallrInventoryLabel(c.inventory_class));
++    if (source) details.push(escapeHtml(source));
++    if (typeof c.name_seen === 'number') details.push('Seen ' + escapeHtml(new Date(c.name_seen * 1000).toLocaleString()));
++    if (typeof c.name_expires === 'number') details.push('Expires ' + escapeHtml(new Date(c.name_expires * 1000).toLocaleString()));
++    if (typeof c.inventory_seen === 'string') details.push('Scan ' + escapeHtml(c.inventory_seen));
++    const label = c.scoped && !c.name ? '<span class="text-gray-500">MAC only</span>' :
++        _heimdallrNameHtml(c, !c.scoped && (!source || c.name_from === 'config'));
++    return label + (details.length ? `<div class="text-xs text-gray-400">${details.join(' · ')}</div>` : '');
++}
++
 +function _heimdallrNameHtml(d, withButton, unnamedText) {
 +    const hint = _heimdallrNameHint[d.name_hint];
 +    const info = hint ? ` <span class="text-amber-400 cursor-help" title="${escapeAttr(hint)}" aria-label="${escapeAttr(hint)}">ⓘ</span>` : '';
@@ -4022,7 +4240,7 @@ index 0000000..34b8d26
 +        const pmfNote = c.pmf === 2 ? ' · requires PMF' : '';
 +        const seen = c.last_seen ? _cydAgo(Math.max(0, Math.round(Date.now() / 1000 - c.last_seen))) : '';
 +        return `<tr>
-+            <td class="py-1.5 pr-3 whitespace-nowrap">${_heimdallrNameHtml(c, true)}</td>
++            <td class="py-1.5 pr-3 whitespace-nowrap">${_heimdallrInventoryName(c)}</td>
 +            <td class="py-1.5 pr-3 ${cls} whitespace-nowrap">${escapeHtml(txt + pmfNote)}</td>
 +            <td class="py-1.5 pr-3 whitespace-nowrap">${c.ssid ? escapeHtml(c.ssid) : '<span class="text-gray-500 italic">hidden</span>'}</td>
 +            <td class="py-1.5 pr-3">${escapeHtml(c.sec || '')}</td>
@@ -4032,9 +4250,9 @@ index 0000000..34b8d26
 +    }).join('');
 +}
 +
-+let _heimdallrSettingsShown = false;
++let _heimdallrMonitoringShown = false;
 +
-+function renderHeimdallrSettings(force) {
++function renderHeimdallrMonitoring(force) {
 +    const d = _heimdallrData || {};
 +    const s = d.settings || {};
 +    const own = d.own || {};
@@ -4043,6 +4261,46 @@ index 0000000..34b8d26
 +    if (lp) lp.textContent = learning.length
 +        ? 'Learning: ' + learning.map(([n, sec]) => `${n} (${Math.max(1, Math.round(sec / 60))} min left)`).join(', ')
 +        : '';
++    const ro = d.settings_writable === false;
++    document.getElementById('heimdallr-monitoring-readonly')?.classList.toggle('hidden', !ro);
++    document.getElementById('heimdallr-monitoring-save').disabled = ro;
++    if (_heimdallrMonitoringShown && !force) return;
++    _heimdallrMonitoringShown = true;
++    const box = document.getElementById('heimdallr-set-networks');
++    if (box) {
++        const heard = Object.create(null);
++        (d.networks_heard || []).forEach(n => { heard[n.ssid] = n.radios; });
++        const names = Array.from(new Set((s.own_ssids || []).concat(Object.keys(heard))));
++        names.sort((a, b) => ((s.own_ssids || []).includes(b) - (s.own_ssids || []).includes(a)) || a.toLowerCase().localeCompare(b.toLowerCase()));
++        box.innerHTML = names.length ? names.map(n => `<label class="flex items-center gap-2 text-sm cursor-pointer min-w-0">
++                <input type="checkbox" class="heimdallr-set-net rounded bg-slate-900 border-slate-700" value="${escapeAttr(n)}" ${(s.own_ssids || []).includes(n) ? 'checked' : ''}>
++                <span class="truncate">${escapeHtml(n)}</span><span class="text-xs text-gray-400 flex-shrink-0">${heard[n] ? heard[n] + ' radio' + (heard[n] === 1 ? '' : 's') : 'not heard yet'}</span>
++            </label>`).join('')
++            : '<p class="text-gray-400 text-sm">No networks heard yet.</p>';
++    }
++    const w = document.getElementById('heimdallr-set-watch');
++    if (w) w.value = (s.watch || []).join('\n');
++    const ig = document.getElementById('heimdallr-set-ignore');
++    if (ig) ig.value = (s.ignore || []).join('\n');
++    const msg = document.getElementById('heimdallr-monitoring-msg');
++    if (msg) msg.textContent = '';
++}
++
++function saveHeimdallrMonitoring() {
++    const lines = id => ((document.getElementById(id) || {}).value || '').split(/[\s,]+/).map(x => x.trim()).filter(Boolean);
++    _saveHeimdallrForm('heimdallr-monitoring-msg', {
++        own_ssids: Array.from(document.querySelectorAll('.heimdallr-set-net:checked')).map(cb => cb.value),
++        watch: lines('heimdallr-set-watch'),
++        ignore: lines('heimdallr-set-ignore'),
++    });
++}
++
++let _heimdallrSettingsShown = false;
++
++function renderHeimdallrSettings(force) {
++    const d = _heimdallrData || {};
++    const s = d.settings || {};
++    const own = d.own || {};
 +    const fp = document.getElementById('heimdallr-set-focus-now');
 +    if (fp) fp.textContent = s.focus_own_channels && own.focus_channels && own.focus_channels.length
 +        ? 'Listening on channels ' + own.focus_channels.join(', ') : '';
@@ -4056,7 +4314,7 @@ index 0000000..34b8d26
 +            else t = 'Sweep off: an impersonator on another channel would go unheard.';
 +        }
 +        sp.textContent = t;
-+        sp.className = 'text-xs mt-1 ml-12 ' + (s.focus_own_channels && !own.sweep_s ? 'text-amber-400' : 'text-gray-500');
++        sp.className = 'text-xs mt-1 ml-12 ' + (s.focus_own_channels && !own.sweep_s ? 'text-amber-400' : 'text-gray-400');
 +    }
 +    const deep = own.deep || {};
 +    const dn = document.getElementById('heimdallr-set-deep-now');
@@ -4065,9 +4323,16 @@ index 0000000..34b8d26
 +        if (deep.supported === false) t = "This sensor doesn't send handshake summaries yet: update its firmware to 0.7.0 or later with the web flasher.";
 +        else if (deep.supported && deep.pnl_check) t = `Leak check on: watching ${deep.pnl_devices || 0} of your devices with fixed addresses.`;
 +        dn.textContent = t;
-+        dn.className = 'text-xs mt-1 ml-6 ' + (deep.supported === false ? 'text-amber-400' : 'text-gray-500');
++        dn.className = 'text-xs mt-1 ml-6 ' + (deep.supported === false ? 'text-amber-400' : 'text-gray-400');
 +    }
 +    const ro = d.settings_writable === false;
++    const radios = (d.aps || []).filter(a => a.inventory);
++    document.getElementById('heimdallr-inventory-summary')?.classList.toggle('hidden', !radios.length);
++    if (radios.length) {
++        const counts = ['trusted', 'managed', 'unmanaged'].map(kind =>
++            radios.filter(a => a.inventory.class === kind).length + ' ' + kind);
++        document.getElementById('heimdallr-inventory-count').textContent = 'Observed radios: ' + counts.join(' · ');
++    }
 +    renderHeimdallrUpdates();
 +    document.getElementById('heimdallr-settings-readonly')?.classList.toggle('hidden', !ro);
 +    const save = document.getElementById('heimdallr-set-save');
@@ -4075,18 +4340,6 @@ index 0000000..34b8d26
 +    // Fill the form once (or on Undo), so a refresh never wipes unsaved edits.
 +    if (_heimdallrSettingsShown && !force) return;
 +    _heimdallrSettingsShown = true;
-+    const box = document.getElementById('heimdallr-set-networks');
-+    if (box) {
-+        const heard = {};
-+        (d.networks_heard || []).forEach(n => { heard[n.ssid] = n.radios; });
-+        const names = Array.from(new Set((s.own_ssids || []).concat(Object.keys(heard))));
-+        names.sort((a, b) => ((s.own_ssids || []).includes(b) - (s.own_ssids || []).includes(a)) || a.toLowerCase().localeCompare(b.toLowerCase()));
-+        box.innerHTML = names.length ? names.map(n => `<label class="flex items-center gap-2 text-sm cursor-pointer min-w-0">
-+                <input type="checkbox" class="heimdallr-set-net rounded bg-slate-900 border-slate-700" value="${escapeAttr(n)}" ${(s.own_ssids || []).includes(n) ? 'checked' : ''}>
-+                <span class="truncate">${escapeHtml(n)}</span><span class="text-xs text-gray-500 flex-shrink-0">${heard[n] ? heard[n] + ' radio' + (heard[n] === 1 ? '' : 's') : 'not heard yet'}</span>
-+            </label>`).join('')
-+            : '<p class="text-gray-500 text-sm">No networks heard yet.</p>';
-+    }
 +    document.querySelectorAll('input[name="heimdallr-set-profile"]').forEach(r => { r.checked = r.value === (s.profile || 'alert'); });
 +    const focus = document.getElementById('heimdallr-set-focus');
 +    if (focus) focus.checked = !!s.focus_own_channels;
@@ -4107,28 +4360,24 @@ index 0000000..34b8d26
 +            }
 +        };
 +    }
-+    const w = document.getElementById('heimdallr-set-watch');
-+    if (w) w.value = (s.watch || []).join('\n');
-+    const ig = document.getElementById('heimdallr-set-ignore');
-+    if (ig) ig.value = (s.ignore || []).join('\n');
 +    const msg = document.getElementById('heimdallr-set-msg');
 +    if (msg) msg.textContent = '';
 +}
 +
 +function saveHeimdallrSettings() {
-+    const lines = id => ((document.getElementById(id) || {}).value || '').split(/[\s,]+/).map(x => x.trim()).filter(Boolean);
 +    const profile = (document.querySelector('input[name="heimdallr-set-profile"]:checked') || {}).value || 'alert';
-+    const body = {
-+        own_ssids: Array.from(document.querySelectorAll('.heimdallr-set-net:checked')).map(cb => cb.value),
++    _saveHeimdallrForm('heimdallr-set-msg', {
 +        profile,
 +        focus_own_channels: !!(document.getElementById('heimdallr-set-focus') || {}).checked,
 +        focus_sweep: !!(document.getElementById('heimdallr-set-sweep') || {}).checked,
 +        watch_handshakes: !!(document.getElementById('heimdallr-set-handshakes') || {}).checked,
 +        pnl_check: !!(document.getElementById('heimdallr-set-pnl') || {}).checked,
-+        watch: lines('heimdallr-set-watch'),
-+        ignore: lines('heimdallr-set-ignore'),
-+    };
-+    const msg = document.getElementById('heimdallr-set-msg');
++    });
++}
++
++function _saveHeimdallrForm(messageId, body) {
++    if (!_heimdallrData || _heimdallrData.settings_writable === false) return;
++    const msg = document.getElementById(messageId);
 +    if (msg) { msg.className = 'text-sm text-gray-400'; msg.textContent = 'Saving…'; }
 +    postAPI('/api/heimdallr/settings', body).then(r => {
 +        if (r && r.success === false) throw new Error(r.error || 'not saved');

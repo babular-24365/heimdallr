@@ -9,7 +9,20 @@ Bridge versions before 0.5.0 are reconstructed from the history: the bridge
 itself reported `0.1.0` until 0.5.0, so a report saying `0.1.0` means "older
 than 0.5.0". Ragnar patches before 0.5.0 show as "applied (before 0.5.0)".
 
-## Bridge 0.23.0 (unreleased)
+## Ragnar patch 0.20.0 (2026-12-17)
+
+- Monitoring groups your networks, the watch and ignore lists and the
+  untrusted radio count. Save and undo changes separately on each tab.
+  Settings shows the device inventory summary above Updates.
+- Access Points and PMF Readiness use stacked rows on phones.
+
+- With Bridge 0.23.0 or newer, Access Points shows the inventory class
+  separately from Trust. Manage a customer radio or map a trusted radio
+  to an existing local inventory file without changing detector settings.
+- PMF Readiness shows the name source, available timestamps and MAC.
+  Customer devices fall back to their MAC when scoped names are unavailable.
+
+## Bridge 0.23.0 (2026-12-17)
 
 - **Managed radios** allow customer inventory without granting network
   trust. The Bridge records the effective classification for each client.
@@ -19,7 +32,7 @@ than 0.5.0". Ragnar patches before 0.5.0 show as "applied (before 0.5.0)".
   radio mapping. See the
   [offline import guide](bridge/CLIENT-IDENTITY.md#optional-offline-imports).
 
-## Bridge 0.22.0 (unreleased)
+## Bridge 0.22.0 (2026-12-17)
 
 - The local PMF readiness report prefers a full-MAC alias, then an asset
   label, then a hostname for clients on trusted radios. The Bridge preserves
