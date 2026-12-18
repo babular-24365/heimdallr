@@ -241,6 +241,19 @@ class PatchTest(unittest.TestCase):
         self.assertEqual([e["kind"] for e in t["events"]], ["join", "kicked", "join"])
         self.assertIn("frame from a station that isn't authenticated", t["events"][1]["why"])
 
+    def test_timeline_controls_are_local(self):
+        web = Path(RAGNAR_DIR) / "web"
+        html = (web / "index_modern.html").read_text(encoding="utf-8")
+        js = (web / "scripts" / "heimdallr.js").read_text(encoding="utf-8")
+        pane = html.split('id="heimdallr-pane-timeline"')[1].split('id="heimdallr-pane-monitoring"')[0]
+        for action in ("loadHeimdallrTimeline(true)", "heimdallrTimelineCutoff(true)",
+                       "heimdallrTimelineCutoff(false)"):
+            self.assertIn(action, pane)
+        controls = js.split("function heimdallrTimelineCutoff")[1].split("function heimdallrPickDevice")[0]
+        self.assertIn("localStorage.removeItem('heimdallrTlAfter')", controls)
+        self.assertNotIn("postAPI(", controls)
+        self.assertIn("d.last_ts > _heimdallrTlAfter", js)
+
     def test_inventory_requires_new_bridge(self):
         self.one_click("0.22.0")
         self.assertTrue(all(a["inventory"] is None for a in v.snapshot(self.now)["aps"]))

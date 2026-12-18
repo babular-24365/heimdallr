@@ -505,10 +505,10 @@ index 124c390..c4da037 100755
          return resp
 diff --git a/docs/heimdallr.md b/docs/heimdallr.md
 new file mode 100644
-index 0000000..0da4d84
+index 0000000..e0c6d5f
 --- /dev/null
 +++ b/docs/heimdallr.md
-@@ -0,0 +1,212 @@
+@@ -0,0 +1,215 @@
 +# Heimdallr — passive 2.4/5 GHz deauth sensor
 +
 +Heimdallr is a **passive Wi-Fi sensor**: a Seeed XIAO ESP32-C5 cabled to the Pi
@@ -547,7 +547,10 @@ index 0000000..0da4d84
 +  **Plan with AI** writes a rollout plan: what blocks requiring PMF, what to
 +  do about each device, and the steps in order.
 +- **Timeline** — each device's joins, roams between APs and disconnects, with
-+  the reason in plain English. **Explain with AI** reads one device's history.
++  the reason in plain English. **Refresh** reloads the list. **Clear list**
++  hides all listed devices in this browser until new activity, even when a
++  search is active. **Show all** restores the list. History is preserved.
++  **Explain with AI** reads one device's history.
 +- **Device names** — devices are named from Ragnar. One Ragnar hasn't found
 +  shows as *unnamed* (or *private address*) with an ⓘ hint: identify it from
 +  your AP or controller's client list or its own web page, then give it a
@@ -1120,7 +1123,7 @@ index 0000000..8fdcf5d
 +    return note_deep_cards(mark_neighbour_twins(result), raw)
 diff --git a/heimdallr_view.py b/heimdallr_view.py
 new file mode 100644
-index 0000000..cc4bdac
+index 0000000..e6c2410
 --- /dev/null
 +++ b/heimdallr_view.py
 @@ -0,0 +1,2011 @@
@@ -1152,7 +1155,7 @@ index 0000000..cc4bdac
 +import time
 +
 +# Version of this Heimdallr patch to Ragnar (heimdallr_bridge --report reads it).
-+VERSION = '0.20.0'
++VERSION = '0.20.1'
 +
 +STATUS_PATH = '/var/lib/heimdallr/status.json'
 +APS_PATH = '/var/lib/heimdallr/aps.json'
@@ -3182,7 +3185,7 @@ index 0f1ba54..72c0cc1 100755
  
  # Directories globbed for `*.jsonl`; the basename becomes the source name. This is
 diff --git a/web/index_modern.html b/web/index_modern.html
-index d8d7d89..aba1c9c 100644
+index d8d7d89..a2a48ab 100644
 --- a/web/index_modern.html
 +++ b/web/index_modern.html
 @@ -4110,9 +4110,9 @@
@@ -3205,7 +3208,7 @@ index d8d7d89..aba1c9c 100644
                  </div>
              </div>
  
-@@ -4845,6 +4846,291 @@
+@@ -4845,6 +4846,300 @@
                  </div>
              </div><!-- /mesh-view-cyd -->
  
@@ -3333,7 +3336,16 @@ index d8d7d89..aba1c9c 100644
 +                    </div>
 +
 +                    <div id="heimdallr-pane-timeline" class="hidden">
-+                        <h4 class="font-semibold mb-1">Device timeline <span id="heimdallr-tl-count" class="text-xs text-gray-500 font-normal"></span></h4>
++                        <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
++                            <h4 class="font-semibold">Device timeline <span id="heimdallr-tl-count" class="text-xs text-gray-400 font-normal"></span></h4>
++                            <div class="flex flex-wrap items-center gap-2">
++                                <button type="button" onclick="loadHeimdallrTimeline(true)" class="bg-Ragnar-600 hover:bg-Ragnar-700 text-white px-3 py-2 rounded-lg text-sm">Refresh</button>
++                                <button type="button" id="heimdallr-tl-clear" disabled onclick="heimdallrTimelineCutoff(true)" class="bg-slate-700 hover:bg-slate-600 text-white px-3 py-2 rounded-lg text-sm" title="Hide all listed devices in this browser until new activity. History is kept.">Clear list</button>
++                                <button type="button" id="heimdallr-tl-restore" onclick="heimdallrTimelineCutoff(false)" class="hidden text-sky-400 hover:underline text-sm px-2 py-2">Show all</button>
++                            </div>
++                        </div>
++                        <p id="heimdallr-tl-status" role="status" class="text-xs text-gray-400"></p>
++                        <p id="heimdallr-tl-notice" class="hidden text-xs text-amber-400 mb-2">This browser only shows devices with new activity since you cleared the list. Their full history is still available.</p>
 +                        <p class="text-xs text-gray-500 mb-3">When each device joined, roamed between APs, and was disconnected, with the reason in plain English. The sensor hops channels, so it catches part of each device's story; turning on "Listen only on your networks' channels" in Settings catches much more. Kept for 7 days.</p>
 +                        <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
 +                            <div>
@@ -3492,12 +3504,12 @@ index d8d7d89..aba1c9c 100644
 +                    </div>
 +                </div>
 +            </div><!-- /mesh-view-heimdallr -->
-+            <script src="/web/scripts/heimdallr.js?v=0.20.0" defer></script>
++            <script src="/web/scripts/heimdallr.js?v=0.20.1" defer></script>
 +
              <!-- File Transfer view -->
              <div id="mesh-view-transfer" class="hidden">
                  <div class="glass rounded-xl p-6">
-@@ -8517,6 +8803,7 @@
+@@ -8517,6 +8812,7 @@
                                  </svg>
                                  <span id="update-btn-text">Update System</span>
                              </button>
@@ -3507,10 +3519,10 @@ index d8d7d89..aba1c9c 100644
  
 diff --git a/web/scripts/heimdallr.js b/web/scripts/heimdallr.js
 new file mode 100644
-index 0000000..a88dd77
+index 0000000..1393eaa
 --- /dev/null
 +++ b/web/scripts/heimdallr.js
-@@ -0,0 +1,1309 @@
+@@ -0,0 +1,1354 @@
 +// Heimdallr Nodes tab (Ragnar Mesh → Heimdallr Nodes): passive 2.4/5 GHz deauth
 +// sensors on USB, read through the Heimdallr bridge's files by heimdallr_view.py.
 +// Kept in its own file, like skyview.js, so Ragnar's own script and its cache
@@ -4051,18 +4063,57 @@ index 0000000..a88dd77
 +let _heimdallrTl = { devices: [], total: 0 };
 +let _heimdallrTlMac = null;
 +
-+function loadHeimdallrTimeline() {
++let _heimdallrTlSeq = 0;
++let _heimdallrTlAfter = 0;
++try {
++    const saved = Number(localStorage.getItem('heimdallrTlAfter'));
++    if (Number.isFinite(saved) && saved > 0) _heimdallrTlAfter = saved;
++} catch (e) { /* storage off */ }
++
++function heimdallrTimelineCutoff(clear) {
++    // Use the newest displayed snapshot timestamp, not the browser clock.
++    // Activity arriving between this snapshot and the next fetch stays visible.
++    _heimdallrTlAfter = clear ? Math.max(0, ..._heimdallrTl.devices.map(d => Number(d.last_ts) || 0)) : 0;
++    try {
++        if (clear) localStorage.setItem('heimdallrTlAfter', String(_heimdallrTlAfter));
++        else localStorage.removeItem('heimdallrTlAfter');
++    } catch (e) { /* keep the choice in memory */ }
++    document.getElementById('heimdallr-tl-filter').value = '';
++    if (clear) {
++        _heimdallrTlMac = '';
++        try { localStorage.removeItem('heimdallrTlMac'); } catch (e) { /* storage off */ }
++        _renderHeimdallrTimelineEvents({});
++        document.getElementById('heimdallr-ai-panel')?.classList.add('hidden');
++        _heimdallrAiSeq++;
++    }
++    renderHeimdallrTimelineDevices();
++    loadHeimdallrTimeline();
++}
++
++function loadHeimdallrTimeline(manual = false) {
++    const seq = ++_heimdallrTlSeq;
++    const status = document.getElementById('heimdallr-tl-status');
++    status.textContent = manual ? 'Refreshing…' : '';
 +    if (_heimdallrTlMac === null) {
 +        try { _heimdallrTlMac = localStorage.getItem('heimdallrTlMac') || ''; } catch (e) { _heimdallrTlMac = ''; }
 +    }
 +    const q = _heimdallrTlMac ? '?mac=' + encodeURIComponent(_heimdallrTlMac) : '';
-+    networkAwareFetch('/api/heimdallr/timeline' + q).then(r => r.json()).then(d => {
-+        _heimdallrTl = { devices: (d && d.devices) || [], total: (d && d.devices_total) || 0 };
++    networkAwareFetch('/api/heimdallr/timeline' + q, {cache: 'no-store'}).then(r => {
++        if (!r.ok) throw new Error('Timeline unavailable');
++        return r.json();
++    }).then(d => {
++        if (seq !== _heimdallrTlSeq) return;
++        if (!Array.isArray(d.devices)) throw new Error('Invalid timeline');
++        _heimdallrTl = { devices: d.devices, total: d.devices_total || 0 };
++        status.textContent = manual ? 'Refreshed at ' + new Date().toLocaleTimeString() : '';
 +        renderHeimdallrTimelineDevices();
-+        _renderHeimdallrTimelineEvents(d || {});
++        const hidden = _heimdallrTlAfter && !d.devices.some(row =>
++            row.mac === d.mac && row.last_ts > _heimdallrTlAfter);
++        _renderHeimdallrTimelineEvents(hidden ? {} : d);
 +    }).catch(() => {
-+        const box = document.getElementById('heimdallr-tl-devices');
-+        if (box) box.innerHTML = '<p class="text-red-400 text-sm p-3">Failed to load the timeline.</p>';
++        if (seq !== _heimdallrTlSeq) return;
++        status.textContent = 'Could not refresh. The list may be out of date.';
++        renderHeimdallrTimelineDevices();
 +    });
 +}
 +
@@ -4133,12 +4184,18 @@ index 0000000..a88dd77
 +    const box = document.getElementById('heimdallr-tl-devices');
 +    if (!box) return;
 +    const q = ((document.getElementById('heimdallr-tl-filter') || {}).value || '').trim().toLowerCase();
-+    const all = _heimdallrTl.devices || [];
++    const all = _heimdallrTl.devices.filter(d => !_heimdallrTlAfter || d.last_ts > _heimdallrTlAfter);
++    document.getElementById('heimdallr-tl-notice').classList.toggle('hidden', !_heimdallrTlAfter);
++    document.getElementById('heimdallr-tl-restore').classList.toggle('hidden', !_heimdallrTlAfter);
++    document.getElementById('heimdallr-tl-clear').disabled = !all.length;
 +    const rows = all.filter(d => !q || [d.name, d.mac, d.ssid].some(v => String(v || '').toLowerCase().includes(q)));
 +    const count = document.getElementById('heimdallr-tl-count');
-+    if (count) count.textContent = all.length ? (rows.length < all.length ? `— ${rows.length} of ${all.length} devices` : `— ${all.length} devices`) : '';
++    if (count) {
++        const size = all.length === 1 ? '1 device' : all.length + ' devices';
++        count.textContent = rows.length < all.length ? '— ' + rows.length + ' of ' + size : '— ' + size;
++    }
 +    if (!rows.length) {
-+        box.innerHTML = `<p class="text-gray-500 text-sm p-3">${all.length ? 'No matches.' : 'Nothing yet. Devices appear once the sensor sees them join or get disconnected.'}</p>`;
++        box.innerHTML = `<p class="text-gray-500 text-sm p-3">${all.length ? 'No matches.' : _heimdallrTlAfter ? 'Waiting for new activity.' : 'Nothing yet. Devices appear once the sensor sees them join or get disconnected.'}</p>`;
 +        return;
 +    }
 +    const now = Date.now() / 1000;
@@ -4159,7 +4216,7 @@ index 0000000..a88dd77
 +    const box = document.getElementById('heimdallr-tl-events');
 +    if (!head || !box) return;
 +    if (!d.mac) {
-+        head.textContent = (_heimdallrTl.devices || []).length ? 'Pick a device.' : '';
++        head.textContent = _heimdallrTl.devices.some(row => !_heimdallrTlAfter || row.last_ts > _heimdallrTlAfter) ? 'Pick a device.' : '';
 +        box.innerHTML = '';
 +        return;
 +    }

@@ -9,6 +9,11 @@ Bridge versions before 0.5.0 are reconstructed from the history: the bridge
 itself reported `0.1.0` until 0.5.0, so a report saying `0.1.0` means "older
 than 0.5.0". Ragnar patches before 0.5.0 show as "applied (before 0.5.0)".
 
+## Ragnar patch 0.20.1 (2026-12-17)
+
+- Timeline adds Refresh, Clear list and Show all. Clearing hides devices
+  in this browser until new activity. The Bridge keeps the event history.
+
 ## Ragnar patch 0.20.0 (2026-12-17)
 
 - Monitoring groups your networks, the watch and ignore lists and the
