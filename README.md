@@ -164,47 +164,53 @@ If reports don’t resume, unplug the XIAO for five seconds, reconnect it with a
 
 ### Heimdallr Nodes screens
 
-The screenshots below show the main tabs. Network names other than the Babular networks and device addresses are obscured.
+The screenshots below use the original captures at their original resolution. Sensitive network names and device addresses are covered in the images. Longer pages use consecutive captures, shown separately to keep their text sharp.
 
 <details>
 <summary>Findings</summary>
 
-![Findings tab](docs/images/findings.png)
+![Findings tab](docs/images/originals/findings.png)
 
 </details>
 
 <details>
 <summary>Access Points</summary>
 
-![Access Points tab](docs/images/access-points.png)
+![Access Points, upper section](docs/images/originals/access-points-top.png)
+![Access Points, radio list](docs/images/originals/access-points-table.png)
 
 </details>
 
 <details>
 <summary>PMF Readiness</summary>
 
-![PMF Readiness tab](docs/images/pmf-readiness.png)
+![PMF Readiness, upper section](docs/images/originals/pmf-top.png)
+![PMF Readiness, device list](docs/images/originals/pmf-table.png)
 
 </details>
 
 <details>
 <summary>Timeline</summary>
 
-![Timeline tab](docs/images/timeline.png)
+![Timeline, upper section](docs/images/originals/timeline-top.png)
+![Timeline, device activity](docs/images/originals/timeline-list.png)
 
 </details>
 
 <details>
 <summary>Monitoring</summary>
 
-![Monitoring tab](docs/images/monitoring.png)
+![Monitoring, upper section](docs/images/originals/monitoring-top.png)
+![Monitoring, network and device lists](docs/images/originals/monitoring-bottom.png)
 
 </details>
 
 <details>
 <summary>Settings</summary>
 
-![Settings tab](docs/images/settings.png)
+![Settings, upper section](docs/images/originals/settings-top.png)
+![Settings, inventory controls](docs/images/originals/settings-middle.png)
+![Settings, updates and maintenance](docs/images/originals/settings-bottom.png)
 
 </details>
 
