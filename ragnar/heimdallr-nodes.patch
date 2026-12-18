@@ -505,10 +505,10 @@ index 124c390..c4da037 100755
          return resp
 diff --git a/docs/heimdallr.md b/docs/heimdallr.md
 new file mode 100644
-index 0000000..e342747
+index 0000000..a560d37
 --- /dev/null
 +++ b/docs/heimdallr.md
-@@ -0,0 +1,220 @@
+@@ -0,0 +1,224 @@
 +# Heimdallr — passive 2.4/5 GHz deauth sensor
 +
 +Heimdallr is a **passive Wi-Fi sensor**: a Seeed XIAO ESP32-C5 cabled to the Pi
@@ -556,6 +556,10 @@ index 0000000..e342747
 +  your AP or controller's client list or its own web page, then give it a
 +  name with **Name** (saved in Heimdallr's config). A device you can't
 +  account for should be treated as possibly unauthorized.
++- **Recover sensor** appears above the node list when reports stop.
++  With Bridge 0.25.0 or newer it checks USB, restarts the Bridge and waits
++  for fresh reports. Only a previously recognized silent sensor can receive
++  a USB reset. If recovery fails, reconnect the data cable and retry.
 +- **Monitoring** — with Bridge 0.24.0, review device inventory coverage,
 +  refresh time and import warnings. Select your networks and edit the watch and ignore lists.
 +  The badge counts untrusted radios using your network names.
@@ -1128,10 +1132,10 @@ index 0000000..8fdcf5d
 +    return note_deep_cards(mark_neighbour_twins(result), raw)
 diff --git a/heimdallr_view.py b/heimdallr_view.py
 new file mode 100644
-index 0000000..b9dcd9b
+index 0000000..fe50fba
 --- /dev/null
 +++ b/heimdallr_view.py
-@@ -0,0 +1,2087 @@
+@@ -0,0 +1,2112 @@
 +#!/usr/bin/env python3
 +"""heimdallr_view.py — read-only view of Heimdallr sensor nodes for the Mesh tab.
 +
@@ -1156,11 +1160,12 @@ index 0000000..b9dcd9b
 +
 +import json
 +import os
++import tempfile
 +import re
 +import time
 +
 +# Version of this Heimdallr patch to Ragnar (heimdallr_bridge --report reads it).
-+VERSION = '0.21.0'
++VERSION = '0.22.0'
 +
 +STATUS_PATH = '/var/lib/heimdallr/status.json'
 +APS_PATH = '/var/lib/heimdallr/aps.json'
@@ -1174,6 +1179,7 @@ index 0000000..b9dcd9b
 +# bridge's heimdallr-update.path unit runs the update and writes its progress.
 +UPDATE_REQUEST_PATH = '/var/lib/heimdallr/update-request.json'
 +UPDATE_STATUS_PATH = '/var/lib/heimdallr/update-status.json'
++BRIDGE_INIT_PATH = '/opt/heimdallr/bridge/heimdallr_bridge/__init__.py'
 +UPDATE_UNIT_PATH = '/etc/systemd/system/heimdallr-update.path'
 +UPDATE_SOURCE_PATH = '/opt/heimdallr/source'
 +UPDATE_STALE_S = 20 * 60       # a "running" update older than this has died (the unit's timeout is 15 min)
@@ -2941,8 +2947,9 @@ index 0000000..b9dcd9b
 +    num = lambda x: x if isinstance(x, (int, float)) and not isinstance(x, bool) else None
 +    steps = []
 +    raw_steps = raw.get('steps') if isinstance(raw.get('steps'), dict) else {}
-+    what = raw.get('what') if raw.get('what') in ('firmware', 'ragnar') else 'software'
-+    names = {'firmware': ('check', 'download', 'backup', 'flash', 'verify'),
++    what = raw.get('what') if raw.get('what') in ('firmware', 'ragnar', 'recovery') else 'software'
++    names = {'recovery': ('usb', 'restart', 'connect', 'verify'),
++             'firmware': ('check', 'download', 'backup', 'flash', 'verify'),
 +             'ragnar': ('check', 'download', 'bridge', 'ragnar')}.get(what, ('check', 'download', 'bridge', 'patch'))
 +    for name in names:
 +        st = raw_steps.get(name) if isinstance(raw_steps.get(name), dict) else {}
@@ -2951,9 +2958,12 @@ index 0000000..b9dcd9b
 +    run = {'what': what, 'state': raw['state'], 'message': str(raw.get('message') or '')[:600],
 +           'started': num(raw.get('started')), 'finished': num(raw.get('finished')),
 +           'request_at': num(raw.get('request_at')), 'steps': steps}
-+    if run['state'] == 'running' and (run['started'] is None or now - run['started'] > UPDATE_STALE_S):
++    timeout = 180 if what == 'recovery' else UPDATE_STALE_S
++    if run['state'] == 'running' and (run['started'] is None or now - run['started'] > timeout):
 +        run['state'] = 'failed'
 +        run['message'] = 'The update stopped answering. Check: journalctl -u heimdallr-update -n 50'
++        if what == 'recovery':
++            run['message'] = 'Recovery stopped responding. Check the USB connection and retry.'
 +    return run
 +
 +
@@ -2961,6 +2971,19 @@ index 0000000..b9dcd9b
 +    """(True, '') when the Update button can work here, else (False, why).
 +    ``what``: 'software' (bridge and patch), 'firmware' (the sensor) or 'ragnar'."""
 +    bridge = status.get('bridge_version') if isinstance(status, dict) else None
++    if what == 'recovery':
++        # An older updater treats unknown requests as software updates.
++        # Check installed code even when the last Bridge status is stale.
++        try:
++            with open(BRIDGE_INIT_PATH, encoding='utf-8') as fh:
++                match = re.search(r'^__version__ = "([0-9.]+)"', fh.read(4096), re.M)
++        except OSError:
++            match = None
++        if not match or (_ver(match.group(1)) or ()) < (0, 25, 0):
++            return False, 'Sensor recovery requires Bridge 0.25.0 or newer.'
++        if not os.path.exists(UPDATE_UNIT_PATH) or not os.access(os.path.dirname(UPDATE_REQUEST_PATH), os.W_OK):
++            return False, 'The recovery service is unavailable. Check the Bridge installation.'
++        return True, ''
 +    if what == 'ragnar':
 +        if _ver_state(bridge, '0.18.0') in ('update', 'unknown') or not os.path.exists(UPDATE_UNIT_PATH):
 +            return False, ('Ragnar updates from here need bridge 0.18.0 or newer: update the Heimdallr software '
@@ -2995,7 +3018,7 @@ index 0000000..b9dcd9b
 +    'firmware' or 'ragnar'): the updater decides what to install from the
 +    project's release.json and Ragnar's own repository."""
 +    now = time.time() if now is None else now
-+    if what not in ('software', 'firmware', 'ragnar'):
++    if what not in ('software', 'firmware', 'ragnar', 'recovery'):
 +        raise ValueError('Unknown update: %r' % (str(what)[:20],))
 +    ok, why = _can_update(_read_json(STATUS_PATH), what)
 +    if not ok:
@@ -3003,10 +3026,15 @@ index 0000000..b9dcd9b
 +    run = _update_run(now)
 +    if (run and run['state'] == 'running') or os.path.exists(UPDATE_REQUEST_PATH):
 +        raise ValueError('An update is already running.')
-+    tmp = UPDATE_REQUEST_PATH + '.tmp'
-+    with open(tmp, 'w', encoding='utf-8') as fh:
++    with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', delete=False,
++                                     dir=os.path.dirname(UPDATE_REQUEST_PATH)) as fh:
 +        json.dump({'at': round(now), 'what': what}, fh)
-+    os.replace(tmp, UPDATE_REQUEST_PATH)
++    try:
++        os.link(fh.name, UPDATE_REQUEST_PATH)
++    except FileExistsError:
++        raise ValueError('An update or recovery is already queued.')
++    finally:
++        os.unlink(fh.name)
 +    return round(now)
 +
 +
@@ -3073,6 +3101,7 @@ index 0000000..b9dcd9b
 +    out['can_update'], out['update_why_not'] = _can_update(status)
 +    out['can_update_fw'], out['update_fw_why_not'] = _can_update(status, 'firmware')
 +    out['can_update_ragnar'], out['update_ragnar_why_not'] = _can_update(status, 'ragnar')
++    out['can_recover'], out['recovery_why_not'] = _can_update(status, 'recovery')
 +    out['run'] = _update_run(now)
 +    out['ready'] = None
 +    out['fw_ready'] = None
@@ -3266,7 +3295,7 @@ index 0f1ba54..72c0cc1 100755
  
  # Directories globbed for `*.jsonl`; the basename becomes the source name. This is
 diff --git a/web/index_modern.html b/web/index_modern.html
-index d8d7d89..e447777 100644
+index d8d7d89..25ee9f1 100644
 --- a/web/index_modern.html
 +++ b/web/index_modern.html
 @@ -4110,9 +4110,9 @@
@@ -3289,7 +3318,7 @@ index d8d7d89..e447777 100644
                  </div>
              </div>
  
-@@ -4845,6 +4846,358 @@
+@@ -4845,6 +4846,365 @@
                  </div>
              </div><!-- /mesh-view-cyd -->
  
@@ -3312,6 +3341,13 @@ index d8d7d89..e447777 100644
 +                        <button id="heimdallr-nav-settings" onclick="showHeimdallrPane('settings')" class="px-3 py-1.5 rounded-lg text-sm bg-slate-700 text-gray-300 hover:text-white transition-colors">Settings</button>
 +                    </div>
 +                    <p class="text-sm text-gray-400 mb-4">Passive deauth/disassoc sensors (Seeed XIAO ESP32-C5, 2.4 and 5&nbsp;GHz) cabled to this Pi over USB. Each reports every deauth with its sender, target, reason and signal, learns nearby APs from their beacons, and records which devices support PMF as they join. The Heimdallr bridge service names devices from Ragnar's own data and sends findings to Watchtower. Passive: it never transmits.</p>
++                    <div id="heimdallr-recovery" class="hidden mb-3 rounded-lg bg-slate-800/40 p-3">
++                        <div class="flex flex-wrap gap-3 items-center justify-between">
++                            <p id="heimdallr-recovery-status" role="status" class="text-sm text-gray-300"></p>
++                            <button id="heimdallr-recover" type="button" onclick="heimdallrRecover()" class="bg-Ragnar-600 hover:bg-Ragnar-700 text-white px-4 py-2 rounded-lg text-sm">Recover sensor</button>
++                        </div>
++                        <div id="heimdallr-recovery-steps" class="text-xs text-gray-400 mt-2"></div>
++                    </div>
 +                    <div id="heimdallr-nodes-list" class="bg-slate-800/40 border border-slate-700 rounded-lg divide-y divide-slate-700/50"><p class="text-gray-500 text-sm p-4">Loading…</p></div>
 +                </div>
 +
@@ -3643,12 +3679,12 @@ index d8d7d89..e447777 100644
 +                    </div>
 +                </div>
 +            </div><!-- /mesh-view-heimdallr -->
-+            <script src="/web/scripts/heimdallr.js?v=0.21.0" defer></script>
++            <script src="/web/scripts/heimdallr.js?v=0.22.0" defer></script>
 +
              <!-- File Transfer view -->
              <div id="mesh-view-transfer" class="hidden">
                  <div class="glass rounded-xl p-6">
-@@ -8517,6 +8870,7 @@
+@@ -8517,6 +8877,7 @@
                                  </svg>
                                  <span id="update-btn-text">Update System</span>
                              </button>
@@ -3658,10 +3694,10 @@ index d8d7d89..e447777 100644
  
 diff --git a/web/scripts/heimdallr.js b/web/scripts/heimdallr.js
 new file mode 100644
-index 0000000..e97ffa3
+index 0000000..2f182ed
 --- /dev/null
 +++ b/web/scripts/heimdallr.js
-@@ -0,0 +1,1465 @@
+@@ -0,0 +1,1522 @@
 +// Heimdallr Nodes tab (Ragnar Mesh → Heimdallr Nodes): passive 2.4/5 GHz deauth
 +// sensors on USB, read through the Heimdallr bridge's files by heimdallr_view.py.
 +// Kept in its own file, like skyview.js, so Ragnar's own script and its cache
@@ -3749,11 +3785,62 @@ index 0000000..e97ffa3
 +    return `<p class="text-xs text-gray-500 px-4 py-2" title="Versions of the Ragnar patch (this tab), the Pi bridge and the sensor firmware">Heimdallr: ${escapeHtml(parts.join(' · '))}${link}</p>`;
 +}
 +
++let _recoveryError = '', _recoverySending = false;
++
++function renderHeimdallrRecovery() {
++    const panel = document.getElementById('heimdallr-recovery');
++    if (!panel || !_heimdallrData) return;
++    const u = _heimdallrData.updates || {};
++    const run = u.run;
++    const connected = (_heimdallrData.nodes || []).some(n => n.connected);
++    const active = run?.state === 'running';
++    const busy = active || _recoverySending || _heimdallrUpdRunAt !== null;
++    const ours = run?.what === 'recovery' && (!_heimdallrUpdRunAt || run.request_at === _heimdallrUpdRunAt);
++    const success = ours && ['nothing', 'done'].includes(run.state) && Date.now()/1000 - run.finished < 60;
++    const recovering = _recoverySending || _heimdallrUpdRunWhat === 'recovery' || (ours && active);
++    panel.classList.toggle('hidden', !(recovering || (success && connected) ||
++        (!connected && (_heimdallrData.installed || u.can_recover))));
++    const button = document.getElementById('heimdallr-recover');
++    button.classList.toggle('hidden', connected || busy || !u.can_recover);
++    button.textContent = ours && run.state === 'failed' ? 'Retry recovery' : 'Recover sensor';
++    const msg = document.getElementById('heimdallr-recovery-status');
++    msg.textContent = _recoveryError || (recovering ? 'Recovering sensor…' :
++        busy ? 'Recovery is unavailable during an update.' :
++        !u.can_recover ? u.recovery_why_not : success && connected ? run.message :
++        ours && run.state === 'failed' ? run.message : 'No recent sensor reports. Check the USB cable or try recovery.');
++    const labels = {usb: 'USB check', restart: 'Restart Bridge', connect: 'Reconnect sensor', verify: 'Verify reports'};
++    const steps = document.getElementById('heimdallr-recovery-steps');
++    steps.textContent = ours && (active || success || run.state === 'failed') ? (run.steps || []).map(s =>
++        (_HEIMDALLR_STEP_ICON[s.state] || ['·'])[0] + ' ' + labels[s.name] +
++        (s.state === 'running' && s.msg ? ' (' + s.msg + ')' : '')).join('   ·   ') : '';
++}
++
++async function heimdallrRecover() {
++    if (_recoverySending || !_heimdallrData?.updates?.can_recover) return;
++    _recoveryError = '';
++    _recoverySending = true;
++    renderHeimdallrRecovery();
++    try {
++        const r = await postAPI('/api/heimdallr/update', {what: 'recovery'});
++        if (!r?.success || !r.request_at) throw Error(r?.error || 'Request was not accepted');
++        _heimdallrFollowUpdate(r.request_at, 'recovery');
++    } catch (err) {
++        _recoveryError = 'Could not start recovery. ' + err.message;
++    } finally {
++        _recoverySending = false;
++        renderHeimdallrRecovery();
++    }
++}
++
 +function loadHeimdallrNodes() {
 +    const box = document.getElementById('heimdallr-nodes-list');
 +    if (!box) return;
 +    networkAwareFetch('/api/heimdallr/nodes').then(r => r.json()).then(d => {
 +        _heimdallrData = d || {};
++        renderHeimdallrRecovery();
++        const progress = _heimdallrData.updates?.run;
++        if (progress?.what === 'recovery' && progress.state === 'running' && _heimdallrUpdRunAt === null)
++            _heimdallrFollowUpdate(progress.request_at, 'recovery');
 +        const nodes = _heimdallrData.nodes || [];
 +        if (!nodes.length) {
 +            box.innerHTML = _heimdallrData.installed
@@ -3764,7 +3851,7 @@ index 0000000..e97ffa3
 +                const c = n.counts || {};
 +                const dot = n.connected ? 'bg-green-500' : (n.state === 'searching' ? 'bg-amber-500' : 'bg-gray-500');
 +                const state = n.connected ? _cydAgo(n.age_sec)
-+                    : (n.state === 'searching' ? 'sensor unplugged · bridge searching' : 'no report ' + _cydAgo(n.age_sec));
++                    : (n.state === 'searching' ? 'bridge searching for sensor' : 'no report ' + _cydAgo(n.age_sec));
 +                const ch = n.focus_ch ? `${n.focus_ch} · focus` : (n.channel || '–');
 +                const meta = [n.device, n.fw_version ? 'fw ' + n.fw_version : '', n.chip].filter(Boolean).join(' · ');
 +                const since = _heimdallrSince(n);
@@ -4945,6 +5032,7 @@ index 0000000..e97ffa3
 +
 +// The last one-click update: shown while it runs and after, until the next check.
 +function _heimdallrRenderRun(run) {
++    if (run?.what === 'recovery') run = null; // Recovery has its own progress panel.
 +    const what = run && (run.what === 'firmware' || run.what === 'ragnar') ? run.what : 'software';
 +    const fw = what === 'firmware';
 +    const ids = { software: 'heimdallr-upd-run', firmware: 'heimdallr-upd-fw-run', ragnar: 'heimdallr-upd-rg-run' };
@@ -5034,12 +5122,12 @@ index 0000000..e97ffa3
 +// firmware: a copy is read, the new firmware written and the sensor waited for).
 +function _heimdallrFollowUpdate(at, what) {
 +    _heimdallrUpdRunAt = at;
-+    _heimdallrUpdRunWhat = what === 'firmware' || what === 'ragnar' ? what : 'software';
++    _heimdallrUpdRunWhat = ['firmware', 'ragnar', 'recovery'].includes(what) ? what : 'software';
 +    const following = _heimdallrUpdRunWhat;
 +    if (_heimdallrUpdRunPoll) clearTimeout(_heimdallrUpdRunPoll);
 +    const startedPatch = (((_heimdallrData || {}).updates || {}).parts || {}).patch || {};
 +    const oldPatch = startedPatch.installed;
-+    const mins = { firmware: 12, ragnar: 30 }[following] || 6;
++    const mins = { firmware: 12, ragnar: 30, recovery: 3 }[following] || 6;
 +    const deadline = Date.now() + mins * 60 * 1000;
 +    renderHeimdallrUpdates();
 +    const finish = (text, cls) => {
@@ -5047,7 +5135,10 @@ index 0000000..e97ffa3
 +        _heimdallrUpdRunWhat = null;
 +        _heimdallrUpdRunPoll = null;
 +        renderHeimdallrUpdates();
-+        if (text !== undefined) _heimdallrUpdMsg(text, cls);
++        if (following === 'recovery') {
++            _recoveryError = text ? 'No recovery response. Check the USB connection and retry.' : '';
++            renderHeimdallrRecovery();
++        } else if (text !== undefined) _heimdallrUpdMsg(text, cls);
 +    };
 +    const tick = () => {
 +        _heimdallrUpdRunPoll = null;
@@ -5055,7 +5146,9 @@ index 0000000..e97ffa3
 +            const u = (d && d.updates) || {};
 +            if (_heimdallrData) _heimdallrData.updates = u;
 +            const run = u.run;
-+            const ours = run && (run.request_at || 0) >= at - 5;
++            renderHeimdallrRecovery();
++            const ours = run && (following === 'recovery' ? run.what === 'recovery' && run.request_at === at
++                : (run.request_at || 0) >= at - 5);
 +            if (ours && run.state !== 'running') {
 +                const newPatch = ((u.parts || {}).patch || {}).installed;
 +                if (run.state === 'done' && ((newPatch && newPatch !== oldPatch) || following === 'ragnar')) {
@@ -5072,7 +5165,7 @@ index 0000000..e97ffa3
 +            _heimdallrUpdRunPoll = setTimeout(tick, 2500);
 +        }).catch(() => {
 +            if (Date.now() > deadline) return finish("Ragnar hasn't come back after 6 minutes. Check on the Pi: sudo systemctl status ragnar", 'text-red-400');
-+            _heimdallrUpdMsg('Waiting for Ragnar to restart…');
++            if (following !== 'recovery') _heimdallrUpdMsg('Waiting for Ragnar to restart…');
 +            _heimdallrUpdRunPoll = setTimeout(tick, 3000);
 +        });
 +    };

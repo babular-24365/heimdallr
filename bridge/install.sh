@@ -69,9 +69,9 @@ if [ ! -f "$CONF" ]; then
     ragnar_dir=/home/ragnar/Ragnar
     if has_unit ragnar.service; then
         wd="$(systemctl show -p WorkingDirectory --value ragnar.service 2>/dev/null || true)"
-        [ -n "$wd" ] && [ -d "$wd/data" ] && ragnar_dir="$wd"
+        [ -n "$wd" ] && [ -f "$wd/webapp_modern.py" ] && ragnar_dir="$wd"
     fi
-    printf '{\n  "ragnar_dir": "%s",\n  "alerts": {"profile": "alert"}\n}\n' "$ragnar_dir" > "$CONF"
+    python3 -c 'import json,sys; print(json.dumps({"ragnar_dir":sys.argv[1],"alerts":{"profile":"alert"}},indent=2))' "$ragnar_dir" > "$CONF"
     chmod 644 "$CONF"
     echo "Created $CONF (Ragnar at $ragnar_dir)"
 else
@@ -122,6 +122,8 @@ if [ "$(cat "$ET/VERSION" 2>/dev/null)" = "$ESPTOOL_VER" ] && [ -x "$ET/bin/espt
     echo "esptool $ESPTOOL_VER is installed (firmware updates from the tab)"
 elif ! python3 -c 'import sys; sys.exit(sys.version_info < (3, 10))'; then
     echo "warning: esptool $ESPTOOL_VER needs Python 3.10 or newer: firmware updates from the tab are off" >&2
+elif [ "${1:-}" = --first-install ] && ! { read -r -p "Install optional esptool $ESPTOOL_VER for firmware updates from the Pi? [y/N] " reply && [[ "$reply" =~ ^[Yy]([Ee][Ss])?$ ]]; }; then
+    echo "Skipping esptool. Use the web flasher for firmware updates."
 else
     echo "Installing esptool $ESPTOOL_VER to $ET for firmware updates from the tab (needs internet)"
     rm -rf "$ET"
@@ -143,6 +145,10 @@ systemctl enable --now heimdallr-update.path >/dev/null
 systemctl restart heimdallr-bridge
 sleep 2
 systemctl --no-pager --lines=5 status heimdallr-bridge || true
+# The top-level first installer handles the remaining steps and final report.
+if [ "${1:-}" = --first-install ]; then
+    exit 0
+fi
 refresh_ulfberht_runner
 echo
 echo "Installed. Follow it with: journalctl -u heimdallr-bridge -f"

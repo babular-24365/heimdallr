@@ -93,6 +93,13 @@ class SensorMemory:
             try:
                 data = json.loads(self.path.read_text(encoding="utf-8"))
                 self._known = [s for s in data.get("serials", []) if isinstance(s, str)]
+                # A Bridge restart must not start a second USB reset window.
+                resets = data.get("reset_at", {})
+                if isinstance(resets, dict):
+                    for serial in self._known:
+                        stamp = resets.get(serial)
+                        if type(stamp) in (float, int) and 0 <= time.time() - stamp < RESET_EVERY_S:
+                            self._reset_at[serial] = self._clock() - (time.time() - stamp)
             except (OSError, ValueError, AttributeError):
                 pass
         return self
@@ -107,11 +114,17 @@ class SensorMemory:
         if serial in self._known:
             return
         self._known = (self._known + [serial])[-8:]
+        self._save()
+
+    def _save(self) -> None:
         if self.path is not None:
             try:
                 self.path.parent.mkdir(parents=True, exist_ok=True)
                 tmp = self.path.with_name(self.path.name + ".tmp")
-                tmp.write_text(json.dumps({"serials": self._known}), encoding="utf-8")
+                now, wall = self._clock(), time.time()
+                resets = {s: wall - (now - t) for s, t in self._reset_at.items()
+                          if s in self._known and now - t < RESET_EVERY_S}
+                tmp.write_text(json.dumps({"serials": self._known, "reset_at": resets}), encoding="utf-8")
                 os.replace(tmp, self.path)
             except OSError as exc:
                 log.warning("cannot save %s: %s", self.path, exc)
@@ -128,6 +141,7 @@ class SensorMemory:
 
     def did_reset(self, serial: str) -> None:
         self._reset_at[serial] = self._clock()
+        self._save()
         if serial in self._silent:
             self._silent[serial]["resets"] += 1
 

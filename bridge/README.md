@@ -5,6 +5,14 @@ Runs on the Ragnar Pi. It reads a Heimdallr sensor on USB, names each device wit
 See [Client identity](CLIENT-IDENTITY.md) for the local inventory schema,
 name selection, data flow and change history.
 
+## Sensor recovery
+
+With Bridge 0.25.0 and patch 0.22.0, **Recover sensor** uses the existing
+systemd update service and exclusive lock. It can restart a stopped Bridge.
+Only the Bridge opens the port and resets known, silent sensors. The
+two-minute reset cooldown survives a service restart. Recovery waits for
+new reports and never starts a firmware flash.
+
 ## The bridge service
 
 What it does:
@@ -58,7 +66,7 @@ It starts and stops with Ragnar (`ragnar.service`). It works with no config file
 
 ### Install on the Ragnar Pi
 
-With this repository cloned to `~/heimdallr` on the Pi (see the [Quick start](../README.md#quick-start)):
+With this repository cloned to `~/heimdallr` on the Pi (see the [installation guide](../README.md#install-heimdallr)):
 
 ```bash
 cd ~/heimdallr/bridge && sudo bash install.sh

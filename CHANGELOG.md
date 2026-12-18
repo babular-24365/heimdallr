@@ -9,6 +9,17 @@ Bridge versions before 0.5.0 are reconstructed from the history: the bridge
 itself reported `0.1.0` until 0.5.0, so a report saying `0.1.0` means "older
 than 0.5.0". Ragnar patches before 0.5.0 show as "applied (before 0.5.0)".
 
+## Bridge 0.25.0 and Ragnar patch 0.22.0 (2026-12-18)
+
+- The [first-install command](README.md#install-heimdallr) checks the Ragnar
+  checkout, installs the Bridge and applies the patch. It preserves the
+  saved copy and attempts to undo the patch if startup fails.
+- Recover sensor checks USB, restarts the Bridge and verifies new reports.
+  It shares the firmware update lock. Known silent sensors retain the
+  two-minute USB reset cooldown across Bridge restarts.
+- The [previous README](docs/Archive/README.md) preserves the hardware
+  history and earlier instructions.
+
 ## Ragnar patch 0.21.0 (2026-12-17)
 
 - Monitoring shows inventory coverage, radio counts, refresh time and

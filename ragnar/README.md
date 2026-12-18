@@ -34,7 +34,10 @@ eligible names show **MAC only**. Earlier bridges retain their legacy view.
 
 It modifies Ragnar's own source, so it is under **Ragnar's licence**, not this repository's MIT licence, and it is an unofficial proposal, not official Ragnar. See [NOTICE.md](NOTICE.md).
 
-**Made against:** Ragnar `313ee7e` (main, 2026-11-27, "Merge pull request #1114 … zram-swap-everywhere"), and it also applies unchanged to `6d60234`. It needs Ragnar's 3-minute AI timeout (from `9675d5c`), so it doesn't target older Ragnar; patch 0.6.0 for `b983b12` is in this repository's history (commit `26d8cb8`). Tested on hardware with Ragnar `3e1688f` (2026-11-29) and `e8ff478`; CI checks it against Ragnar's newest `main` daily (see Compatibility in the [main README](../README.md#compatibility)). On a newer Ragnar, `git apply --check` tells you whether it still fits.
+**Compatibility** — Patch 0.22.0 targets Ragnar `456dd8d` or newer. Check
+[compatibility](../README.md#compatibility) and run the local fit check
+before applying it. With Bridge 0.25.0, use **Recover sensor** above
+the node list when reports stop. See [Sensor missing](../README.md#sensor-missing).
 
 ## What it changes
 
@@ -76,7 +79,7 @@ Nothing about the CYD changes, and Heimdallr's alerts still go to Watchtower as 
 
 ## Apply on the Pi
 
-With this repository cloned to `~/heimdallr` on the Pi (see the [Quick start](../README.md#quick-start)), keep a copy of the patch in your home folder, so it can be undone later:
+With this repository cloned to `~/heimdallr` on the Pi (see the [Quick start](../README.md#manual-installation)), keep a copy of the patch in your home folder, so it can be undone later:
 
 ```bash
 cp ~/heimdallr/ragnar/heimdallr-nodes.patch ~/

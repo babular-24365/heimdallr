@@ -883,6 +883,64 @@ class FirmwareUpdater(Updater):
         return self.status
 
 
+class SensorRecovery(Updater):
+    """Run under the same exclusive service lock as firmware flashing."""
+
+    def update(self, request_at):
+        self.status = {"what": "recovery", "started": round(self.clock()), "request_at": request_at,
+                       "state": "running", "steps": {}}
+        stage = "usb"
+        try:
+            self.step(stage, "running")
+            if type(request_at) not in (float, int) or not -5 <= self.clock() - request_at <= 120:
+                raise Stop("Recovery request expired. Please try again.")
+            before = updates._read_json(self.cfg.get("status_file"))
+            if isinstance(before, dict) and before.get("state") == "connected":
+                heard = before.get("last_heard")
+                if type(heard) in (int, float) and 0 <= self.clock() - heard <= 35:
+                    self.step(stage, "ok", "Fresh reports are already arriving.")
+                    self.status.update(state="nothing", message="Sensor already connected.")
+                    self.status["finished"] = round(self.clock())
+                    self.save()
+                    return self.status
+            port = self.cfg.get("port")
+            present = os.path.exists(port) if port else bool(serial_link.candidates())
+            self.step(stage, "ok", "USB candidate detected." if present else "No sensor port yet. Rescanning.")
+            stage = "restart"
+            self.step(stage, "running")
+            since = round(self.clock())
+            rc, _ = self.run(["systemctl", "restart", "heimdallr-bridge"], timeout=60)
+            if rc:
+                raise Stop("Bridge restart failed. Check the Bridge service on the Pi.")
+            self.step(stage, "ok")
+            stage = "connect"
+            self.step(stage, "running", "The Bridge can reset a known silent sensor over USB.")
+            for _ in range(46):
+                st = updates._read_json(self.cfg.get("status_file"))
+                if isinstance(st, dict) and st.get("state") == "connected":
+                    start, heard = st.get("connected_since"), st.get("last_heard")
+                    if type(start) in (int, float) and start >= since:
+                        if stage == "connect":
+                            self.step(stage, "ok")
+                            stage = "verify"
+                            self.step(stage, "running")
+                        if type(heard) in (int, float) and heard > start and 0 <= self.clock() - heard <= 35:
+                            self.step(stage, "ok")
+                            self.status.update(state="done", message="Sensor connected and reporting.")
+                            break
+                self.sleep(2)
+            else:
+                raise Stop("No fresh sensor reports. Unplug the sensor for five seconds, "
+                                  "reconnect with a USB data cable and retry.")
+        except Exception as exc:
+            msg = str(exc) if isinstance(exc, Stop) else "Recovery failed. Check USB and the Bridge service."
+            self.step(stage, "failed", msg)
+            self.status.update(state="failed", message=msg)
+        self.status["finished"] = round(self.clock())
+        self.save()
+        return self.status
+
+
 def _lock(path: str):
     try:
         import fcntl
@@ -899,7 +957,7 @@ def _lock(path: str):
 
 def read_request(path: str = REQUEST_PATH) -> Dict[str, object]:
     """Remove the tab's request (so the path unit doesn't fire again).
-    Returns {"found", "at", "what"}; what is "software", "firmware" or "ragnar"."""
+    Returns {"found", "at", "what"}; what is "software", "firmware", "recovery" or "ragnar"."""
     try:
         data = json.loads(Path(path).read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -911,9 +969,11 @@ def read_request(path: str = REQUEST_PATH) -> Dict[str, object]:
     data = data if isinstance(data, dict) else {}
     at = data.get("at")
     expected = data.get("expected_commit")
-    return {"found": True, "at": at if isinstance(at, (int, float)) and not isinstance(at, bool) else None,
-            "what": data.get("what") if data.get("what") in ("firmware", "ragnar") else "software",
-            "expected_commit": expected if isinstance(expected, str) and re.fullmatch(r"[0-9a-f]{40}", expected) else None}
+    result = {"found": True, "at": at if isinstance(at, (int, float)) and not isinstance(at, bool) else None,
+              "what": data.get("what") if data.get("what") in ("firmware", "ragnar", "recovery") else "software"}
+    if isinstance(expected, str) and re.fullmatch(r"[0-9a-f]{40}", expected):
+        result["expected_commit"] = expected
+    return result
 
 
 def take_request(path: str = REQUEST_PATH) -> Tuple[bool, Optional[float]]:
@@ -940,7 +1000,9 @@ def main(cfg: dict, from_request: bool = False, firmware: bool = False, ragnar: 
     if lock is None:
         print("another update is running")
         return 1
-    if ragnar:
+    if from_request and req.get("what") == "recovery":
+        status = SensorRecovery(cfg, echo=print).update(request_at)
+    elif ragnar:
         print("Heimdallr update: Ragnar, keeping the Heimdallr patch")
         status = RagnarUpdater(cfg, echo=print).update(request_at, expected_commit=expected_commit)
     elif firmware:

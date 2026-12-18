@@ -538,6 +538,36 @@ class PatchTest(unittest.TestCase):
         self.one_click()
         self.assertTrue(v.updates(self.now)["can_update"])
 
+    def test_recovery_installed_version_and_missing_status(self):
+        self.one_click("0.25.0")
+        self.addCleanup(setattr, v, "BRIDGE_INIT_PATH", v.BRIDGE_INIT_PATH)
+        v.BRIDGE_INIT_PATH = os.path.join(self.tmp.name, "version.py")
+        Path(v.BRIDGE_INIT_PATH).write_text('__version__ = "0.24.0"')
+        with self.assertRaises(ValueError):
+            v.request_update(self.now, "recovery")
+        Path(v.BRIDGE_INIT_PATH).write_text('__version__ = "0.25.0"')
+        os.remove(v.STATUS_PATH)
+        self.assertTrue(v.updates(self.now)["can_recover"])
+        at = v.request_update(self.now, "recovery")
+        self.assertEqual(v._read_json(v.UPDATE_REQUEST_PATH), {"at": at, "what": "recovery"})
+        with self.assertRaises(ValueError):
+            v.request_update(self.now, "recovery")
+
+    def test_recovery_progress_timeout_and_firmware_exclusion(self):
+        self.one_click("0.25.0")
+        self.addCleanup(setattr, v, "BRIDGE_INIT_PATH", v.BRIDGE_INIT_PATH)
+        v.BRIDGE_INIT_PATH = os.path.join(self.tmp.name, "version.py")
+        Path(v.BRIDGE_INIT_PATH).write_text('__version__ = "0.25.0"')
+        self.write(v.UPDATE_STATUS_PATH, {"state": "running", "what": "firmware", "started": self.now})
+        with self.assertRaisesRegex(ValueError, "already running"):
+            v.request_update(self.now, "recovery")
+        self.write(v.UPDATE_STATUS_PATH, {"state": "running", "what": "recovery", "started": self.now})
+        run = v.updates(self.now)["run"]
+        self.assertEqual([s["name"] for s in run["steps"]], ["usb", "restart", "connect", "verify"])
+        self.assertEqual(v.updates(self.now+181)["run"]["state"], "failed")
+        with self.assertRaises(ValueError):
+            v.request_update(self.now, "firmware")
+
     def test_update_request_and_progress(self):
         self.one_click()
         at = v.request_update(self.now)

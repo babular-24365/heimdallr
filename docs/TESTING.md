@@ -55,7 +55,7 @@ restart causes, so you can tell them apart from real problems.
 ## 2. Install the bridge on the Pi (10 min)
 
 Plug the XIAO into the Pi, get this repository onto it (as in the
-[quick start](../README.md#quick-start)), then install the bridge:
+[quick start](../README.md#manual-installation)), then install the bridge:
 
 ```bash
 git clone https://github.com/babular-24365/heimdallr.git ~/heimdallr
