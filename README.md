@@ -162,6 +162,52 @@ If reports don’t resume, unplug the XIAO for five seconds, reconnect it with a
 | **Monitoring** | Select your networks, maintain watch and ignore lists, and check device identification coverage. |
 | **Settings** | Adjust alerts, channel focus and inventory sources. Update all three components. |
 
+### Heimdallr Nodes screens
+
+The screenshots below show the main tabs. Network names other than the Babular networks and device addresses are obscured.
+
+<details>
+<summary>Findings</summary>
+
+![Findings tab](docs/images/findings.png)
+
+</details>
+
+<details>
+<summary>Access Points</summary>
+
+![Access Points tab](docs/images/access-points.png)
+
+</details>
+
+<details>
+<summary>PMF Readiness</summary>
+
+![PMF Readiness tab](docs/images/pmf-readiness.png)
+
+</details>
+
+<details>
+<summary>Timeline</summary>
+
+![Timeline tab](docs/images/timeline.png)
+
+</details>
+
+<details>
+<summary>Monitoring</summary>
+
+![Monitoring tab](docs/images/monitoring.png)
+
+</details>
+
+<details>
+<summary>Settings</summary>
+
+![Settings tab](docs/images/settings.png)
+
+</details>
+
 ## Privacy and limitations
 
 The XIAO listens passively. Channel hopping means the sensor can miss events. A sender address alone cannot prove who transmitted a frame. If you can’t account for a suspicious event, investigate it.
