@@ -164,53 +164,53 @@ If reports don’t resume, unplug the XIAO for five seconds, reconnect it with a
 
 ### Heimdallr Nodes screens
 
-The screenshots below use the original captures at their original resolution. Sensitive network names and device addresses are covered in the images. Longer pages use consecutive captures, shown separately to keep their text sharp.
+The screenshots below use the reworked captures supplied for the README. Longer pages use consecutive screenshots so details remain readable.
 
 <details>
 <summary>Findings</summary>
 
-![Findings tab](docs/images/originals/findings.png)
+![Findings tab](docs/images/originals/Findings_1.png)
 
 </details>
 
 <details>
 <summary>Access Points</summary>
 
-![Access Points, upper section](docs/images/originals/access-points-top.png)
-![Access Points, radio list](docs/images/originals/access-points-table.png)
+![Access Points, upper section](docs/images/originals/Access_Points_1.png)
+![Access Points, radio list](docs/images/originals/Access_Points_2.png)
 
 </details>
 
 <details>
 <summary>PMF Readiness</summary>
 
-![PMF Readiness, upper section](docs/images/originals/pmf-top.png)
-![PMF Readiness, device list](docs/images/originals/pmf-table.png)
+![PMF Readiness, upper section](docs/images/originals/PMF_Readiness_1.png)
+![PMF Readiness, device list](docs/images/originals/PMF_Readiness_2.png)
 
 </details>
 
 <details>
 <summary>Timeline</summary>
 
-![Timeline, upper section](docs/images/originals/timeline-top.png)
-![Timeline, device activity](docs/images/originals/timeline-list.png)
+![Timeline, upper section](docs/images/originals/Timeline_1.png)
+![Timeline, device activity](docs/images/originals/Timeline_2.png)
 
 </details>
 
 <details>
 <summary>Monitoring</summary>
 
-![Monitoring, upper section](docs/images/originals/monitoring-top.png)
-![Monitoring, network and device lists](docs/images/originals/monitoring-bottom.png)
+![Monitoring, upper section](docs/images/originals/Monitoring_1.png)
+![Monitoring, network and device lists](docs/images/originals/Monitoring_2.png)
 
 </details>
 
 <details>
 <summary>Settings</summary>
 
-![Settings, upper section](docs/images/originals/settings-top.png)
-![Settings, inventory controls](docs/images/originals/settings-middle.png)
-![Settings, updates and maintenance](docs/images/originals/settings-bottom.png)
+![Settings, upper section](docs/images/originals/Settings_1.png)
+![Settings, inventory controls](docs/images/originals/Settings_2.png)
+![Settings, updates and maintenance](docs/images/originals/Settings_3.png)
 
 </details>
 
