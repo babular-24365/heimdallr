@@ -152,8 +152,8 @@ Use JSON booleans for switches. Unknown keys, wrong types or out-of-range
 values reject the config. A failed live reload leaves previous settings in
 place. Switches never authorize a radio or start network discovery.
 The local PMF report respects `suppress_legacy_name` on Trusted client
-records so a legacy label cannot override disabled sources. Future UI
-consumers should honor that flag. Patch 0.20.1 may still show legacy names.
+records so a legacy label cannot override disabled sources. Patch 0.21.0 honors
+that flag in PMF Readiness. Patch 0.20.1 may still show legacy names.
 Findings and Timeline keep their existing naming rules.
 
 ## Inventory maintenance

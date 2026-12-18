@@ -1,5 +1,17 @@
 # Ragnar patch: Heimdallr Nodes tab
 
+## Device inventory (patch 0.21.0)
+
+With Bridge 0.24.0 or newer, **Monitoring** shows radio counts, eligible
+devices, name coverage and import warnings. Coverage uses retained devices
+last seen on Trusted or Managed radios. Refresh from either tab.
+
+In **Settings → Device inventory**, select sources and timing, then use
+**Save inventory settings**. These changes apply to local PMF names.
+**Clear cached names** keeps aliases and asset labels. Imported names can
+return on refresh. **Restore defaults** resets only inventory preferences
+and refreshes the inventory. See the [Bridge guide](../bridge/CLIENT-IDENTITY.md#global-inventory-settings).
+
 ## Local client inventory (patch 0.20.0)
 
 With Bridge 0.23.0 or newer, open **Access Points** and find the radio
@@ -55,7 +67,7 @@ The tab has two boxes:
    - Unnamed devices (in PMF Readiness and Timeline) get an ⓘ hint on identifying them, and a **Name** button for devices Ragnar hasn't found; the name is saved in Heimdallr's config and shows at once. A name from Ragnar's Asset Inventory takes over once Ragnar finds the device.
    - **Timeline:** each device's joins, roams and disconnects with reasons, with **Explain with AI** for the selected device.
    - **Monitoring** lets you select your networks and edit the watch and ignore lists. The badge counts untrusted radios broadcasting your network names.
-   - **Settings** holds the alert profile, channel focus, sensor checks, inventory summary, updates and **Start fresh**, which forgets what the bridge learned and learns your networks' radios again for 15 minutes.
+   - **Settings** holds the alert profile, channel focus, sensor checks, inventory settings, updates and **Start fresh**, which forgets what the bridge learned and learns your networks' radios again for 15 minutes.
    - In **Access Points**, a "Your networks only" toggle and a **Yours?** column with Trust and Untrust buttons; untrusted radios are listed first. A radio whose address follows the pattern of one of your trusted radios gets a hint ("looks like another network of your AP: check, then Trust", "your AP's hidden network", or "a network of your AP" for a named network that isn't yours); it is never trusted automatically. **Forget old radios** (15 min / 1 h / 1 day) asks the bridge to drop radios it hasn't heard for that long, such as networks you've switched off; the count next to the heading says how many went. A **Last heard** column shows when each radio was last reported, and with firmware 0.4.0, "stopped beaconing …" while a radio is silent and "restarted … (down N s)" for an hour after it comes back. Explain's signal check uses the radio's signal baseline when there is one, and a **Restart check** fact says when the AP restarted near the finding.
 
 The browser remembers the last section opened.

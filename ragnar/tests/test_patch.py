@@ -254,6 +254,77 @@ class PatchTest(unittest.TestCase):
         self.assertNotIn("postAPI(", controls)
         self.assertIn("d.last_ts > _heimdallrTlAfter", js)
 
+    def inventory_status(self):
+        self.one_click("0.24.0")
+        status = v._read_json(v.STATUS_PATH)
+        status["inventory"] = {"schema": 1, "settings": dict(v._INVENTORY_DEFAULTS),
+                               "radios": {"trusted": 2, "managed": 1, "unmanaged": 4},
+                               "eligible": 3, "identified": 2, "mac_only": 1, "coverage_pct": 66.7,
+                               "warnings": {"missing_scopes": 1}, "private": "omit"}
+        self.write(v.STATUS_PATH, status)
+
+    def test_inventory_controls_require_status_and_version(self):
+        for version in ("0.23.0", "0.24.0"):
+            self.one_click(version)
+            self.assertIsNone(v.snapshot(self.now)["inventory_health"])
+            with self.assertRaises(ValueError):
+                v.update_settings({"inventory_action": "clear"})
+        self.inventory_status()
+        data = v.snapshot(self.now)["inventory_health"]
+        self.assertEqual(data["coverage_pct"], 66.7)
+        self.assertEqual(data["warnings"]["missing_scopes"], 1)
+        self.assertNotIn("private", data)
+        self.assertFalse(data["pending"])
+        self.one_click("0.23.0")
+        self.assertIsNone(v.snapshot(self.now)["inventory_health"])
+
+    def test_inventory_round_trip_actions_and_restore(self):
+        self.inventory_status()
+        cfg = v._read_json(v.CONFIG_PATH)
+        cfg.update(managed_bssids=[HIDDEN], client_inventory={HIDDEN: "lab"}, known={LAPTOP: "Cart"})
+        self.write(v.CONFIG_PATH, cfg)
+        opts = dict(v._INVENTORY_DEFAULTS, dhcp=False, refresh_s=120)
+        v.update_settings({"inventory_settings": opts})
+        data = v.snapshot(self.now)["inventory_health"]
+        self.assertTrue(data["pending"])
+        self.assertEqual(data["settings"], opts)
+        for action in ("clear", "refresh", "restore"):
+            result = v.update_settings({"inventory_action": action})
+            current = v._read_json(v.CONFIG_PATH)
+            request = current.pop("inventory_request")
+            self.assertEqual(request["action"], "clear" if action == "clear" else "refresh")
+            self.assertEqual(request["at"], result["inventory_at"])
+            self.assertEqual(current.pop("inventory_settings"), {} if action == "restore" else opts)
+            self.assertEqual(current, cfg)
+        self.assertEqual(result["inventory_settings"], v._INVENTORY_DEFAULTS)
+
+    def test_reject_invalid_inventory_edits_before_write(self):
+        self.inventory_status()
+        before = Path(v.CONFIG_PATH).read_bytes()
+        for change in ({"dhcp": 1}, {"enabled": "true"}, {"other": 0}, {"refresh_s": 9},
+                       {"refresh_s": 3601}, {"snapshot_max_age_s": 59}, {"snapshot_max_age_s": 2592001}):
+            with self.assertRaises(ValueError):
+                v.update_settings({"inventory_settings": dict(v._INVENTORY_DEFAULTS, **change)})
+        for payload in ({"inventory_settings": {}}, {"inventory_action": "delete"},
+                        {"inventory_action": "clear", "trust": HIDDEN}):
+            with self.assertRaises(ValueError):
+                v.update_settings(payload)
+        self.assertEqual(Path(v.CONFIG_PATH).read_bytes(), before)
+
+    def test_inventory_preferences_block_legacy_and_cached_names(self):
+        client = {"bssid": MINE, "inventory_class": "trusted", "match": "exact", "name": "Legacy",
+                  "identity": {"schema": 1, "source": "router", "display_name": "Cart"}}
+        radios = {MINE: {"class": "trusted", "scope": "lab"}}
+        def name(**settings):
+            controls = {"settings": dict(v._INVENTORY_DEFAULTS, **settings)}
+            return v._pmf_report({LAPTOP: client}, {}, {}, radios, controls)[0][0]["name"]
+        self.assertEqual(name(), "Cart")
+        self.assertEqual(name(enabled=False), "")
+        client["suppress_legacy_name"] = True
+        self.assertEqual(name(router=False), "")
+        del client["identity"]
+        self.assertEqual(name(), "")
+
     def test_inventory_requires_new_bridge(self):
         self.one_click("0.22.0")
         self.assertTrue(all(a["inventory"] is None for a in v.snapshot(self.now)["aps"]))

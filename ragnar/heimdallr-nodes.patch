@@ -505,10 +505,10 @@ index 124c390..c4da037 100755
          return resp
 diff --git a/docs/heimdallr.md b/docs/heimdallr.md
 new file mode 100644
-index 0000000..e0c6d5f
+index 0000000..e342747
 --- /dev/null
 +++ b/docs/heimdallr.md
-@@ -0,0 +1,215 @@
+@@ -0,0 +1,220 @@
 +# Heimdallr — passive 2.4/5 GHz deauth sensor
 +
 +Heimdallr is a **passive Wi-Fi sensor**: a Seeed XIAO ESP32-C5 cabled to the Pi
@@ -556,9 +556,14 @@ index 0000000..e0c6d5f
 +  your AP or controller's client list or its own web page, then give it a
 +  name with **Name** (saved in Heimdallr's config). A device you can't
 +  account for should be treated as possibly unauthorized.
-+- **Monitoring** — select your networks and edit the watch and ignore lists.
++- **Monitoring** — with Bridge 0.24.0, review device inventory coverage,
++  refresh time and import warnings. Select your networks and edit the watch and ignore lists.
 +  The badge counts untrusted radios using your network names.
-+- **Settings** — alert profile, channel focus, sensor checks and updates. While focused, the **slow sweep** (on unless you turn
++- **Settings** — alert profile, channel focus, sensor checks and updates.
++  With Bridge 0.24.0, **Device inventory** controls local name sources,
++  expiry and refresh timing. Save inventory changes separately. Clearing
++  cached names keeps manual aliases and asset labels. Imported names may
++  return at the next refresh. Restoring defaults keeps mappings and trust. While focused, the **slow sweep** (on unless you turn
 +  it off) still visits one other channel every 10 seconds, so an impersonator
 +  of your network on another channel is heard within a few minutes; it needs
 +  firmware 0.5.0 or later. Saved to `/etc/ragnar/heimdallr.json`; the bridge
@@ -1123,10 +1128,10 @@ index 0000000..8fdcf5d
 +    return note_deep_cards(mark_neighbour_twins(result), raw)
 diff --git a/heimdallr_view.py b/heimdallr_view.py
 new file mode 100644
-index 0000000..e6c2410
+index 0000000..b9dcd9b
 --- /dev/null
 +++ b/heimdallr_view.py
-@@ -0,0 +1,2011 @@
+@@ -0,0 +1,2087 @@
 +#!/usr/bin/env python3
 +"""heimdallr_view.py — read-only view of Heimdallr sensor nodes for the Mesh tab.
 +
@@ -1155,7 +1160,7 @@ index 0000000..e6c2410
 +import time
 +
 +# Version of this Heimdallr patch to Ragnar (heimdallr_bridge --report reads it).
-+VERSION = '0.20.1'
++VERSION = '0.21.0'
 +
 +STATUS_PATH = '/var/lib/heimdallr/status.json'
 +APS_PATH = '/var/lib/heimdallr/aps.json'
@@ -1276,6 +1281,67 @@ index 0000000..e6c2410
 +    return isinstance(status, dict) and (_ver(status.get('bridge_version')) or ()) >= (0, 23, 0)
 +
 +
++_INVENTORY_DEFAULTS = {
++    'enabled': True, 'config': True, 'ragnar_label': True, 'ragnar_hostname': True,
++    'dhcp': True, 'router': True, 'discovery': True,
++    'snapshot_max_age_s': 86400, 'refresh_s': 60,
++}
++
++
++def _inventory_options(raw):
++    if not isinstance(raw, dict) or raw.keys() - _INVENTORY_DEFAULTS.keys():
++        raise ValueError('Unknown inventory settings')
++    options = {**_INVENTORY_DEFAULTS, **raw}
++    if any(type(options[k]) is not type(v) for k, v in _INVENTORY_DEFAULTS.items()):
++        raise ValueError('Invalid inventory setting type')
++    if not 10 <= options['refresh_s'] <= 3600 or not 60 <= options['snapshot_max_age_s'] <= 2592000:
++        raise ValueError('Inventory timing outside the supported range')
++    return options
++
++
++def _inventory_controls(status, cfg):
++    if not isinstance(status, dict) or (_ver(status.get('bridge_version')) or ()) < (0, 24, 0):
++        return None
++    health = status.get('inventory')
++    if not isinstance(health, dict) or health.get('schema') != 1:
++        return None
++    try:
++        options = _inventory_options((cfg or {}).get('inventory_settings', {}) if isinstance(cfg, dict) else {})
++    except ValueError:
++        return None  # Do not overwrite settings from a newer schema.
++    data = {k: health.get(k) for k in ('eligible', 'identified', 'mac_only', 'coverage_pct',
++                                       'last_refresh', 'cleared')}
++    for key, fields in [('radios', ('trusted', 'managed', 'unmanaged')),
++                        ('warnings', ('invalid_mappings', 'unmapped_managed', 'missing_scopes',
++                                      'invalid_files', 'expired_records'))]:
++        values = health.get(key)
++        data[key] = {k: values.get(k) for k in fields} if isinstance(values, dict) else {}
++    data['settings'] = options
++    data['pending'] = health.get('settings') != options
++    last = status.get('last_inventory_request')
++    if isinstance(last, dict) and last.get('action') in ('clear', 'refresh'):
++        data['applied'] = last.get('at')
++    return data
++
++
++def _inventory_change(cfg, payload):
++    if len(payload) != 1 or _inventory_controls(_read_json(STATUS_PATH), cfg) is None:
++        raise ValueError('Save inventory separately with Bridge 0.24.0 or newer')
++    if 'inventory_settings' in payload:
++        raw = payload['inventory_settings']
++        if not isinstance(raw, dict) or raw.keys() != _INVENTORY_DEFAULTS.keys():
++            raise ValueError('Send the complete inventory settings')
++        cfg['inventory_settings'] = _inventory_options(raw)
++        return
++    action = payload['inventory_action']
++    if action == 'restore':
++        cfg['inventory_settings'] = {}
++        action = 'refresh'
++    if action not in ('refresh', 'clear'):
++        raise ValueError('Unknown inventory action')
++    cfg['inventory_request'] = {'action': action, 'at': time.time()}
++
++
 +def _inventory_radios(cfg, learned):
 +    """Effective inventory permissions, independent of SSID ownership."""
 +    cfg = cfg if isinstance(cfg, dict) else {}
@@ -1301,7 +1367,7 @@ index 0000000..e6c2410
 +    return result
 +
 +
-+def _pmf_report(raw_clients, raw_aps, known=None, inventory=None):
++def _pmf_report(raw_clients, raw_aps, known=None, inventory=None, controls=None):
 +    clients, nets = [], {}
 +    for mac, c in raw_clients.items():
 +        if not isinstance(c, dict):
@@ -1312,7 +1378,9 @@ index 0000000..e6c2410
 +        name, name_from, hint = _naming(mac, c.get('name') or '', c.get('match') or '', known or {})
 +        extra = {}
 +        recorded = c.get('inventory_class')
-+        if recorded == 'managed':
++        opts = controls['settings'] if controls else {}
++        restricted = not all(opts.get(k, True) for k in ('enabled', 'config', 'ragnar_label', 'ragnar_hostname'))
++        if recorded == 'managed' or c.get('suppress_legacy_name') or (recorded == 'trusted' and restricted):
 +            name, name_from, hint = '', '', ''
 +            extra['scoped'] = True
 +        if inventory is not None:
@@ -1330,6 +1398,9 @@ index 0000000..e6c2410
 +                allowed = ('dhcp', 'router', 'discovery') if radio.get('scope') else ()
 +                if kind == 'trusted':
 +                    allowed += ('config', 'ragnar_label', 'ragnar_hostname')
++                allowed = tuple(k for k in allowed if opts.get('enabled', True) and opts.get(k, True))
++                if controls and controls.get('cleared'):
++                    allowed = tuple(k for k in allowed if k in ('config', 'ragnar_label'))
 +                display = item.get('display_name')
 +                expiry = item.get('hostname_expires_at')
 +                expired = (source in ('dhcp', 'router', 'discovery') and
@@ -1706,6 +1777,9 @@ index 0000000..e6c2410
 +        cfg = {}
 +    alerts = cfg.get('alerts') if isinstance(cfg.get('alerts'), dict) else {}
 +
++    global_inventory = 'inventory_settings' in payload or 'inventory_action' in payload
++    if global_inventory:
++        _inventory_change(cfg, payload)
 +    if 'inventory' in payload:
 +        if len(payload) != 1:
 +            raise ValueError('Save inventory separately from other settings')
@@ -1795,7 +1869,7 @@ index 0000000..e6c2410
 +                trusted = [m for m in trusted if m != mac]
 +                if mac not in distrusted:
 +                    distrusted.append(mac)
-+    if 'inventory' not in payload:
++    if 'inventory' not in payload and not global_inventory:
 +        cfg['trusted_bssids'] = trusted
 +        cfg['distrusted_bssids'] = distrusted
 +    if alerts:
@@ -1809,7 +1883,12 @@ index 0000000..e6c2410
 +        fh.write('\n')
 +    os.chmod(tmp, 0o644)
 +    os.replace(tmp, path)
-+    return _settings(cfg)
++    result = _settings(cfg)
++    if global_inventory:
++        result['inventory_settings'] = _inventory_options(cfg.get('inventory_settings', {}))
++        if 'inventory_action' in payload:
++            result['inventory_at'] = cfg['inventory_request']['at']
++    return result
 +
 +
 +def timeline(mac=None):
@@ -3054,6 +3133,7 @@ index 0000000..e6c2410
 +
 +    aps = []
 +    inventory = _inventory_radios(cfg, learned) if _inventory_supported(status) else None
++    controls = _inventory_controls(status, cfg)
 +    raw = _read_json(APS_PATH)
 +    if isinstance(raw, dict):
 +        for bssid, a in raw.items():
@@ -3099,7 +3179,7 @@ index 0000000..e6c2410
 +    raw_clients = _read_json(CLIENTS_PATH)
 +    clients, networks = _pmf_report(raw_clients if isinstance(raw_clients, dict) else {},
 +                                    raw if isinstance(raw, dict) else {},
-+                                    _known_names(cfg), inventory)
++                                    _known_names(cfg), inventory, controls)
 +
 +    ssids = {}
 +    for a in aps:
@@ -3121,6 +3201,7 @@ index 0000000..e6c2410
 +        'installed': installed,
 +        'patch_version': VERSION,
 +        'settings': settings,
++        'inventory_health': controls,
 +        'settings_writable': os.access(os.path.dirname(CONFIG_PATH) or '.', os.W_OK),
 +        'networks_heard': networks_heard,
 +        'own': own,
@@ -3185,7 +3266,7 @@ index 0f1ba54..72c0cc1 100755
  
  # Directories globbed for `*.jsonl`; the basename becomes the source name. This is
 diff --git a/web/index_modern.html b/web/index_modern.html
-index d8d7d89..a2a48ab 100644
+index d8d7d89..e447777 100644
 --- a/web/index_modern.html
 +++ b/web/index_modern.html
 @@ -4110,9 +4110,9 @@
@@ -3208,7 +3289,7 @@ index d8d7d89..a2a48ab 100644
                  </div>
              </div>
  
-@@ -4845,6 +4846,300 @@
+@@ -4845,6 +4846,358 @@
                  </div>
              </div><!-- /mesh-view-cyd -->
  
@@ -3363,6 +3444,21 @@ index d8d7d89..a2a48ab 100644
 +                        <h4 class="font-semibold mb-1">Monitoring <span class="text-xs text-gray-400 font-normal">— saved to the Heimdallr bridge; applied within a few seconds, no restart</span></h4>
 +                        <p id="heimdallr-monitoring-readonly" class="hidden text-sm text-amber-400 mb-3">Ragnar can't write the Heimdallr config on this unit, so these settings are read-only here.</p>
 +
++                        <section id="heimdallr-inventory-health" class="hidden mt-4 pb-4 border-b border-slate-700/60">
++                            <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
++                                <h5 class="font-semibold text-sm">Device inventory health</h5>
++                                <button type="button" data-inv-action="refresh" onclick="heimdallrInventoryAction('refresh')" class="text-sm px-3 py-1.5 bg-slate-700 rounded-lg">Refresh inventory</button>
++                            </div>
++                            <div id="heimdallr-inv-radios" class="grid grid-cols-3 gap-2 mb-2"></div>
++                            <div id="heimdallr-inv-clients" class="grid grid-cols-2 md:grid-cols-4 gap-2"></div>
++                            <p id="heimdallr-inv-status" class="text-xs text-gray-400 mt-2"></p>
++                            <details id="heimdallr-inv-issues" class="hidden mt-2 text-sm text-amber-400">
++                                <summary class="cursor-pointer">Inventory warnings</summary>
++                                <ul id="heimdallr-inv-warnings" class="mt-1 text-xs"></ul>
++                            </details>
++                            <p id="heimdallr-inv-monitor-msg" role="status" class="text-sm mt-1"></p>
++                        </section>
++
 +                        <div class="mt-4">
 +                            <div class="font-semibold text-sm mb-1">Your networks</div>
 +                            <p class="text-xs text-gray-400 mb-2">Tick the networks that are yours. Radios already broadcasting them are trusted, and so is any heard in the next 15 minutes. After that, any other radio broadcasting one of your network names raises a <span class="text-red-400">high "evil twin"</span> finding. A new radio on one of your existing APs is trusted automatically. Review trust in <a href="#" onclick="showHeimdallrPane('aps'); return false;" class="text-sky-400 hover:underline">Access Points</a>.</p>
@@ -3429,11 +3525,54 @@ index d8d7d89..a2a48ab 100644
 +                            <span id="heimdallr-set-msg" class="text-sm"></span>
 +                        </div>
 +
-+                        <div id="heimdallr-inventory-summary" class="hidden mt-6 pt-4 border-t border-slate-700/60">
++                        <section id="heimdallr-inventory-summary" class="mt-6 pt-4 border-t border-slate-700/60">
 +                            <h5 class="font-semibold text-sm mb-1">Device inventory</h5>
-+                            <p id="heimdallr-inventory-count" class="text-sm text-gray-300"></p>
-+                            <p class="text-xs text-gray-400 mt-1">Manage local inventory mappings in <button type="button" class="text-sky-400 hover:underline" onclick="showHeimdallrPane('aps')">Access Points</button>. Managed radios can use local device names without being trusted.</p>
-+                        </div>
++                            <p id="heimdallr-inv-unavailable" class="text-xs text-gray-400">Global controls require inventory status from Bridge 0.24.0 or newer.</p>
++                            <form id="heimdallr-inv-form" class="hidden" onsubmit="event.preventDefault(); heimdallrInventoryAction('save')">
++                                <fieldset id="heimdallr-inv-fields" class="text-sm">
++                                    <label class="flex items-center gap-2 mt-2"><input type="checkbox" name="enabled" onchange="heimdallrInventoryToggle()"> Enable device name enrichment</label>
++                                    <p class="text-xs text-gray-400 mt-1">These sources supply names in PMF Readiness. Trust and detection rules stay unchanged.</p>
++                                    <fieldset id="heimdallr-inv-sources" class="mt-3">
++                                        <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
++                                            <div>
++                                                <h6 class="text-xs font-semibold text-gray-400 mb-2">Trusted radios</h6>
++                                                <label class="flex items-center gap-2 mb-1"><input type="checkbox" name="config"> Manual aliases</label>
++                                                <label class="flex items-center gap-2 mb-1"><input type="checkbox" name="ragnar_label"> Ragnar asset labels</label>
++                                                <label class="flex items-center gap-2"><input type="checkbox" name="ragnar_hostname"> Ragnar hostnames</label>
++                                            </div>
++                                            <div>
++                                                <h6 class="text-xs font-semibold text-gray-400 mb-2">Mapped Trusted and Managed radios</h6>
++                                                <label class="flex items-center gap-2 mb-1"><input type="checkbox" name="dhcp"> DHCP leases</label>
++                                                <label class="flex items-center gap-2 mb-1"><input type="checkbox" name="router"> Router snapshots</label>
++                                                <label class="flex items-center gap-2"><input type="checkbox" name="discovery"> Local discovery snapshots</label>
++                                            </div>
++                                        </div>
++                                        <p class="text-xs text-gray-400 mt-2">Map local files in <button type="button" class="text-sky-400 hover:underline" onclick="showHeimdallrPane('aps')">Access Points</button>. Managed radios use only their mapped files.</p>
++                                        <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mt-3">
++                                            <label>Snapshot lifetime (seconds)
++                                                <input type="number" min="60" max="2592000" required name="snapshot_max_age_s" class="bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 w-full mt-1">
++                                                <span class="text-xs text-gray-400">Default 86,400 seconds (24 hours). DHCP leases keep their own expiry.</span>
++                                            </label>
++                                            <label>Refresh interval (seconds)
++                                                <input type="number" min="10" max="3600" required name="refresh_s" class="bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 w-full mt-1">
++                                                <span class="text-xs text-gray-400">10 to 3,600 seconds</span>
++                                            </label>
++                                        </div>
++                                    </fieldset>
++                                    <div class="flex flex-wrap items-center gap-2 mt-3">
++                                        <button type="submit" class="bg-Ragnar-600 hover:bg-Ragnar-700 px-4 py-2 rounded-lg">Save inventory settings</button>
++                                        <button type="button" onclick="renderHeimdallrInventory(true)" class="bg-slate-700 px-4 py-2 rounded-lg">Undo changes</button>
++                                    </div>
++                                    <h6 class="font-semibold mt-4 mb-2">Inventory maintenance</h6>
++                                    <div class="flex flex-wrap gap-2">
++                                        <button type="button" data-inv-action="refresh" onclick="heimdallrInventoryAction('refresh')" class="bg-Ragnar-600 px-3 py-2 rounded-lg">Refresh inventory</button>
++                                        <button type="button" data-inv-action="clear" onclick="heimdallrInventoryAction('clear')" class="text-amber-400 border border-amber-500 px-3 py-2 rounded-lg">Clear cached names</button>
++                                        <button type="button" onclick="heimdallrInventoryAction('restore')" class="bg-slate-700 px-3 py-2 rounded-lg">Restore defaults</button>
++                                    </div>
++                                </fieldset>
++                                <p id="heimdallr-inv-msg" role="status" class="text-sm mt-2"></p>
++                            </form>
++                        </section>
 +
 +                        <div class="mt-6 pt-4 border-t border-slate-700/60">
 +                            <div class="flex items-center justify-between gap-3 flex-wrap mb-1">
@@ -3504,12 +3643,12 @@ index d8d7d89..a2a48ab 100644
 +                    </div>
 +                </div>
 +            </div><!-- /mesh-view-heimdallr -->
-+            <script src="/web/scripts/heimdallr.js?v=0.20.1" defer></script>
++            <script src="/web/scripts/heimdallr.js?v=0.21.0" defer></script>
 +
              <!-- File Transfer view -->
              <div id="mesh-view-transfer" class="hidden">
                  <div class="glass rounded-xl p-6">
-@@ -8517,6 +8812,7 @@
+@@ -8517,6 +8870,7 @@
                                  </svg>
                                  <span id="update-btn-text">Update System</span>
                              </button>
@@ -3519,10 +3658,10 @@ index d8d7d89..a2a48ab 100644
  
 diff --git a/web/scripts/heimdallr.js b/web/scripts/heimdallr.js
 new file mode 100644
-index 0000000..1393eaa
+index 0000000..e97ffa3
 --- /dev/null
 +++ b/web/scripts/heimdallr.js
-@@ -0,0 +1,1354 @@
+@@ -0,0 +1,1465 @@
 +// Heimdallr Nodes tab (Ragnar Mesh → Heimdallr Nodes): passive 2.4/5 GHz deauth
 +// sensors on USB, read through the Heimdallr bridge's files by heimdallr_view.py.
 +// Kept in its own file, like skyview.js, so Ragnar's own script and its cache
@@ -4307,9 +4446,126 @@ index 0000000..1393eaa
 +    }).join('');
 +}
 +
++// Inventory writes are independent of both parent forms.
++let _invBusy = false, _invDirty = false, _invRequest = null;
++const _invEl = id => document.getElementById('heimdallr-inv-' + id);
++
++function heimdallrInventoryToggle() {
++    _invEl('sources').disabled = !_invEl('form').elements.namedItem('enabled').checked;
++    _invEl('sources').style.opacity = _invEl('sources').disabled ? '0.6' : '';
++}
++
++function _invMessage(text, error = false) {
++    for (const id of ['msg', 'monitor-msg']) {
++        _invEl(id).textContent = text;
++        _invEl(id).className = 'text-sm mt-2 ' + (error ? 'text-amber-400' : 'text-gray-300');
++    }
++}
++
++function renderHeimdallrInventory(reset) {
++    const d = _heimdallrData || {};
++    const h = d.inventory_health;
++    const form = _invEl('form');
++    document.getElementById('heimdallr-inventory-health').classList.toggle('hidden', !h);
++    form.classList.toggle('hidden', !h);
++    _invEl('unavailable').classList.toggle('hidden', !!h);
++    if (!h) return;
++    const busy = _invBusy || d.settings_writable === false;
++    _invEl('fields').disabled = busy;
++    document.querySelectorAll('[data-inv-action]').forEach(b => {
++        b.disabled = busy || !h.settings.enabled;
++        b.style.opacity = b.disabled ? '0.5' : '';
++    });
++    if (reset) {
++        _invDirty = false;
++        _invMessage('');
++    }
++    if (!_invDirty) {
++        for (const [key, value] of Object.entries(h.settings)) {
++            const input = form.elements.namedItem(key);
++            if (!input) continue;
++            if (input.type === 'checkbox') input.checked = value;
++            else input.value = value;
++        }
++        heimdallrInventoryToggle();
++    }
++    form.oninput = () => { _invDirty = true; };
++    const tile = (label, n, color = 'text-white', suffix = '') =>
++        `<div class="bg-slate-900/50 rounded-lg text-center p-2">
++            <div class="text-lg font-bold ${color}">${Number.isFinite(n) ? n + suffix : '—'}</div>
++            <div class="text-xs text-gray-400">${label}</div></div>`;
++    _invEl('radios').innerHTML = tile('Trusted radios', h.radios.trusted, 'text-green-400')
++        + tile('Managed radios', h.radios.managed, 'text-blue-400')
++        + tile('Unmanaged radios', h.radios.unmanaged, 'text-gray-300');
++    _invEl('clients').innerHTML = tile('Eligible devices', h.eligible)
++        + tile('Identified', h.identified, 'text-green-400') + tile('MAC only', h.mac_only, 'text-amber-400')
++        + tile('Coverage', h.coverage_pct, 'text-white', '%');
++    const labels = {
++        invalid_mappings: 'Invalid mappings in the Bridge configuration',
++        unmapped_managed: 'Managed radios without a mapping in Access Points',
++        missing_scopes: 'Mapped inventories with no source files',
++        invalid_files: 'Unreadable or invalid files',
++        expired_records: 'Expired records excluded from inventory'
++    };
++    const issues = _invEl('warnings');
++    issues.replaceChildren();
++    for (const [key, label] of Object.entries(labels)) {
++        const count = h.warnings[key];
++        if (!Number.isFinite(count) || count <= 0) continue;
++        const li = document.createElement('li');
++        li.textContent = label + ' · ' + count;
++        issues.appendChild(li);
++    }
++    _invEl('issues').classList.toggle('hidden', !issues.childElementCount);
++    const state = h.pending ? 'Waiting for settings to apply' : !h.settings.enabled ? 'Enrichment off'
++        : h.cleared ? 'Cached names cleared' : issues.childElementCount ? 'Review warnings' : 'No import warnings';
++    _invEl('status').textContent = state + (h.last_refresh
++        ? ' · Last refresh ' + new Date(h.last_refresh * 1000).toLocaleString() : '');
++    if (_invRequest !== null && h.applied === _invRequest) {
++        _invRequest = null;
++        _invMessage('Bridge applied the inventory request.');
++    }
++}
++
++async function heimdallrInventoryAction(action) {
++    const d = _heimdallrData || {};
++    const h = d.inventory_health;
++    if (_invBusy || !h || d.settings_writable === false) return;
++    if (action === 'clear' && !confirm('Clear cached names? Manual aliases and asset labels stay. Imported names can return on the next refresh.')) return;
++    if (action === 'restore' && !confirm('Restore inventory defaults and refresh? This replaces unsaved inventory edits and enables all eligible sources. Radio mappings and trust stay unchanged.')) return;
++    const body = {};
++    if (action === 'save') {
++        const form = _invEl('form');
++        body.inventory_settings = {};
++        for (const key of Object.keys(h.settings)) {
++            const input = form.elements.namedItem(key);
++            body.inventory_settings[key] = input.type === 'checkbox' ? input.checked : input.valueAsNumber;
++        }
++    } else body.inventory_action = action;
++    _invBusy = true;
++    renderHeimdallrInventory(false);
++    _invMessage('Saving…');
++    try {
++        const result = await postAPI('/api/heimdallr/settings', body);
++        if (!result?.success || !result.settings?.inventory_settings) throw new Error(result?.error || 'No confirmation from Ragnar');
++        const current = _heimdallrData?.inventory_health;
++        if (current) current.settings = result.settings.inventory_settings;
++        if (action === 'save' || action === 'restore') _invDirty = false;
++        _invRequest = result.settings.inventory_at ?? null;
++        _invMessage(_invRequest === null ? 'Inventory settings saved.' : 'Request saved. Waiting for the Bridge.');
++        setTimeout(loadHeimdallrNodes, 6000);
++    } catch (err) {
++        _invMessage('Could not save. ' + (err.message || err), true);
++    } finally {
++        _invBusy = false;
++        renderHeimdallrInventory(false);
++    }
++}
++
 +let _heimdallrMonitoringShown = false;
 +
 +function renderHeimdallrMonitoring(force) {
++    renderHeimdallrInventory(false);
 +    const d = _heimdallrData || {};
 +    const s = d.settings || {};
 +    const own = d.own || {};
@@ -4383,13 +4639,7 @@ index 0000000..1393eaa
 +        dn.className = 'text-xs mt-1 ml-6 ' + (deep.supported === false ? 'text-amber-400' : 'text-gray-400');
 +    }
 +    const ro = d.settings_writable === false;
-+    const radios = (d.aps || []).filter(a => a.inventory);
-+    document.getElementById('heimdallr-inventory-summary')?.classList.toggle('hidden', !radios.length);
-+    if (radios.length) {
-+        const counts = ['trusted', 'managed', 'unmanaged'].map(kind =>
-+            radios.filter(a => a.inventory.class === kind).length + ' ' + kind);
-+        document.getElementById('heimdallr-inventory-count').textContent = 'Observed radios: ' + counts.join(' · ');
-+    }
++    renderHeimdallrInventory(false);
 +    renderHeimdallrUpdates();
 +    document.getElementById('heimdallr-settings-readonly')?.classList.toggle('hidden', !ro);
 +    const save = document.getElementById('heimdallr-set-save');
