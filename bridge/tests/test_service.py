@@ -56,6 +56,26 @@ class ServiceTest(unittest.TestCase):
         with self.assertRaises(FileNotFoundError):
             service.load_config(str(self.root / "missing.json"), required=True)
 
+    def test_inventory_config_status_and_reset(self):
+        p = self.root / "config.json"
+        p.write_text(json.dumps({"inventory_settings": {"dhcp": False, "refresh_s": 120},
+                                 "inventory_request": {"action": "clear", "at": 1795876658}}))
+        bridge = self.bridge(service.load_config(str(p)))
+        self.assertFalse(bridge.inventory.cleared, "no replay of a previous clear at startup")
+        bridge.handle({"t": "hb"})
+        info = json.loads(self.status_path.read_text())["inventory"]
+        self.assertFalse(info["settings"]["dhcp"])
+        self.assertTrue(info["settings"]["router"])
+        self.assertEqual(info["settings"]["refresh_s"], 120)
+        p.write_text(json.dumps({"inventory_settings": {"enabled": "false"}}))
+        with self.assertRaises(ValueError):
+            service.load_config(str(p))
+        p.write_text(json.dumps({"inventory_settings": {}}))
+        bridge.apply_config(service.load_config(str(p)))
+        info = json.loads(self.status_path.read_text())["inventory"]
+        self.assertTrue(info["settings"]["dhcp"])
+        self.assertEqual(info["settings"]["refresh_s"], 60)
+
     def test_config_merges_alerts(self):
         p = self.root / "h.json"
         p.write_text(json.dumps({"alerts": {"profile": "troubleshoot"}, "port": "/dev/ttyACM3", "bogus": 1}))

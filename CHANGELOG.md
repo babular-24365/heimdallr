@@ -9,6 +9,15 @@ Bridge versions before 0.5.0 are reconstructed from the history: the bridge
 itself reported `0.1.0` until 0.5.0, so a report saying `0.1.0` means "older
 than 0.5.0". Ragnar patches before 0.5.0 show as "applied (before 0.5.0)".
 
+## Bridge 0.24.0 (unreleased)
+
+- Configure local inventory sources, snapshot age and refresh interval in
+  [inventory settings](bridge/CLIENT-IDENTITY.md#global-inventory-settings).
+  Existing defaults and radio permissions stay in place.
+- Bridge status includes aggregate device coverage and import warnings.
+  Refresh and clear requests work through the config. Clearing keeps
+  manual aliases and asset labels.
+
 ## Ragnar patch 0.20.1 (2026-12-17)
 
 - Timeline adds Refresh, Clear list and Show all. Clearing hides devices

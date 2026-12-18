@@ -377,8 +377,8 @@ class DeviceDirectory:
                       if d.network_slug == want or d.network.lower() == network.strip().lower()]
         return sorted(chosen, key=lambda d: (d.network, d.name.lower()))
 
-    def client_identity(self, value: object, ssid: str) -> Optional[dict]:
-        """Exact local inventory evidence for a client on a managed network.
+    def client_identity(self, value: object, ssid: str, *, settings=None) -> Optional[dict]:
+        """Exact local inventory evidence for a client on a trusted network.
 
         Caller checks AP trust. Keep this separate from the general display
         lookup, which also allows prefixes, nearby radios and other networks.
@@ -386,10 +386,16 @@ class DeviceDirectory:
         mac = norm_mac(value)
         if not mac or is_group(mac) or is_placeholder(mac):
             return None
-        self.refresh()
-        dev = self._by_network.get((ssid, mac)) if ssid else None
+        options = settings or {}
+        if not options.get("enabled", True):
+            return None
+        if options.get("ragnar_label", True) or options.get("ragnar_hostname", True):
+            self.refresh()
+        dev = self._by_network.get((ssid, mac)) if ssid and options.get("ragnar_hostname", True) else None
         alias = next((name for prefix, name in self._known if prefix == mac), "")
-        label = self._labels.get(mac, "")
+        if not options.get("config", True):
+            alias = ""
+        label = self._labels.get(mac, "") if options.get("ragnar_label", True) else ""
         hostname = dev.hostname if dev else ""
         vendor = dev.vendor if dev else ""
         if not (alias or label or hostname or vendor):

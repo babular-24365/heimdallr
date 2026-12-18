@@ -3,6 +3,17 @@
   "port": null,
   "client_inventory": {},
   "managed_bssids": [],
+  "inventory_settings": {
+    "enabled": true,
+    "config": true,
+    "ragnar_label": true,
+    "ragnar_hostname": true,
+    "dhcp": true,
+    "router": true,
+    "discovery": true,
+    "snapshot_max_age_s": 86400,
+    "refresh_s": 60
+  },
   "known": {
     "f0:9f:c2:10:20": "Office AP (all radios)",
     "f0:9f:c2:10:21:3a": "Warehouse AP 5 GHz"

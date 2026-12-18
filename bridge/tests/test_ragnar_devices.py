@@ -91,6 +91,22 @@ class RagnarDevicesTest(unittest.TestCase):
         self.assertEqual(self.dir.client_identity(LAPTOP, "lan")["hostname"], "old-name")
         self.assertIsNone(self.dir.client_identity(LAPTOP, "Unrelated")["hostname"])
 
+    def test_inventory_preferences_leave_normal_lookup_unchanged(self):
+        self.dir.set_known({LAPTOP: "Cart"})
+        before = self.dir.lookup(LAPTOP).to_dict()
+        opts = {"config": False}
+        def resolve():
+            return self.dir.client_identity(LAPTOP, "Home WiFi", settings=opts)
+        self.assertEqual(resolve()["source"], "ragnar_label")
+        opts["ragnar_label"] = False
+        self.assertEqual(resolve()["source"], "ragnar_hostname")
+        opts["ragnar_hostname"] = False
+        self.assertIsNone(resolve())
+        opts["config"] = True
+        self.assertIsNone(resolve()["hostname"])
+        self.assertEqual(resolve()["display_name"], "Cart")
+        self.assertEqual(self.dir.lookup(LAPTOP).to_dict(), before)
+
     def test_hostname_and_vendor_have_different_roles(self):
         identity = self.dir.client_identity(AP_DEVICE, "Home WiFi")
         self.assertEqual(identity["source"], "ragnar_hostname")

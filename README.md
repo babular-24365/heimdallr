@@ -14,7 +14,7 @@ You need a Seeed XIAO ESP32-C5, a USB-C **data** cable and a Raspberry Pi runnin
 
 | | |
 |---|---|
-| Current versions | Firmware 0.7.1 · bridge 0.23.0 · Ragnar patch 0.20.1 |
+| Current versions | Firmware 0.7.1 · bridge 0.24.0 · Ragnar patch 0.20.1 |
 | Needs Ragnar | `456dd8d` (PierreGode/Ragnar#1137, 2026-12-04) or newer for patches 0.15.3 to 0.20.1; patch 0.15.2 fits `964cb09` to `d3c3b1f`. On an older Ragnar, update Ragnar first (see [When updating the Ragnar service](#when-updating-the-ragnar-service)). A patch already applied keeps working until then |
 | Tested on hardware | Firmware 0.7.1, bridge 0.23.0 and Ragnar patch 0.20.1 on a Raspberry Pi 4 (4 GB) with a XIAO ESP32-C5 (2026-12-17). The **Heimdallr software** update from patch 0.20.0 to 0.20.1 succeeded. Timeline's **Refresh**, **Clear list** and **Show all** buttons worked as expected. |
 | Earlier hardware tests | Firmware 0.7.1, bridge 0.18.2 and patch 0.19.0 on a Raspberry Pi 4 (4 GB, Ragnar `0ad279b`, PierreGode/Ragnar#1144) with a XIAO ESP32-C5, all installed with the Update buttons: the software from 0.16.1 / 0.17.1, the firmware from 0.7.0 (flashed from the Pi) and Ragnar from `299fd4c`, with the patch kept (2026-12-07). First tested on a clean install with patch 0.15.3 and Ragnar `456dd8d` (2026-12-04) |

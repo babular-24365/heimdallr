@@ -1,6 +1,6 @@
 # Local client identity
 
-Bridge 0.23.0 · Schema 1 · Managed inventory
+Bridge 0.24.0 · Schema 1 · Managed inventory
 
 For cross-project review, share this guide and synthetic examples only.
 The live client file contains private network and device data.
@@ -111,7 +111,7 @@ and the Bridge. Replace exports atomically. Use regular UTF-8 files up to
 - `lab.json` accepts a snapshot produced by an existing router or local
   discovery inventory. Use one entry per MAC. Source must be `router` or
   `discovery`. Supply an actual observation time in Unix seconds. Future
-  entries and observations at least 24 hours old are ignored.
+  entries are ignored. The default age limit is 24 hours.
 
   ```json
   {"02:00:00:00:00:01": {"hostname": "cart-01", "source": "router", "last_seen": 1796781888}}
@@ -125,11 +125,81 @@ or asset label keeps its display priority. `inventory_last_seen` continues
 to refer exclusively to Ragnar. Reading an export never creates a client.
 The Bridge makes no discovery requests and stores no router credentials.
 
+## Global inventory settings
+
+Bridge 0.24.0 reads `inventory_settings` from the Bridge config.
+Omitted keys inherit the [example defaults](heimdallr.example.json).
+For example, to exclude discovery and keep router snapshots for six hours,
+include this object in the configuration.
+
+```json
+{"inventory_settings": {"discovery": false, "snapshot_max_age_s": 21600}}
+```
+
+| Key | Default | Effect |
+|---|---|---|
+| `enabled` | true | Enable local name enrichment. Classification continues either way. |
+| `config` | true | Use exact MAC aliases from `known` on Trusted radios. |
+| `ragnar_label` | true | Use Ragnar asset labels on Trusted radios. |
+| `ragnar_hostname` | true | Use network-specific Ragnar host records and vendor hints on Trusted radios. |
+| `dhcp` | true | Use mapped leases until their own expiry. |
+| `router` | true | Accept mapped router snapshot rows. |
+| `discovery` | true | Accept mapped discovery snapshot rows. |
+| `snapshot_max_age_s` | 86400 | Snapshot lifetime in seconds, integer from 60 through 2592000. |
+| `refresh_s` | 60 | Scheduled refresh interval in seconds, integer from 10 through 3600. |
+
+Use JSON booleans for switches. Unknown keys, wrong types or out-of-range
+values reject the config. A failed live reload leaves previous settings in
+place. Switches never authorize a radio or start network discovery.
+The local PMF report respects `suppress_legacy_name` on Trusted client
+records so a legacy label cannot override disabled sources. Future UI
+consumers should honor that flag. Patch 0.20.1 may still show legacy names.
+Findings and Timeline keep their existing naming rules.
+
+## Inventory maintenance
+
+For a running Bridge, save a new `inventory_request` object with `action`
+set to `refresh` or `clear` and `at` set to the current Pi Unix time in
+seconds. Use a distinct timestamp per click. In `status.json`, check
+`last_inventory_request` for the matching action, timestamp and `applied_at`.
+The Bridge compares requests on config reload. On startup it refreshes
+inventory and skips old requests.
+
+- **Refresh inventory** reloads enabled sources and recomputes local
+  identities and health. It respects the master switch.
+- **Clear cached names** drops imported identity data. Automatic hostnames
+  can return at the next scheduled refresh, explicit refresh, inventory
+  settings change or restart. Enabled aliases and asset labels remain.
+  Source files, mappings, trust, observations and history stay intact.
+- **Restore defaults** replaces only `inventory_settings` with `{}`.
+  To resume immediately after clearing, include a fresh refresh request.
+
+## Inventory health
+
+The `inventory` object in `status.json` contains `schema` 1, effective
+`settings` and these fields. It contains no MACs, names or file paths.
+
+| Field | Meaning |
+|---|---|
+| `radios` | Observed radio counts keyed by `trusted`, `managed` and `unmanaged`. |
+| `eligible` | Retained clients last associated with a Trusted or Managed radio. |
+| `identified`, `mac_only` | Eligible clients with and without an inventory display name. Vendor hints alone do not count. |
+| `coverage_pct` | Percentage identified, rounded to the nearest tenth. Null when no clients qualify. |
+| `last_refresh`, `cleared` | Pi Unix time of last enabled refresh or null, and whether cached names are temporarily cleared. |
+| `warnings` | Counts for `invalid_mappings`, `unmapped_managed`, `missing_scopes`, `invalid_files` and `expired_records`. |
+
+Shared scopes count once. A scope is missing when all enabled exports are
+absent. Invalid files include unreadable or oversized files, malformed JSON
+and nonempty lease files with no recognizable lease structure. Expiry counts
+cover enabled records in loaded scopes, including clients the sensor has
+yet to see. Consider the enabled and cleared flags when interpreting coverage.
+
 ## Refresh and retention
 
-Refresh occurs on startup, association, settings reload and sensor heartbeats.
-The directory and local exports normally reload every 60 seconds, on the
-next eligible lookup. The Bridge checks expiration on every lookup. Missing
+Refresh runs on startup, settings reload and a timer, even while waiting
+for a sensor. Associations update individual clients. Heartbeats recompute
+identities and health. The shared Ragnar directory can also refresh for
+other consumers. The Bridge checks expiration on every lookup. Missing
 or invalid files fall back to the remaining sources. Full-MAC aliases work
 without Ragnar. A lookup returning no evidence removes the object, including
 when inventory is missing. Removing authorization or roaming to an
@@ -164,6 +234,7 @@ Use these checks when validating the upgrade.
 |---|---|---|---|
 | 0.22.0 | 1 | Full-MAC aliases, asset labels, network-scoped host inventory | Local PMF report and diagnostic name masking |
 | 0.23.0 | 1 | Optional scoped DHCP, router and local discovery exports | Same local consumers, hostname provenance and per-radio inventory class |
+| 0.24.0 | 1 | Global source settings, timing and maintenance requests | Local PMF report and aggregate inventory health in Bridge status |
 
 Record future sources, precedence, timestamps, scope, retention and consumers
 here. Live discovery, direct router connectors and web alias editing remain

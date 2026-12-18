@@ -35,7 +35,7 @@ from .attacks import AttackDetector
 from .capture import CaptureDesk
 from .overwatch import FocusDesk, Tagged
 from .clients import ClientBook
-from .inventory import LocalInventory
+from .inventory import LocalInventory, inventory_settings
 from .ownnet import OwnNetworks, family as own_family, finding_text as own_finding_text
 from .outputs import JsonlWriter, NullWriter, StatusFile, StdoutWriter
 from .ragnar_devices import DEFAULT_RAGNAR_DIR, DeviceDirectory
@@ -57,6 +57,8 @@ DEFAULTS = {
     "known": {},                                    # MAC or prefix -> name (AP radios)
     "client_inventory": {},                         # radio -> local inventory file stem
     "managed_bssids": [],                           # inventory only, never grants trust
+    "inventory_settings": {},                       # local name sources and cache timing
+    "inventory_request": None,                      # one-shot refresh or clear on reload
     "alerts": dict(RULE_DEFAULTS),
     "watchtower_log": "/var/log/ragnar/heimdallr.jsonl",
     "frames_log": "/var/lib/heimdallr/frames.jsonl",
@@ -109,6 +111,7 @@ def load_config(path: Optional[str], required: bool = False) -> dict:
             cfg[key] = value
         else:
             log.warning("unknown config key %r ignored", key)
+    inventory_settings(cfg["inventory_settings"])
     return cfg
 
 
@@ -131,7 +134,8 @@ class Bridge:
         self.frames = Tagged(frames, self.overwatch)
         self.status_file = status
         self.directory = directory
-        self.inventory = LocalInventory(cfg.get("client_inventory"), managed=cfg.get("managed_bssids"))
+        self._inventory_clock = clock
+        self.inventory = self._new_inventory(cfg)
         self._wall = wall
         lookup = (lambda mac: directory.lookup(mac).to_dict()) if directory else None
         self._lookup = lookup
@@ -211,10 +215,16 @@ class Bridge:
 
     # -- config ------------------------------------------------------------------
 
+    def _new_inventory(self, cfg):
+        return LocalInventory(cfg.get("client_inventory"), clock=self._inventory_clock,
+                              managed=cfg.get("managed_bssids"),
+                              settings=cfg.get("inventory_settings", {}))
+
     def apply_config(self, cfg: dict) -> None:
         """Apply a changed config without a restart: alert profile and thresholds,
         AP names, your networks and trust, channel focus. The port, Ragnar's
         folder and file paths need a restart."""
+        inventory = self._new_inventory(cfg)
         node = self.rules.node
         lookup = self.rules.lookup
         floods = self.rules._floods          # a flood going on keeps going through a settings save
@@ -229,9 +239,25 @@ class Bridge:
         self.own.save()
         self._forget_old_radios(cfg.get("forget_request"))
         self._start_fresh(cfg.get("fresh_request"))
-        self.inventory = LocalInventory(cfg.get("client_inventory"), managed=cfg.get("managed_bssids"))
+        request = cfg.get("inventory_request")
+        action = None
+        if (isinstance(request, dict) and request != self.cfg.get("inventory_request")
+                and type(request.get("at")) in (int, float) and 0 < request["at"] <= self._wall() + 60
+                and request.get("action") in ("refresh", "clear")):
+            action = request["action"]
+        if action == "clear":
+            inventory.last_refresh = self.inventory.last_refresh
+            inventory.refresh(self.own, self._wall(), clear=True)
+        elif not action and self.inventory.cleared and inventory.settings == self.inventory.settings:
+            inventory.cleared = True
+            inventory.next_refresh = self.inventory.next_refresh
+            inventory.last_refresh = self.inventory.last_refresh
+        self.inventory = inventory
         self._refresh_client_identities()
         self.clients.save(force=True)
+        if action:
+            self.status["last_inventory_request"] = {"action": action, "at": request["at"],
+                                                     "applied_at": self._wall()}
         self.cfg = cfg
         self.handshakes.configure(cfg.get("watch_handshakes", True), cfg.get("pnl_check", False))
         self.status["profile"] = cfg["alerts"]["profile"]
@@ -240,8 +266,30 @@ class Bridge:
         self.update_focus()
         self.update_deep()
 
+    def poll_inventory(self) -> None:
+        """Keep the scheduled import running even without a connected sensor."""
+        if self.inventory.due():
+            self._refresh_client_identities()
+            self.clients.save(force=True)
+            self._save()
+
     def _refresh_client_identities(self, mac: Optional[str] = None) -> None:
         """Keep the inventory local to ClientBook. Focus never grants trust."""
+        now = self._wall()
+        inv = self.inventory
+        settings = inv.settings
+        if inv.due():
+            inv.refresh(self.own, now)
+            if (settings["enabled"] and (settings["ragnar_label"] or settings["ragnar_hostname"])
+                    and isinstance(self.directory, DeviceDirectory)):
+                try:
+                    self.directory.refresh(force=True)
+                except (OSError, ValueError):
+                    log.warning("Could not refresh local device directory")
+            mac = None
+        if inv.cleared:
+            settings = dict(settings, ragnar_hostname=False)
+        restricted = not all(settings[k] for k in ("enabled", "config", "ragnar_label", "ragnar_hostname"))
         resolve = getattr(self.directory, "client_identity", None)
         for key in ([mac] if mac else self.clients.all()):
             client = self.clients.get(key)
@@ -249,16 +297,19 @@ class Bridge:
                 continue
             ap, ssid = client.get("bssid"), client.get("ssid")
             identity = None
-            permission = self.inventory.classification(ap, self.own)
-            if permission == "trusted":
+            permission = inv.classification(ap, self.own)
+            if settings["enabled"] and permission == "trusted":
                 try:
                     if resolve:
-                        identity = resolve(key, ssid if isinstance(ssid, str) else "")
+                        identity = resolve(key, ssid if isinstance(ssid, str) else "", settings=settings)
                 except (OSError, ValueError):
                     log.warning("Could not refresh local client inventory")
             if permission in ("trusted", "managed"):
-                identity = self.inventory.enrich(ap, key, identity, self._wall())
-            self.clients.update_identity(key, identity, permission)
+                identity = inv.enrich(ap, key, identity, now)
+            self.clients.update_identity(key, identity, permission,
+                                         suppress_legacy=restricted and permission == "trusted")
+        if mac is None:
+            self.status["inventory"] = inv.health(self.own, self.aps.all(), self.clients.all(), now)
 
     def _forget_old_radios(self, req: object) -> None:
         """The tab's "Forget old radios": drop learned APs not heard for
@@ -842,6 +893,7 @@ def run(cfg: dict, bridge: Bridge, stop: threading.Event, config_path: Optional[
 
     def chores() -> None:
         watcher.poll(bridge)
+        bridge.poll_inventory()
         updates.poll(bridge.cfg, bridge.status.get("fw_version"), sensor=update_sensor_of(bridge.status))
 
     while not stop.is_set():

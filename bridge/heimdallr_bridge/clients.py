@@ -99,13 +99,19 @@ class ClientBook:
 
     # -- persistence -------------------------------------------------------------
 
-    def update_identity(self, mac: str, identity: Optional[dict], inventory_class: str) -> None:
+    def update_identity(self, mac: str, identity: Optional[dict], inventory_class: str,
+                        *, suppress_legacy: bool = False) -> None:
         """Refresh local inventory without counting another wireless observation."""
         client = self.get(mac)
         if client is None or (client.get("identity") == identity
-                              and client.get("inventory_class") == inventory_class):
+                              and client.get("inventory_class") == inventory_class
+                              and client.get("suppress_legacy_name", False) == suppress_legacy):
             return
         client["inventory_class"] = inventory_class
+        if suppress_legacy:
+            client["suppress_legacy_name"] = True
+        else:
+            client.pop("suppress_legacy_name", None)
         if identity is None:
             client.pop("identity", None)
         else:
@@ -151,8 +157,8 @@ def _client_name(client: dict) -> str:
         name = identity.get("display_name")
         if isinstance(name, str) and name:
             return "".join(ch for ch in name if ch.isprintable())
-    if client.get("inventory_class") == "managed":
-        return ""  # A customer scope never falls back to another site's label.
+    if client.get("inventory_class") == "managed" or client.get("suppress_legacy_name"):
+        return ""  # Never bypass a source restriction with an old label.
     return client.get("name") or ""
 
 
