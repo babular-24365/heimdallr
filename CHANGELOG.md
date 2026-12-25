@@ -11,6 +11,8 @@ than 0.5.0". Ragnar patches before 0.5.0 show as "applied (before 0.5.0)".
 
 ## Ragnar patch 0.24.0
 
+- Live Pi test confirmed the Heimdallr software update applied the patch with
+  Bridge 0.25.0 and firmware 0.7.1. The final Ragnar commit was not recorded.
 - Restore compatibility with Ragnar `456dd8d` while retaining support for
   `df8fce0`. Install the patch on the older checkout before updating Ragnar
   from the Heimdallr tab. The release minimum is `456dd8d` again.

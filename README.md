@@ -222,7 +222,7 @@ Device names can come from manual aliases, Ragnar records or mapped local export
 
 ## Compatibility
 
-The latest reported hardware setup used a Raspberry Pi 4 (4 GB) and XIAO ESP32-C5 with firmware 0.7.1, Bridge 0.24.0 and patch 0.21.0. The software update succeeded. The combined installer and recovery button still need live Pi testing.
+The latest Pi test confirmed that the Heimdallr software update applied Ragnar patch 0.24.0 with Bridge 0.25.0 and sensor firmware 0.7.1. Local compatibility tests passed on Ragnar `456dd8d` and `df8fce0`. The exact Ragnar commit after the live update was not recorded. The combined installer and recovery button still need live Pi testing.
 
 [Daily patch compatibility checks](https://github.com/babular-24365/heimdallr/actions/workflows/ragnar-compat.yml) · [Previous README and hardware history](docs/Archive/README.md)
 
