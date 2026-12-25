@@ -1,5 +1,5 @@
 diff --git a/ai_chat.py b/ai_chat.py
-index 9f8996a40d3efa2a69f3fd0d041ca7716de183ce..50dce9ae827cf261e70ef808b9de5652a17db6ac 100755
+index 9f8996a..50dce9a 100755
 --- a/ai_chat.py
 +++ b/ai_chat.py
 @@ -99,6 +99,22 @@ TOOLS: Dict[str, Dict[str, Any]] = {
@@ -121,7 +121,7 @@ index 9f8996a40d3efa2a69f3fd0d041ca7716de183ce..50dce9ae827cf261e70ef808b9de5652
              return {**data, "note": "current state only; past scans are not recorded here"}
      except Exception:  # pragma: no cover - shaping is best-effort
 diff --git a/ai_service.py b/ai_service.py
-index 124c3905bb9f31b7427e68edaba3bac0cf6b6aca..c4da037de4e929d99a0e0fe8e6e966b206ffb7fa 100755
+index 124c390..c4da037 100755
 --- a/ai_service.py
 +++ b/ai_service.py
 @@ -1065,16 +1065,25 @@ If the environment is healthy, say so plainly. Keep it tight and practical."""
@@ -505,7 +505,7 @@ index 124c3905bb9f31b7427e68edaba3bac0cf6b6aca..c4da037de4e929d99a0e0fe8e6e966b2
          return resp
 diff --git a/docs/heimdallr.md b/docs/heimdallr.md
 new file mode 100644
-index 0000000000000000000000000000000000000000..a560d374d1a6694af2b13a9f7768550e6fc88b4a
+index 0000000..a560d37
 --- /dev/null
 +++ b/docs/heimdallr.md
 @@ -0,0 +1,224 @@
@@ -735,7 +735,7 @@ index 0000000000000000000000000000000000000000..a560d374d1a6694af2b13a9f7768550e
 +three bytes before they reach the AI.
 diff --git a/heimdallr_capture.py b/heimdallr_capture.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..8fdcf5dfbf8b5b336f1aa180a0ec9e15f833348f
+index 0000000..8fdcf5d
 --- /dev/null
 +++ b/heimdallr_capture.py
 @@ -0,0 +1,391 @@
@@ -1132,7 +1132,7 @@ index 0000000000000000000000000000000000000000..8fdcf5dfbf8b5b336f1aa180a0ec9e15
 +    return note_deep_cards(mark_neighbour_twins(result), raw)
 diff --git a/heimdallr_view.py b/heimdallr_view.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..24c470f0ecfbb4a75d9eb0103d1bca45b6c2a6c2
+index 0000000..fe50fba
 --- /dev/null
 +++ b/heimdallr_view.py
 @@ -0,0 +1,2112 @@
@@ -1165,7 +1165,7 @@ index 0000000000000000000000000000000000000000..24c470f0ecfbb4a75d9eb0103d1bca45
 +import time
 +
 +# Version of this Heimdallr patch to Ragnar (heimdallr_bridge --report reads it).
-+VERSION = '0.23.0'
++VERSION = '0.24.0'
 +
 +STATUS_PATH = '/var/lib/heimdallr/status.json'
 +APS_PATH = '/var/lib/heimdallr/aps.json'
@@ -3249,7 +3249,7 @@ index 0000000000000000000000000000000000000000..24c470f0ecfbb4a75d9eb0103d1bca45
 +        'issue_text': {k: {'label': v[1], 'why': v[2], 'grade': v[0]} for k, v in ISSUES.items()},
 +    }
 diff --git a/pineap_watch.py b/pineap_watch.py
-index dc48b983b26e803f942f29cc1c1dfbea8dbc19a2..d63b19fba8f0fb431c664ef09b44cb6037443435 100755
+index dc48b98..d63b19f 100755
 --- a/pineap_watch.py
 +++ b/pineap_watch.py
 @@ -103,6 +103,7 @@ _RF_WEIGHTS = {
@@ -3261,7 +3261,7 @@ index dc48b983b26e803f942f29cc1c1dfbea8dbc19a2..d63b19fba8f0fb431c664ef09b44cb60
      ("deauth", "flood"): 12,              # reaping clients into the pool
      ("deauth", "seen"): 3,
 diff --git a/report_common.py b/report_common.py
-index 9356cd143af12b7138fbd2be04a2dd1631c7c39b..29df0045a6b7d46737b3ba7a03129d07e281425a 100755
+index 9356cd1..29df004 100755
 --- a/report_common.py
 +++ b/report_common.py
 @@ -270,11 +270,13 @@ _DEF_TYPE_LABEL = {
@@ -3279,10 +3279,10 @@ index 9356cd143af12b7138fbd2be04a2dd1631c7c39b..29df0045a6b7d46737b3ba7a03129d07
  
  
 diff --git a/watchtower.py b/watchtower.py
-index 46961e0f972d17fb7549124413d36a933d28d80d..e3ef34c93ffe382882a6f9620a4c2bd02ae7a42e 100755
+index 0f1ba54..72c0cc1 100755
 --- a/watchtower.py
 +++ b/watchtower.py
-@@ -244,6 +244,11 @@ DEFAULT_SOURCES = {
+@@ -230,6 +230,11 @@ DEFAULT_SOURCES = {
      # with severity medium/high/critical and target = the impersonated BSSID. docs/forseti.md.
      'forseti': {'label': 'Forseti (crystal-fingerprint evil twins, HackRF)',
                  'paths': ['/var/log/ragnar/forseti.jsonl']},
@@ -3295,10 +3295,10 @@ index 46961e0f972d17fb7549124413d36a933d28d80d..e3ef34c93ffe382882a6f9620a4c2bd0
  
  # Directories globbed for `*.jsonl`; the basename becomes the source name. This is
 diff --git a/web/index_modern.html b/web/index_modern.html
-index ef31a35c8f8ffb93b2dccd801590390687a3fdbb..c3895fde8dc448c0a39a0ed69784b95f0dcfdb31 100644
+index d8d7d89..25ee9f1 100644
 --- a/web/index_modern.html
 +++ b/web/index_modern.html
-@@ -4174,9 +4174,9 @@
+@@ -4110,9 +4110,9 @@
                  <div class="overflow-x-auto">
                      <table class="w-full text-sm">
                          <thead><tr class="text-left text-gray-400 border-b border-slate-800">
@@ -3310,7 +3310,7 @@ index ef31a35c8f8ffb93b2dccd801590390687a3fdbb..c3895fde8dc448c0a39a0ed69784b95f
                      </table>
                  </div>
              </div>
-@@ -4531,6 +4531,7 @@
+@@ -4467,6 +4467,7 @@
                      <button id="mesh-nav-transfer" onclick="showMeshView('transfer')" class="px-3 py-1.5 rounded-lg text-sm bg-slate-700 text-gray-300 hover:text-white transition-colors">File Transfer<span id="mesh-inbox-badge" class="hidden ml-1.5 text-xs bg-amber-500 text-slate-900 font-bold px-1.5 rounded-full">0</span></button>
                      <button id="mesh-nav-share" onclick="showMeshView('share')" class="px-3 py-1.5 rounded-lg text-sm bg-slate-700 text-gray-300 hover:text-white transition-colors">Mesh Share</button>
                      <button id="mesh-nav-cyd" onclick="showMeshView('cyd')" class="px-3 py-1.5 rounded-lg text-sm bg-slate-700 text-gray-300 hover:text-white transition-colors">CYD Nodes</button>
@@ -3318,7 +3318,7 @@ index ef31a35c8f8ffb93b2dccd801590390687a3fdbb..c3895fde8dc448c0a39a0ed69784b95f
                  </div>
              </div>
  
-@@ -4909,6 +4910,365 @@
+@@ -4845,6 +4846,365 @@
                  </div>
              </div><!-- /mesh-view-cyd -->
  
@@ -3679,12 +3679,12 @@ index ef31a35c8f8ffb93b2dccd801590390687a3fdbb..c3895fde8dc448c0a39a0ed69784b95f
 +                    </div>
 +                </div>
 +            </div><!-- /mesh-view-heimdallr -->
-+            <script src="/web/scripts/heimdallr.js?v=0.23.0" defer></script>
++            <script src="/web/scripts/heimdallr.js?v=0.24.0" defer></script>
 +
              <!-- File Transfer view -->
              <div id="mesh-view-transfer" class="hidden">
                  <div class="glass rounded-xl p-6">
-@@ -8581,6 +8941,7 @@
+@@ -8517,6 +8877,7 @@
                                  </svg>
                                  <span id="update-btn-text">Update System</span>
                              </button>
@@ -3694,7 +3694,7 @@ index ef31a35c8f8ffb93b2dccd801590390687a3fdbb..c3895fde8dc448c0a39a0ed69784b95f
  
 diff --git a/web/scripts/heimdallr.js b/web/scripts/heimdallr.js
 new file mode 100644
-index 0000000000000000000000000000000000000000..2f182ed82ab1873f75dc31b642f3f178931a6b39
+index 0000000..2f182ed
 --- /dev/null
 +++ b/web/scripts/heimdallr.js
 @@ -0,0 +1,1522 @@
@@ -5221,10 +5221,10 @@ index 0000000000000000000000000000000000000000..2f182ed82ab1873f75dc31b642f3f178
 +    }).finally(() => { _heimdallrUpdSaving = false; });
 +}
 diff --git a/web/scripts/ragnar_modern.js b/web/scripts/ragnar_modern.js
-index b18b3b420bc12903f35a723b5db144fbb58e5e6c..b77ac93d9a6720ed2cdacd761112795e6f61e250 100644
+index 357a572..76a7850 100644
 --- a/web/scripts/ragnar_modern.js
 +++ b/web/scripts/ragnar_modern.js
-@@ -5378,7 +5378,7 @@ async function wifidefAnalyzeAI() {
+@@ -5374,7 +5374,7 @@ async function wifidefAnalyzeAI() {
          if (!d.analysis) { content.innerHTML = '<span class="text-amber-400">' + _esc(d.message || 'No analysis returned.') + '</span>'; return; }
          content.innerHTML = formatAIText(d.analysis);
          _wifidef.ai = { text: d.analysis, modules: d.modules || [], ts: Date.now() };
@@ -5233,7 +5233,7 @@ index b18b3b420bc12903f35a723b5db144fbb58e5e6c..b77ac93d9a6720ed2cdacd761112795e
          if (status) status.textContent = mods ? 'covers ' + mods : '';
      } catch (e) {
          content.innerHTML = '<span class="text-red-400">AI analysis failed.</span>';
-@@ -5426,7 +5426,7 @@ function _wifidefFillIfaces() {
+@@ -5422,7 +5422,7 @@ function _wifidefFillIfaces() {
          if (!ifs.length) { sel.innerHTML = '<option value="">No wireless adapter</option>'; }
          else {
              sel.innerHTML = ifs.map(i =>
@@ -5242,7 +5242,7 @@ index b18b3b420bc12903f35a723b5db144fbb58e5e6c..b77ac93d9a6720ed2cdacd761112795e
              const cap = ifs.find(i => i.monitor_capable) || ifs[0];
              // Never let the base selection be our own monitor vif; base_iface is
              // only trusted if it's actually in the (vif-excluded) adapter list.
-@@ -5465,12 +5465,13 @@ function _wifidefFillPanelIface(id, ifs) {
+@@ -5461,12 +5461,13 @@ function _wifidefFillPanelIface(id, ifs) {
      const prev = sel.value;
      if (!wlans.length) { sel.innerHTML = '<option value="">No wireless adapter</option>'; return; }
      sel.innerHTML = wlans.map(i =>
@@ -5259,7 +5259,7 @@ index b18b3b420bc12903f35a723b5db144fbb58e5e6c..b77ac93d9a6720ed2cdacd761112795e
  }
  
  function _wifidefUpdateMonBtn() {
-@@ -5588,6 +5589,7 @@ function wifidefScan() {
+@@ -5584,6 +5585,7 @@ function wifidefScan() {
              // embedded into a report describing a different capture window.
              _wifidef.ai = null;
              st.textContent = `${d.frames} frames · ${new Date(d.timestamp * 1000).toLocaleTimeString()}`
@@ -5267,7 +5267,7 @@ index b18b3b420bc12903f35a723b5db144fbb58e5e6c..b77ac93d9a6720ed2cdacd761112795e
                  + (_wifidef.continuous ? ' · live' : '');
              wifidefRender();
              // Fold the ESP32 attack-tool correlation into the same scan. SubGHz
-@@ -5901,6 +5903,9 @@ function wifidefRender() {
+@@ -5897,6 +5899,9 @@ function wifidefRender() {
                  title = x.severity === 'flood' ? '📡 Beacon flood (fake APs)' : '📡 Dense airspace (beacon)';
                  const laTag = (x.la_ratio != null) ? ` · <span class="${x.la_ratio >= 0.5 ? 'text-red-300' : 'text-gray-500'}">${Math.round(x.la_ratio * 100)}% randomized MACs</span>` : '';
                  body = `<div>${x.ssids} SSIDs from ${x.bssids} BSSIDs${laTag}.</div>`;
@@ -5277,7 +5277,7 @@ index b18b3b420bc12903f35a723b5db144fbb58e5e6c..b77ac93d9a6720ed2cdacd761112795e
              } else if (x.type === 'karma') {
                  title = '🎣 KARMA / MANA rogue AP';
                  body = `<div class="font-mono text-[11px] text-gray-400">${_wifidefMacLink(x.bssid)}</div><div>answered ${x.ssid_count} SSIDs: ${(x.ssids || []).map(_esc).join(', ')}</div>`;
-@@ -5908,6 +5913,7 @@ function wifidefRender() {
+@@ -5904,6 +5909,7 @@ function wifidefRender() {
                  title = x.severity === 'attack_tool_ssid' ? '☠️ Attack-tool SSID (EvilPortal/Marauder/Ghost ESP class)'
                      : x.severity === 'esp32_open_ap' ? '🛰️ ESP32 open soft-AP (Espressif radio — name-independent)'
                      : x.severity === 'evil_twin' ? '👿 Evil twin (untrusted BSSID)'
@@ -5285,7 +5285,7 @@ index b18b3b420bc12903f35a723b5db144fbb58e5e6c..b77ac93d9a6720ed2cdacd761112795e
                      : x.severity === 'spoofed_bssid' ? '🚫 Spoofed BSSID (multicast/group bit set)'
                      : x.severity === 'rogue_lure' ? '🎣 Open Wi-Fi lure — possible evil-twin portal'
                      : x.severity === 'band_steering' ? '📶 Band-steering / mesh (benign)'
-@@ -5979,10 +5985,11 @@ function wifidefRender() {
+@@ -5975,10 +5981,11 @@ function wifidefRender() {
      document.getElementById('wifidef-ap-count').textContent = `(${(d.aps || []).length})`;
      const body = document.getElementById('wifidef-ap-tbody');
      const trusted = null;
@@ -5298,7 +5298,7 @@ index b18b3b420bc12903f35a723b5db144fbb58e5e6c..b77ac93d9a6720ed2cdacd761112795e
          <td class="py-1 pr-2">${a.channel == null ? '—' : a.channel}</td>
          <td class="py-1 pr-2">${a.rssi == null ? '—' : a.rssi + ' dBm'}</td>
          <td class="py-1 pr-2">${a.beacons}</td></tr>`).join('');
-@@ -29649,8 +29656,8 @@ let _xferPollTimer = null;
+@@ -29223,8 +29230,8 @@ let _xferPollTimer = null;
  
  // Toggle the Ragnar Mesh sub-views (Overview / File Transfer / Mesh Share).
  function showMeshView(view) {
@@ -5309,7 +5309,7 @@ index b18b3b420bc12903f35a723b5db144fbb58e5e6c..b77ac93d9a6720ed2cdacd761112795e
      Object.entries(views).forEach(([k, id]) => document.getElementById(id)?.classList.toggle('hidden', k !== view));
      Object.entries(navs).forEach(([k, id]) => {
          const el = document.getElementById(id);
-@@ -29665,6 +29672,10 @@ function showMeshView(view) {
+@@ -29239,6 +29246,10 @@ function showMeshView(view) {
      else _xferStopPolling();
      if (view === 'share') loadMeshShare();
      if (view === 'cyd') { loadCydNodes(); loadCydTokens(); }
@@ -5320,7 +5320,7 @@ index b18b3b420bc12903f35a723b5db144fbb58e5e6c..b77ac93d9a6720ed2cdacd761112795e
  }
  
  // ── CYD hybrid nodes ─────────────────────────────────────────────────────────
-@@ -34046,7 +34057,8 @@ function displayAIInsights(insights) {
+@@ -33620,7 +33631,8 @@ function displayAIInsights(insights) {
                  const bs = pd.by_severity || {};
                  postureStat.textContent = `— ${pd.total_alerts || 0} alert(s)`
                      + (bs.critical ? ` · ${bs.critical} critical` : '')
@@ -5331,18 +5331,14 @@ index b18b3b420bc12903f35a723b5db144fbb58e5e6c..b77ac93d9a6720ed2cdacd761112795e
              postureSection.style.display = 'block';
          } else if (postureSection) {
 diff --git a/webapp_modern.py b/webapp_modern.py
-index 38aa0bd0f4d3ca0d48904068528a3381e85d97f2..946b8678dbe67aada4ae9e3b1340f0eae3fa6029 100755
+index 04563eb..ef01414 100755
 --- a/webapp_modern.py
 +++ b/webapp_modern.py
-@@ -65,6 +65,7 @@ import cyd_serial_bridge
- import cyd_sensor
- import cyd_waterfall
- import forseti_tab
-+import heimdallr_view
+@@ -67,2 +67,3 @@
  import meshtastic_node
++import heimdallr_view
  from safe_vault import SafeVault, SafeError, SafeLockedError
- from wifi_interfaces import gather_wifi_interfaces, gather_ethernet_interfaces, is_ethernet_available, get_active_ethernet_interface
-@@ -3804,6 +3805,63 @@ def cyd_nodes():
+@@ -3710,6 +3711,63 @@ def cyd_nodes():
                      'serial': _cyd_bridge.status()})
  
  
@@ -5406,7 +5402,7 @@ index 38aa0bd0f4d3ca0d48904068528a3381e85d97f2..946b8678dbe67aada4ae9e3b1340f0ea
  @app.route('/api/cyd/serial/toggle', methods=['POST'])
  def cyd_serial_toggle():
      """Enable/disable the USB-serial bridge (persisted in config)."""
-@@ -31691,9 +31749,14 @@ def _build_ai_posture():
+@@ -31562,9 +31620,14 @@ def _build_ai_posture():
              wt = _wt_get()
              summ = wt.summary()
              recent = wt.recent(limit=12, min_severity=None)
@@ -5423,7 +5419,7 @@ index 38aa0bd0f4d3ca0d48904068528a3381e85d97f2..946b8678dbe67aada4ae9e3b1340f0ea
              'total_alerts': summ.get('total', 0),
              'worst': summ.get('worst'),
              'by_severity': summ.get('by_severity', {}),
-@@ -31704,6 +31767,9 @@ def _build_ai_posture():
+@@ -31575,6 +31638,9 @@ def _build_ai_posture():
                          'codes': a.get('codes'), 'title': a.get('title')}
                         for a in recent],
          }
@@ -5433,7 +5429,7 @@ index 38aa0bd0f4d3ca0d48904068528a3381e85d97f2..946b8678dbe67aada4ae9e3b1340f0ea
      except Exception as exc:
          logger.debug(f"[ai] posture build failed: {exc}")
          return None
-@@ -31876,6 +31942,13 @@ def _wifidef_ai_context(wids, airtime, isolation):
+@@ -31747,6 +31813,13 @@ def _wifidef_ai_context(wids, airtime, isolation):
                   'detail': d.get('detail')}
                  for d in (wids.get('detections') or [])[:20]],
          }
@@ -5447,7 +5443,7 @@ index 38aa0bd0f4d3ca0d48904068528a3381e85d97f2..946b8678dbe67aada4ae9e3b1340f0ea
      if isinstance(airtime, dict) and (airtime.get('aps') or airtime.get('findings')):
          ctx['airtime'] = {
              'frames': airtime.get('frames'),
-@@ -31921,6 +31994,15 @@ def ai_wifidef_analyze():
+@@ -31792,6 +31865,15 @@ def ai_wifidef_analyze():
          if not context:
              return jsonify({'enabled': True, 'analysis': None,
                              'message': 'Run a WiFi Defense scan first, then Analyze with AI.'})
@@ -5463,7 +5459,7 @@ index 38aa0bd0f4d3ca0d48904068528a3381e85d97f2..946b8678dbe67aada4ae9e3b1340f0ea
          analysis = ai_service.analyze_wifi_defense(context)
          return jsonify({
              'enabled': True,
-@@ -31932,6 +32014,72 @@ def ai_wifidef_analyze():
+@@ -31803,6 +31885,72 @@ def ai_wifidef_analyze():
          return jsonify({'error': str(e)}), 500
  
  
@@ -5536,7 +5532,7 @@ index 38aa0bd0f4d3ca0d48904068528a3381e85d97f2..946b8678dbe67aada4ae9e3b1340f0ea
  @app.route('/api/ai/network-summary')
  def get_ai_network_summary():
      """Get AI-generated network security summary"""
-@@ -32154,6 +32302,8 @@ _CHAT_TOOL_ROUTES = {
+@@ -32025,6 +32173,8 @@ _CHAT_TOOL_ROUTES = {
      'get_incidents':            ('GET',  '/api/net/incidents'),
      'get_scan_status':          ('GET',  '/api/scan/status'),
      'get_wifi_status':          ('GET',  '/api/wifi/scan-control'),
@@ -5545,7 +5541,7 @@ index 38aa0bd0f4d3ca0d48904068528a3381e85d97f2..946b8678dbe67aada4ae9e3b1340f0ea
      'run_network_scan':         ('GET',  '/api/scan/combined-network'),
      'start_vulnerability_scan': ('POST', '/api/manual/scan/vulnerability'),
      'deep_scan_host':           ('POST', '/api/scan/deep'),
-@@ -32237,6 +32387,32 @@ def _chat_dispatch(tool, args, cookie):
+@@ -32108,6 +32258,32 @@ def _chat_dispatch(tool, args, cookie):
              return {'ok': False, 'error': str(exc)}
      method, path = route
      body = {}
@@ -5579,7 +5575,7 @@ index 38aa0bd0f4d3ca0d48904068528a3381e85d97f2..946b8678dbe67aada4ae9e3b1340f0ea
          ip = str((args or {}).get('ip', '')).strip()
          if not ip:
 diff --git a/wifi_defense.py b/wifi_defense.py
-index eecea7abe6f32ece55d905244f25c49986bcf7dd..4af7a5cf352cc998babda71864951f09f8055c8d 100755
+index eecea7a..4af7a5c 100755
 --- a/wifi_defense.py
 +++ b/wifi_defense.py
 @@ -285,6 +285,13 @@ def list_monitor_capable():

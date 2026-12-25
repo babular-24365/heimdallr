@@ -28,6 +28,15 @@ jobs:
           git clone --depth 1 https://github.com/PierreGode/Ragnar.git ragnar-upstream
           echo "RAGNAR_COMMIT=$(git -C ragnar-upstream log -1 --format='%h %cs %s')" >> "$GITHUB_ENV"
 
+      - name: Check the patch on the minimum supported Ragnar
+        run: |
+          min=$(python -c 'import json; print(json.load(open("heimdallr/release.json"))["ragnar_min"])')
+          git init ragnar-min
+          git -C ragnar-min fetch --depth 1 https://github.com/PierreGode/Ragnar.git "$min"
+          git -C ragnar-min checkout --detach FETCH_HEAD
+          git -C ragnar-min apply --check ../heimdallr/ragnar/heimdallr-nodes.patch
+          echo "Minimum supported Ragnar $min accepts the patch."
+
       - name: Check the patch applies
         working-directory: ragnar-upstream
         run: |

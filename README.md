@@ -6,13 +6,13 @@ Heimdallr adds passive 2.4 and 5 GHz Wi-Fi monitoring to [Ragnar](https://github
 
 **Already installed?** Open **Ragnar Mesh → Heimdallr Nodes → Settings → Updates**. Use the **Ragnar** card there to keep the Heimdallr tab when updating Ragnar.
 
-**In testing** · Firmware 0.7.1 · Bridge 0.25.0 · Ragnar patch 0.23.0 · [Release notes](CHANGELOG.md)
+**In testing** · Firmware 0.7.1 · Bridge 0.25.0 · Ragnar patch 0.24.0 · [Release notes](CHANGELOG.md)
 
 ## Install Heimdallr
 
 You’ll need a **Seeed XIAO ESP32-C5**, a USB-C **data** cable and a **Raspberry Pi running Ragnar**. Use Heimdallr only on networks you own or have permission to monitor.
 
-**Before you start** — The current patch requires Ragnar `df8fce0` or newer. Check the [latest compatibility run](https://github.com/babular-24365/heimdallr/actions/workflows/ragnar-compat.yml) if you’re on the latest Ragnar. The installer checks your local Ragnar checkout before making changes. [Manual installation](#manual-installation) is also available.
+**Before you start** — The current patch supports Ragnar `456dd8d` and `df8fce0`. You can install the patch on the earlier checkout before updating Ragnar from the Heimdallr tab. Check the [latest compatibility run](https://github.com/babular-24365/heimdallr/actions/workflows/ragnar-compat.yml) for newer commits. The installer checks your local checkout before making changes. [Manual installation](#manual-installation) is also available.
 
 ### 1. Flash the sensor
 

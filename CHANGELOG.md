@@ -9,6 +9,12 @@ Bridge versions before 0.5.0 are reconstructed from the history: the bridge
 itself reported `0.1.0` until 0.5.0, so a report saying `0.1.0` means "older
 than 0.5.0". Ragnar patches before 0.5.0 show as "applied (before 0.5.0)".
 
+## Ragnar patch 0.24.0
+
+- Restore compatibility with Ragnar `456dd8d` while retaining support for
+  `df8fce0`. Install the patch on the older checkout before updating Ragnar
+  from the Heimdallr tab. The release minimum is `456dd8d` again.
+
 ## Ragnar patch 0.23.0
 
 - Rebase the Heimdallr Nodes patch onto Ragnar `df8fce0`. Preserve the new

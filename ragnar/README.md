@@ -34,7 +34,7 @@ eligible names show **MAC only**. Earlier bridges retain their legacy view.
 
 It modifies Ragnar's own source, so it is under **Ragnar's licence**, not this repository's MIT licence, and it is an unofficial proposal, not official Ragnar. See [NOTICE.md](NOTICE.md).
 
-**Compatibility** — Patch 0.23.0 targets Ragnar `df8fce0` or newer. Check
+**Compatibility** — Patch 0.24.0 supports Ragnar `456dd8d` and `df8fce0`. Check
 [compatibility](../README.md#compatibility) and run the local fit check
 before applying it. With Bridge 0.25.0, use **Recover sensor** above
 the node list when reports stop. See [Sensor missing](../README.md#sensor-missing).
