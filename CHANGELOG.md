@@ -9,6 +9,13 @@ Bridge versions before 0.5.0 are reconstructed from the history: the bridge
 itself reported `0.1.0` until 0.5.0, so a report saying `0.1.0` means "older
 than 0.5.0". Ragnar patches before 0.5.0 show as "applied (before 0.5.0)".
 
+## Ragnar patch 0.23.0
+
+- Rebase the Heimdallr Nodes patch onto Ragnar `df8fce0`. Preserve the new
+  `forseti_tab` import alongside the Heimdallr import.
+- The patch and Ragnar chat tests pass against `df8fce0`. Bridge and firmware
+  versions remain unchanged.
+
 ## Bridge 0.25.0 and Ragnar patch 0.22.0 (2026-12-18)
 
 - The [first-install command](README.md#install-heimdallr) checks the Ragnar
