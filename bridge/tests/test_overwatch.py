@@ -99,7 +99,11 @@ class OverwatchTest(unittest.TestCase):
         self.wall.t += 61
         self.desk.poll(self.sent.append)
         self.assertEqual(self.desk.status["last"]["why"], "expired")
-        self.assertEqual(len(self.sent), 1, "the sensor's own timer ends the pin")
+        self.assertEqual(self.sent[-1], {"cmd": "focus", "off": True})
+        self.assertEqual(len(self.sent), 2, "expiration releases the sensor once")
+        self.assertIsNone(self.desk.active)
+        self.desk.poll(self.sent.append)
+        self.assertEqual(len(self.sent), 2, "later polls do not release again")
 
     def test_a_new_engagement_replaces_the_old(self):
         self.request(engagement_id="eng-1", channel=44, secs=600)
