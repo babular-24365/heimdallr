@@ -16,6 +16,9 @@ than 0.5.0". Ragnar patches before 0.5.0 show as "applied (before 0.5.0)".
   moved Ragnar from `df8fce0` to `57c4613`, preserved 25 locally changed files,
   reapplied patch 0.24.0 and restarted Ragnar successfully. The card reported
   all three components up to date.
+- A further live Ragnar-card update moved `57c4613` to `42cf0ef`, preserved
+  25 locally changed files, reapplied patch 0.24.0 and restarted Ragnar.
+  Upstream `main` matched `42cf0ef` when checked.
 - Restore compatibility with Ragnar `456dd8d` while retaining support for
   `df8fce0`. Install the patch on the older checkout before updating Ragnar
   from the Heimdallr tab. The release minimum is `456dd8d` again.
