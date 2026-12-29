@@ -19,6 +19,9 @@ than 0.5.0". Ragnar patches before 0.5.0 show as "applied (before 0.5.0)".
 - A further live Ragnar-card update moved `57c4613` to `42cf0ef`, preserved
   25 locally changed files, reapplied patch 0.24.0 and restarted Ragnar.
   Upstream `main` matched `42cf0ef` when checked.
+- The next live update moved `42cf0ef` to `ad076fa`, preserved 23 locally
+  changed files, reapplied patch 0.24.0 and restarted Ragnar. Bridge 0.25.0
+  was already current. Upstream `main` matched `ad076fa` when checked.
 - Restore compatibility with Ragnar `456dd8d` while retaining support for
   `df8fce0`. Install the patch on the older checkout before updating Ragnar
   from the Heimdallr tab. The release minimum is `456dd8d` again.
