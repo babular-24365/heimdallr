@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -106,7 +107,8 @@ class ApBookTest(unittest.TestCase):
         book.learn(ap_rec())
         book.save(force=True)
         buf = io.StringIO()
-        with redirect_stdout(buf):
+        with (patch.object(aps_mod, "ApBook", side_effect=lambda path: ApBook(path, clock=self.clock)),
+              redirect_stdout(buf)):
             aps_mod.main(["--file", str(self.path)])
         self.assertIn("Office WiFi", buf.getvalue())
         self.assertIn("PMF optional", buf.getvalue())

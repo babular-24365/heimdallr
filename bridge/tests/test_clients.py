@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -154,7 +155,8 @@ class ClientBookTest(unittest.TestCase):
         aps = Path(self.tmp.name) / "aps.json"
         aps.write_text(json.dumps({AP: {"ssid": "Office WiFi", "pmf": 1}}))
         buf = io.StringIO()
-        with redirect_stdout(buf):
+        with (patch.object(clients_mod, "ClientBook", side_effect=lambda path: ClientBook(path, clock=self.clock)),
+              redirect_stdout(buf)):
             clients_mod.main(["--file", str(self.path), "--aps", str(aps)])
         out = buf.getvalue()
         self.assertIn("Office WiFi: 2 devices, 1 would lose Wi-Fi", out)
