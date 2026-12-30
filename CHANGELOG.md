@@ -25,6 +25,9 @@ than 0.5.0". Ragnar patches before 0.5.0 show as "applied (before 0.5.0)".
 - A further live update moved `ad076fa` to `8b4f4a4`, preserved 23 locally
   changed files, reapplied patch 0.24.0 and restarted Ragnar. Bridge 0.25.0
   and firmware 0.7.1 remained current. Upstream `main` matched `8b4f4a4`.
+- The latest live update moved `8b4f4a4` to `ccff587`, preserved 23 locally
+  changed files, reapplied patch 0.24.0 and restarted Ragnar. Upstream `main`
+  matched `ccff587` when checked.
 - Restore compatibility with Ragnar `456dd8d` while retaining support for
   `df8fce0`. Install the patch on the older checkout before updating Ragnar
   from the Heimdallr tab. The release minimum is `456dd8d` again.
